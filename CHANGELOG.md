@@ -1,5 +1,16 @@
 # Changelog
 
+## [15.3.5](https://github.com/JamieMason/syncpack/compare/15.3.4...15.3.5) (2026-11-28)
+
+### Bug Fixes
+
+* **cargo:** update dependencies ([b548710](https://github.com/JamieMason/syncpack/commit/b5487101e8c3d5381f4998a9f74023b133fb46a1))
+* **config:** report invalid pnpm-workspace.yaml ([12d8a1d](https://github.com/JamieMason/syncpack/commit/12d8a1d77d272dc504f482ccc9a59c60bcb028b8)), closes [#342](https://github.com/JamieMason/syncpack/issues/342) [#343](https://github.com/JamieMason/syncpack/issues/343)
+* **groups:** don't panic on a specifier that cannot take a range ([6ac00e5](https://github.com/JamieMason/syncpack/commit/6ac00e553e1f76b42fe9cbce733006a85044c270)), closes [#347](https://github.com/JamieMason/syncpack/issues/347) [#345](https://github.com/JamieMason/syncpack/issues/345)
+* **npm:** declare @types/node for schema generation ([9fabe86](https://github.com/JamieMason/syncpack/commit/9fabe864f259da0a303cf7d69b91072e02ecf06c))
+* **npm:** exit 1 when binary cannot be spawned or is killed ([2d5a75f](https://github.com/JamieMason/syncpack/commit/2d5a75f4157e71ec91189da433475e847f0f529e))
+* **ui:** measure terminal columns by glyph, not by char ([6c39502](https://github.com/JamieMason/syncpack/commit/6c39502bb179f4851c2e9bd717dfb6f9cd16c5f1)), closes [#350](https://github.com/JamieMason/syncpack/issues/350)
+
 ## [15.3.4](https://github.com/JamieMason/syncpack/compare/15.3.3...15.3.4) (2026-11-22)
 
 ### Bug Fixes
