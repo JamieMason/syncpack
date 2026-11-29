@@ -1,0 +1,480 @@
+#[cfg(test)]
+#[path = "bunfig_test.rs"]
+mod bunfig_test;
+
+use {
+  crate::{
+    env::Env,
+    registry::config::{Auth, ConfigWarning, RegistryConfig, Route, ScopeRoute, npmrc},
+  },
+  base64::{Engine, engine::general_purpose::STANDARD},
+  percent_encoding::percent_decode_str,
+  reqwest::Url,
+  serde::Deserialize,
+  std::collections::BTreeMap,
+};
+
+const REGISTRY_VARS: [&str; 3] = ["BUN_CONFIG_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry"];
+const TOKEN_VARS: [&str; 3] = ["BUN_CONFIG_TOKEN", "NPM_CONFIG_TOKEN", "npm_config_token"];
+
+/// The keys Bun's registry settings sit under; other keys are never parsed, so their type does not matter
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Bunfig {
+  install: Install,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Install {
+  registry: Option<Spelling>,
+  /// In file order, so a later spelling of the same scope wins
+  scopes: toml::Table,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Spelling {
+  Url(String),
+  Table(Registry),
+}
+
+/// Any credential key replaces the credentials in the url as a set
+#[derive(Default, Deserialize)]
+struct Registry {
+  url: Option<String>,
+  token: Option<String>,
+  username: Option<String>,
+  password: Option<String>,
+}
+
+/// The files Bun reads, each with its source
+pub struct Files<'a> {
+  pub user_npmrc: Option<(&'a str, &'a str)>,
+  /// Its placeholders are not expanded unless it is also the user file
+  pub project_npmrc: Option<(&'a str, &'a str)>,
+  pub project_trusted: bool,
+  pub global_bunfig: Option<(&'a str, &'a str)>,
+  /// Never trusted, as it sits in the working directory
+  pub project_bunfig: Option<(&'a str, &'a str)>,
+}
+
+/// A bunfig file's source, whether it is the user's own, its registry, and its scopes keyed without the `@`
+struct Layer<'a> {
+  source: &'a str,
+  trusted: bool,
+  registry: Option<Registry>,
+  scopes: Vec<(String, Registry)>,
+}
+
+impl From<Spelling> for Registry {
+  fn from(spelling: Spelling) -> Registry {
+    let registry = match spelling {
+      Spelling::Url(url) => Registry {
+        url: Some(url),
+        ..Registry::default()
+      },
+      Spelling::Table(registry) => registry,
+    };
+    Registry {
+      url: registry.url.filter(|url| !url.is_empty()),
+      ..registry
+    }
+  }
+}
+
+/// Merges the `.npmrc` then bunfig files, lowest first, so later layers win, then applies the env; an untrusted project file never names
+/// a variable to expand
+pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWarning>), (String, String)> {
+  let npmrc: Vec<(&str, &str, bool)> = [(files.user_npmrc, true), (files.project_npmrc, files.project_trusted)]
+    .into_iter()
+    .filter_map(|(file, trusted)| file.map(|(source, text)| (source, text, trusted)))
+    .collect();
+  [(files.global_bunfig, true), (files.project_bunfig, false)]
+    .into_iter()
+    .filter_map(|(file, trusted)| file.map(|(source, text)| parse(source, text, trusted).map_err(|reason| (source.to_string(), reason))))
+    .collect::<Result<Vec<Layer>, _>>()
+    .map(|layers| {
+      let mut warnings = vec![];
+      let mut withheld = vec![];
+      let parsed: Vec<(&str, BTreeMap<String, String>)> = npmrc
+        .iter()
+        .map(|(source, text, trusted)| {
+          let values = npmrc::layer(text, env, *trusted, source, |key| Some(nerf_key(key)), &mut warnings, &mut withheld);
+          (*source, values.into_iter().map(|(key, value)| (nerf_key(key), value)).collect())
+        })
+        .collect();
+      let (npm, npm_warnings) = npmrc::derive_with(&parsed, route);
+      warnings.extend(npm_warnings);
+      let user_urls = user_urls(&npmrc, &parsed, &layers, env);
+      let is_user_named = |route: &Route| !matches!(route, Route::Valid(url) if !user_urls.contains(url));
+      let RegistryConfig { default, scopes, auth, .. } = npm;
+      let lines = RegistryConfig {
+        auth,
+        ..RegistryConfig::default()
+      };
+      // Credentials in an `.npmrc` registry url yield to an `.npmrc` line for that url
+      let yield_to_line = |scope: ScopeRoute| match &scope.route {
+        Route::Valid(url) if lines.url_auth(url, url).is_some() => ScopeRoute { auth: None, ..scope },
+        _ => scope,
+      };
+      let mut record_withheld = |registry: &Registry, source: &str, trusted: bool, scope: &ScopeRoute| {
+        if let (false, true, Route::Valid(url)) = (trusted, holds_name(registry), &scope.route) {
+          withheld.push((format!("//{}", nerf_dart(url.as_str())), source.to_string()));
+        }
+      };
+      let default = layers
+        .iter()
+        .filter_map(|layer| layer.registry.as_ref().map(|registry| (layer.source, layer.trusted, registry)))
+        .fold(yield_to_line(default), |kept, (source, trusted, registry)| {
+          let scope = resolve(registry, source, "install.registry", trusted, kept, env, &mut warnings);
+          record_withheld(registry, source, trusted, &scope);
+          scope
+        });
+      let npm_scopes = scopes.into_iter().map(|(name, scope)| (name, yield_to_line(scope))).collect();
+      let unset = Registry::default();
+      let scopes = layers
+        .iter()
+        .flat_map(|layer| {
+          layer
+            .scopes
+            .iter()
+            .map(move |(name, registry)| (name, layer.source, layer.trusted, registry))
+        })
+        .fold(
+          npm_scopes,
+          |mut scopes: BTreeMap<String, ScopeRoute>, (name, source, trusted, registry)| {
+            let key = format!("install.scopes.{name}");
+            let name = format!("@{name}");
+            let kept = scopes.remove(&name);
+            let routed = registry.url.is_some() || kept.is_some();
+            let route = kept.as_ref().map_or(&default.route, |kept| &kept.route);
+            let held = registry.url.is_none() && has_credentials(registry) && !is_user_named(route);
+            if held {
+              warnings.push(ConfigWarning {
+                source: source.to_string(),
+                key: key.clone(),
+                message: "is not sent: a project file set the registry for this scope, and no user file or variable names it".to_string(),
+              });
+            }
+            let unrouted = ScopeRoute {
+              route: default.route.clone(),
+              auth: None,
+            };
+            let registry = if held { &unset } else { registry };
+            let scope = resolve(registry, source, &key, trusted, kept.unwrap_or(unrouted), env, &mut warnings);
+            record_withheld(registry, source, trusted, &scope);
+            // With no route to keep, a scope without credentials counts as having no entry
+            if routed || scope.auth.is_some() {
+              scopes.insert(name, scope);
+            }
+            scopes
+          },
+        );
+      let env_registry = REGISTRY_VARS.into_iter().find_map(|name| {
+        env
+          .get(name)
+          .map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+          .filter(|value| !value.is_empty())
+          .map(|value| (name, value))
+      });
+      let set_by_project = route_source(&layers, &parsed).filter(|_| env_registry.is_none() && !is_user_named(&default.route));
+      let default = match env_registry {
+        Some((name, value)) => {
+          let (route, auth) = route(value, name, "registry");
+          let kept = default.auth.filter(|_| inherits(&default.route, &route));
+          ScopeRoute {
+            route,
+            auth: auth.map(|auth| (auth, name.to_string())).or(kept),
+          }
+        }
+        None => default,
+      };
+      let config = RegistryConfig {
+        default: ScopeRoute {
+          auth: env_token(env, set_by_project, &mut warnings).or(default.auth),
+          ..default
+        },
+        scopes,
+        auth: lines.auth,
+        unscoped_auth: true,
+        withheld_keys: withheld,
+        ..RegistryConfig::default()
+      };
+      // A `.npmrc` route a bunfig or env registry replaced is never used, so its warning does not apply
+      warnings.retain(|warning| {
+        !npmrc::is_route(&warning.key)
+          || matches!(
+            warning.key.strip_suffix(":registry")
+              .map_or(Some(&config.default.route), |name| config.scopes.get(name).map(|scope| &scope.route)),
+            Some(Route::Invalid { source, key }) if *source == warning.source && *key == warning.key
+          )
+      });
+      (config, warnings)
+    })
+}
+
+/// The valid urls the user's files or npm's default name; a route a project file set gets a user-level credential only when one names it
+fn user_urls(npmrc: &[(&str, &str, bool)], parsed: &[(&str, BTreeMap<String, String>)], layers: &[Layer], env: &Env) -> Vec<Url> {
+  let npmrc_urls = parsed
+    .iter()
+    .zip(npmrc)
+    .filter(|(_, (.., trusted))| *trusted)
+    .flat_map(|((source, values), _)| {
+      values
+        .iter()
+        .filter(|(key, value)| npmrc::is_route(key) && !value.is_empty())
+        .map(|(key, value)| route(value, source, key).0)
+    });
+  let bunfig_urls = layers.iter().filter(|layer| layer.trusted).flat_map(|layer| {
+    layer
+      .registry
+      .iter()
+      .chain(layer.scopes.iter().map(|(_, registry)| registry))
+      .filter_map(|registry| registry.url.as_deref())
+      .map(|url| route(url_text(url, true, env), layer.source, "").0)
+  });
+  npmrc_urls
+    .chain(bunfig_urls)
+    .chain([RegistryConfig::default().default.route])
+    .filter_map(|route| route.url().ok())
+    .collect()
+}
+
+/// The file which set the default route, when it is not the npmjs default
+fn route_source<'a>(layers: &[Layer<'a>], parsed: &[(&'a str, BTreeMap<String, String>)]) -> Option<&'a str> {
+  layers
+    .iter()
+    .rev()
+    .find(|layer| layer.registry.as_ref().is_some_and(|registry| registry.url.is_some()))
+    .map(|layer| layer.source)
+    .or_else(|| {
+      parsed
+        .iter()
+        .rev()
+        .find(|(_, values)| values.get("registry").is_some_and(|value| !value.is_empty()))
+        .map(|(source, _)| *source)
+    })
+}
+
+/// The env token, unless a project file set the default registry and no user file or variable names it
+fn env_token(env: &Env, set_by_project: Option<&str>, warnings: &mut Vec<ConfigWarning>) -> Option<(Auth, String)> {
+  let token = TOKEN_VARS.into_iter().find_map(|name| {
+    env
+      .get(name)
+      .filter(|token| !token.is_empty())
+      .map(|token| (Auth::Bearer(token.to_string()), name.to_string()))
+  });
+  match (token, set_by_project) {
+    (Some((_, name)), Some(source)) => {
+      warnings.push(ConfigWarning {
+        source: source.to_string(),
+        key: name,
+        message: "is not sent to the registry this project file sets, as no user file or variable names it".to_string(),
+      });
+      None
+    }
+    (token, _) => token,
+  }
+}
+
+/// Never quotes the text in an error, as it may hold a token
+fn parse<'a>(source: &'a str, text: &str, trusted: bool) -> Result<Layer<'a>, String> {
+  toml::from_str::<Bunfig>(text)
+    .map_err(|error| {
+      let at = error
+        .span()
+        .and_then(|span| text.get(..span.start))
+        .map(|before| {
+          let column = before.rsplit('\n').next().unwrap_or_default().chars().count() + 1;
+          format!(" at line {}, column {column}", before.matches('\n').count() + 1)
+        })
+        .unwrap_or_default();
+      format!("It is not valid TOML, repeats a key, or has an [install] registry or scopes which is not a URL or a table of text{at}")
+    })
+    .and_then(|Bunfig { install }| {
+      install
+        .scopes
+        .into_iter()
+        .map(|(name, value)| {
+          Spelling::deserialize(value)
+            .map(|spelling| (name.strip_prefix('@').unwrap_or(&name).to_string(), spelling.into()))
+            .map_err(|_| "A scope in [install.scopes] is not a URL or a table of text".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|scopes| Layer {
+          source,
+          trusted,
+          registry: install.registry.map(Registry::from),
+          scopes,
+        })
+    })
+}
+
+/// A bunfig entry's route and credentials; one without a url keeps the route in `kept`, and its auth unless it has usable credentials,
+/// except that a default entry's credentials go to npm's registry
+fn resolve(
+  registry: &Registry,
+  source: &str,
+  key: &str,
+  trusted: bool,
+  kept: ScopeRoute,
+  env: &Env,
+  warnings: &mut Vec<ConfigWarning>,
+) -> ScopeRoute {
+  let sourced = |auth: Auth| (auth, source.to_string());
+  match registry.url.as_deref() {
+    None => {
+      let auth = credentials(registry, source, key, trusted, env, warnings).map(sourced);
+      let route = match (&auth, key == "install.registry") {
+        (Some(_), true) => RegistryConfig::default().default.route,
+        _ => kept.route,
+      };
+      ScopeRoute {
+        route,
+        auth: auth.or(kept.auth),
+      }
+    }
+    Some(url) => {
+      let (route, url_auth) = route(url_text(url, trusted, env), source, key);
+      let auth = match (&registry.token, &registry.username, &registry.password) {
+        (None, None, None) => url_auth,
+        _ => credentials(registry, source, key, trusted, env, warnings),
+      };
+      ScopeRoute {
+        route,
+        auth: auth.map(sourced),
+      }
+    }
+  }
+}
+
+/// Bun reads `$NAME` or `$NAME/` from the env, and keeps the value only when it is longer than one byte; a project file's stays as text
+fn url_text<'a>(url: &'a str, trusted: bool, env: &'a Env) -> &'a str {
+  match url.strip_prefix('$').filter(|_| trusted) {
+    Some(name) => env.get(name.trim_matches('/')).filter(|value| value.len() > 1).unwrap_or_default(),
+    None => url,
+  }
+}
+
+/// Bun's order: a token, else a username with a password, which is plain text
+fn credentials(registry: &Registry, source: &str, key: &str, trusted: bool, env: &Env, warnings: &mut Vec<ConfigWarning>) -> Option<Auth> {
+  let mut read = |field: &str, text: &Option<String>| {
+    text
+      .as_deref()
+      .map(|text| expand(text, source, &format!("{key}.{field}"), trusted, env, warnings))
+      .unwrap_or_default()
+  };
+  let token = read("token", &registry.token);
+  let username = read("username", &registry.username);
+  let password = read("password", &registry.password);
+  match (token.is_empty(), username.is_empty() || password.is_empty()) {
+    (false, _) => Some(Auth::Bearer(token)),
+    (true, false) => Some(Auth::Basic(STANDARD.encode(format!("{username}:{password}")))),
+    (true, true) => None,
+  }
+}
+
+fn fields(registry: &Registry) -> impl Iterator<Item = &str> {
+  [&registry.token, &registry.username, &registry.password]
+    .into_iter()
+    .filter_map(|field| field.as_deref())
+}
+
+fn has_credentials(registry: &Registry) -> bool {
+  fields(registry).any(|field| !field.is_empty())
+}
+
+fn holds_name(registry: &Registry) -> bool {
+  fields(registry).any(|field| dollar_name(field).is_some())
+}
+
+/// The `NAME` of a whole-value `$NAME`
+fn dollar_name(text: &str) -> Option<&str> {
+  text
+    .strip_prefix('$')
+    .filter(|name| !name.is_empty() && name.chars().all(|char| char.is_ascii_alphanumeric() || char == '_'))
+}
+
+/// Bun reads a whole-value `$NAME` from the env; an unset one, or one in a project file, is empty, so `.npmrc` lines can apply
+fn expand(text: &str, source: &str, key: &str, trusted: bool, env: &Env, warnings: &mut Vec<ConfigWarning>) -> String {
+  let warn = |message: String| ConfigWarning {
+    source: source.to_string(),
+    key: key.to_string(),
+    message,
+  };
+  match dollar_name(text).map(|name| (name, trusted, env.get(name))) {
+    None => text.to_string(),
+    Some((name, false, _)) => {
+      warnings.push(warn(format!(
+        "is not sent: syncpack does not expand ${name} in the credentials of a project file"
+      )));
+      String::new()
+    }
+    Some((_, true, Some(value))) => value.to_string(),
+    Some((name, true, None)) => {
+      warnings.push(warn(format!(
+        "is empty, as ${name} is not set: syncpack reads the environment but not .env files"
+      )));
+      String::new()
+    }
+  }
+}
+
+/// `Route::from_url_text`, except that Bun sends `:token@` as a bearer token
+fn route(text: &str, source: &str, key: &str) -> (Route, Option<Auth>) {
+  let (route, auth) = npmrc::route(text, source, key);
+  let token = Url::parse(text).ok().and_then(|url| {
+    url
+      .password()
+      .filter(|_| url.username().is_empty())
+      .and_then(|password| percent_decode_str(password).decode_utf8().ok())
+      .map(|token| Auth::Bearer(token.into_owned()))
+  });
+  (route, auth.map(|auth| token.unwrap_or(auth)))
+}
+
+/// Bun keeps the default registry's credentials for an env registry on the same host, at or below its path, without moving to http
+fn inherits(old: &Route, new: &Route) -> bool {
+  let segments = |url: &Url| {
+    url
+      .path()
+      .split('/')
+      .filter(|segment| !segment.is_empty())
+      .map(str::to_string)
+      .collect::<Vec<_>>()
+  };
+  match (old, new) {
+    (Route::Valid(old), Route::Valid(new)) => {
+      (old.host_str(), old.port()) == (new.host_str(), new.port())
+        && (new.scheme() == "https" || old.scheme() != "https")
+        && segments(new).starts_with(&segments(old))
+    }
+    _ => false,
+  }
+}
+
+/// Bun matches each `//` key with its scheme dropped, its host lowercased and a default port dropped
+fn nerf_key(key: String) -> String {
+  key
+    .strip_prefix("//")
+    .and_then(|rest| rest.rsplit_once(':'))
+    .map(|(registry, field)| format!("//{}:{field}", nerf_dart(registry)))
+    .unwrap_or(key)
+}
+
+fn nerf_dart(registry: &str) -> String {
+  // Without a scheme, https's port is dropped, as syncpack sends credentials over http only to loopback
+  let (port, rest) = [("https://", ":443"), ("http://", ":80")]
+    .into_iter()
+    .find(|(scheme, _)| registry.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme)))
+    .map_or((":443", registry), |(scheme, port)| (port, &registry[scheme.len()..]));
+  let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+  let host = host.to_ascii_lowercase();
+  // In a bracketed IPv6 host only a colon after the `]` starts a port
+  let host = host
+    .strip_suffix(port)
+    .filter(|host| !host.starts_with('[') || host.ends_with(']'))
+    .unwrap_or(&host);
+  format!("{host}{path}")
+}

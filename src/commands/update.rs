@@ -238,6 +238,9 @@ fn placeholder_fix(source: &str) -> String {
     _ if source.ends_with(".yarnrc.yml") => format!(
       "credentials in {source} hold ${{}}, which syncpack does not expand there: put them under npmRegistries in ~/.yarnrc.yml, or set YARN_NPM_REGISTRY_SERVER and YARN_NPM_AUTH_TOKEN"
     ),
+    _ if source.ends_with("bunfig.toml") => format!(
+      "credentials in {source} name a $variable, which syncpack does not expand in a project file: move them to the global .bunfig.toml"
+    ),
     _ => format!(
       "credentials in {source} hold ${{}}, which syncpack does not expand in a project file: move them to ~/.npmrc or point NPM_CONFIG_USERCONFIG at that file"
     ),

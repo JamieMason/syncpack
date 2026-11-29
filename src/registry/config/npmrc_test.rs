@@ -525,7 +525,7 @@ fn route_credentials_win_over_a_key_line_for_the_packages_on_that_route_only() {
 /// The keys `withhold` keeps from `text` read with no expansion, its warnings, and the `(prefix, source)` pairs it records
 fn withheld_from(text: &str) -> (Vec<String>, Vec<ConfigWarning>, Vec<(String, String)>) {
   let (mut warnings, mut withheld) = (vec![], vec![]);
-  let kept = withhold(parse(text), SOURCE, &mut warnings, &mut withheld);
+  let kept = withhold(parse(text), SOURCE, Some, &mut warnings, &mut withheld);
   (kept.into_keys().collect(), warnings, withheld)
 }
 
@@ -582,6 +582,50 @@ fn withhold_keeps_literal_credentials_and_keys_which_are_not_credentials() {
 }
 
 #[test]
+fn withhold_drops_only_the_credentials_which_hold_a_placeholder_and_records_the_prefix_normalise_gives() {
+  let text =
+    "registry=https://h.example/\n//h.example/:_authToken=${TOK}\n//other.example/:_authToken=lit\n//third.example/:_password=${PW}\n";
+  let (mut warnings, mut withheld) = (vec![], vec![]);
+
+  let kept = withhold(
+    parse(text),
+    "project-rc",
+    |key| key.strip_prefix("//").map(|rest| format!("//normalised/{rest}")),
+    &mut warnings,
+    &mut withheld,
+  );
+
+  assert_eq!(kept.keys().collect::<Vec<_>>(), ["//other.example/:_authToken", "registry"]);
+  assert_eq!(
+    withheld,
+    [
+      ("//normalised/h.example/".to_string(), "project-rc".to_string()),
+      ("//normalised/third.example/".to_string(), "project-rc".to_string()),
+    ]
+  );
+  let warned: Vec<_> = warnings
+    .iter()
+    .map(|warning| (warning.source.as_str(), warning.key.as_str()))
+    .collect();
+  assert_eq!(
+    warned,
+    [
+      ("project-rc", "//h.example/:_authToken"),
+      ("project-rc", "//third.example/:_password")
+    ]
+  );
+
+  let (mut warnings, mut withheld) = (vec![], vec![]);
+  let kept = withhold(parse(text), "project-rc", |_| None, &mut warnings, &mut withheld);
+  assert_eq!(kept.keys().collect::<Vec<_>>(), ["//other.example/:_authToken", "registry"]);
+  assert!(
+    withheld.is_empty(),
+    "a key normalise gives nothing for records no prefix: {withheld:?}"
+  );
+  assert_eq!(warnings.len(), 2, "{warnings:?}");
+}
+
+#[test]
 fn a_trusted_layer_drops_a_credential_whose_variable_is_unset_and_warns_naming_the_variable() {
   let (mut warnings, mut withheld) = (vec![], vec![]);
 
@@ -590,6 +634,7 @@ fn a_trusted_layer_drops_a_credential_whose_variable_is_unset_and_warns_naming_t
     &env(&[]),
     true,
     SOURCE,
+    Some,
     &mut warnings,
     &mut withheld,
   );
@@ -608,6 +653,7 @@ fn a_trusted_layer_drops_a_credential_whose_variable_is_unset_and_warns_naming_t
     &env(&[]),
     true,
     SOURCE,
+    Some,
     &mut vec![],
     &mut vec![],
   );

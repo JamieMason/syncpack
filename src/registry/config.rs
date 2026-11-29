@@ -1,3 +1,4 @@
+mod bunfig;
 #[cfg(test)]
 #[path = "config_test.rs"]
 mod config_test;
@@ -67,7 +68,7 @@ pub struct AuthEntry {
 
 #[derive(Debug, PartialEq)]
 pub enum MatchRule {
-  /// npm: the longest key which is a path prefix of the request url
+  /// npm and Bun: the longest key which is a path prefix of the request url
   Prefix,
   /// Yarn `npmRegistries`: the registry url itself
   Exact,
@@ -206,7 +207,8 @@ impl ScopeRoute {
 }
 
 impl RegistryConfig {
-  /// Reads the npm config, which Yarn classic also follows, or Yarn Berry's `.yarnrc.yml` files; Bun and pnpm get the default config
+  /// Reads the npm config, which Yarn classic also follows, Yarn Berry's `.yarnrc.yml` files, or Bun's `bunfig.toml` and `.npmrc` files;
+  /// pnpm gets the default config
   pub fn load(
     io: &impl DiskIo,
     env: &Env,
@@ -218,7 +220,8 @@ impl RegistryConfig {
       // Only Yarn Berry reads `.yarnrc.yml` files, so without a sign of Berry in the project this is Yarn classic
       PackageManager::Yarn if !is_yarn_berry(io, cwd) => load_npm(io, env, cwd, package_manager),
       PackageManager::Yarn => load_yarn(io, env, cwd),
-      PackageManager::Bun | PackageManager::Pnpm => Ok((RegistryConfig::default(), vec![])),
+      PackageManager::Bun => load_bun(io, env, cwd),
+      PackageManager::Pnpm => Ok((RegistryConfig::default(), vec![])),
     }
   }
 
@@ -336,7 +339,7 @@ fn load_npm(
           file.as_ref().map(|(source, text)| {
             (
               source.as_str(),
-              npmrc::layer(text, env, trusted, source, &mut warnings, &mut withheld),
+              npmrc::layer(text, env, trusted, source, Some, &mut warnings, &mut withheld),
             )
           })
         })
@@ -411,6 +414,52 @@ fn lockfile_is_berry(io: &impl DiskIo, cwd: &Path) -> bool {
       .find(|line| !line.is_empty() && !line.starts_with(b"#"))
       .is_some_and(|line| line.starts_with(b"__metadata:"))
   })
+}
+
+/// Bun's layers, later winning: the user and project `.npmrc`, then the global and project `bunfig.toml`
+fn load_bun(io: &impl DiskIo, env: &Env, cwd: &Path) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
+  let home = env
+    .get(if env.os == "windows" { "USERPROFILE" } else { "HOME" })
+    .map(Path::new)
+    .filter(|home| home.is_absolute());
+  let xdg = env.get("XDG_CONFIG_HOME").map(Path::new).filter(|xdg| xdg.is_absolute());
+  let user_path = ["NPM_CONFIG_USERCONFIG", "npm_config_userconfig"]
+    .into_iter()
+    .find_map(|name| env.get(name).filter(|path| !path.is_empty()))
+    .map(|path| {
+      let tilde = path
+        .strip_prefix('~')
+        .and_then(|rest| rest.strip_prefix(['/', '\\']).or(rest.is_empty().then_some(rest)));
+      // Bun expands a tilde on every OS, and with no home joins the path as written
+      match (tilde, home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => cwd.join(path),
+      }
+    })
+    .or_else(|| {
+      xdg
+        .map(|xdg| xdg.join(".npmrc"))
+        .filter(|path| io.path_exists(path))
+        .or_else(|| home.map(|home| home.join(".npmrc")))
+    });
+  let global_bunfig = xdg.or(home).map(|dir| dir.join(".bunfig.toml"));
+  let project_npmrc = cwd.join(".npmrc");
+  let (user_path, project_trusted) = user_npmrc(user_path, &project_npmrc);
+  [user_path, Some(project_npmrc), global_bunfig, Some(cwd.join("bunfig.toml"))]
+    .into_iter()
+    .map(|path| path.map_or(Ok(None), |path| read_rc(io, &path)))
+    .collect::<Result<Vec<_>, _>>()
+    .and_then(|files| {
+      let file = |at: usize| files[at].as_ref().map(|(source, text)| (source.as_str(), text.as_str()));
+      let files = bunfig::Files {
+        user_npmrc: file(0),
+        project_npmrc: file(1),
+        project_trusted,
+        global_bunfig: file(2),
+        project_bunfig: file(3),
+      };
+      bunfig::derive(&files, env).map_err(|(path, reason)| LoadError::Parse { path, reason })
+    })
 }
 
 /// The user `.npmrc` to read and whether the project one is trusted; a user path naming the project file trusts it, so it is read once

@@ -45,6 +45,7 @@ yaml_serde = "0.10"
 yamlpatch = "1.33"
 yamlpath = "1.33"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde", "preserve_order"] }
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 

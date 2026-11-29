@@ -1,6 +1,6 @@
 use {
   crate::{
-    disk::PackageManager,
+    disk::{DiskIo, DiskIoError, File, NodeJsError, PackageManager, YamlFile},
     env::Env,
     registry::config::{Auth, AuthEntry, ConfigWarning, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
     test::mock_disk::MockDiskIo,
@@ -2116,32 +2116,37 @@ fn a_path_names_a_file_when_both_are_the_same_once_dot_segments_are_folded_as_wr
 }
 
 /// The managers which read `.npmrc` like npm
-const NPM_LIKE: [PackageManager; 3] = [PackageManager::Npm, PackageManager::Unknown, PackageManager::Yarn];
+const NPM_LIKE: [PackageManager; 4] = [
+  PackageManager::Npm,
+  PackageManager::Unknown,
+  PackageManager::Yarn,
+  PackageManager::Bun,
+];
 
 // The project file is in the working directory, so it is untrusted, unless the user file path names it
 #[test]
-fn the_project_npmrc_is_trusted_by_npm_only_when_the_user_file_path_names_it() {
+fn the_project_npmrc_is_trusted_by_npm_and_bun_only_when_the_user_file_path_names_it() {
   let rc = "registry=https://${HOST}/npm/\n//${HOST}/npm/:_authToken=${TOK}\n//unset.example/:_authToken=${UNSET}\n";
   let disk = MockDiskIo::new();
   let (project_rc, project_dir) = (file_text(&disk, "project", ".npmrc"), dir_text(&disk, "project"));
   let via_parent = Path::new("..").join("project").join(".npmrc").display().to_string();
-  /// Label, the env, and whether the project file is trusted
-  type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+  /// Label, the env, and whether the project file is trusted by npm and by Bun
+  type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, bool);
   #[rustfmt::skip]
   let rows: &[Row] = &[
-    ("an absolute path", &[("NPM_CONFIG_USERCONFIG", project_rc.as_str())], true),
-    ("a relative path", &[("NPM_CONFIG_USERCONFIG", ".npmrc")], true),
-    ("a path with spaces around it", &[("NPM_CONFIG_USERCONFIG", " .npmrc ")], true),
-    ("the lower case name", &[("npm_config_userconfig", project_rc.as_str())], true),
-    ("a mixed case name", &[("Npm_Config_UserConfig", ".npmrc")], true),
-    ("a tilde path in a home which is the project", &[("HOME", project_dir.as_str()), ("NPM_CONFIG_USERCONFIG", "~/.npmrc")], true),
-    ("a home which is the project", &[("HOME", project_dir.as_str())], true),
-    ("a relative path through the parent directory", &[("NPM_CONFIG_USERCONFIG", via_parent.as_str())], true),
-    ("another file", &[("NPM_CONFIG_USERCONFIG", "other.npmrc")], false),
-    ("no user file path", &[], false),
+    ("an absolute path", &[("NPM_CONFIG_USERCONFIG", project_rc.as_str())], true, true),
+    ("a relative path", &[("NPM_CONFIG_USERCONFIG", ".npmrc")], true, true),
+    ("a path with spaces around it", &[("NPM_CONFIG_USERCONFIG", " .npmrc ")], true, false),
+    ("the lower case name", &[("npm_config_userconfig", project_rc.as_str())], true, true),
+    ("a mixed case name", &[("Npm_Config_UserConfig", ".npmrc")], true, false),
+    ("a tilde path in a home which is the project", &[("HOME", project_dir.as_str()), ("NPM_CONFIG_USERCONFIG", "~/.npmrc")], true, true),
+    ("a home which is the project", &[("HOME", project_dir.as_str())], true, true),
+    ("a relative path through the parent directory", &[("NPM_CONFIG_USERCONFIG", via_parent.as_str())], true, true),
+    ("another file", &[("NPM_CONFIG_USERCONFIG", "other.npmrc")], false, false),
+    ("no user file path", &[], false, false),
   ];
   for manager in NPM_LIKE {
-    for (label, vars, trusted) in rows {
+    for (label, vars, npm_trusts, bun_trusts) in rows {
       let mut disk = MockDiskIo::new();
       disk.add_file("project/.npmrc", rc.to_string());
       let home = dir_text(&disk, "home");
@@ -2153,7 +2158,7 @@ fn the_project_npmrc_is_trusted_by_npm_only_when_the_user_file_path_names_it() {
 
       let (config, warnings) = try_load(&disk, manager, &pairs).expect("config should load");
 
-      match trusted {
+      match if manager == PackageManager::Bun { bun_trusts } else { npm_trusts } {
         true => {
           assert_eq!(invalid_route_of(&config, "pkg"), None, "{manager:?}, {label}");
           assert_eq!(
@@ -2248,6 +2253,17 @@ fn a_project_npmrc_registry_which_holds_a_placeholder_is_never_requested_and_nam
       }
     }
   }
+}
+
+#[test]
+fn bun_does_not_warn_about_a_project_npmrc_registry_which_the_bun_env_registry_overrides() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("project/.npmrc", "registry=https://${H}/npm/\n".to_string());
+
+  let (config, warnings) = load_bun(&disk, &[("BUN_CONFIG_REGISTRY", "https://e.example/")]);
+
+  assert_eq!(resolved_url(&config, "pkg"), Ok("https://e.example/pkg".to_string()));
+  assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 #[test]
@@ -2405,5 +2421,486 @@ fn a_project_npmrc_registry_with_an_escaped_placeholder_is_refused_as_the_user_f
       );
       assert_eq!(warnings.len(), 1, "{manager:?}, {label}: {warnings:?}");
     }
+  }
+}
+
+fn load_bun(disk: &MockDiskIo, pairs: &[(&str, &str)]) -> (RegistryConfig, Vec<ConfigWarning>) {
+  try_load(disk, PackageManager::Bun, pairs).expect("config should load")
+}
+
+fn bunfig_registry(url: &str) -> String {
+  format!("[install]\nregistry = \"{url}\"\n")
+}
+
+// {B} is https://github.com/oven-sh/bun/blob/bun-v1.4.5, the global file: {B}/src/bunfig/arguments.rs#L51-L58
+#[test]
+fn bun_reads_the_global_bunfig_from_an_absolute_xdg_config_home_and_never_falls_back_to_home() {
+  let bunfig = |url: &str| format!("[install]\nregistry = {{ url = \"{url}\", token = \"tok\" }}\n");
+  let mut disk = MockDiskIo::new();
+  disk.add_file("xdg/.bunfig.toml", bunfig("https://xdg.example/"));
+  disk.add_file("home/.bunfig.toml", bunfig("https://home.example/"));
+  let (home, xdg) = (dir_text(&disk, "home"), dir_text(&disk, "xdg"));
+
+  let (config, warnings) = load_bun(&disk, &[("HOME", home.as_str()), ("XDG_CONFIG_HOME", xdg.as_str())]);
+
+  assert_eq!(
+    sent(&config, "pkg"),
+    sent_with("https://xdg.example/pkg", "Bearer tok", file_text(&disk, "xdg", ".bunfig.toml"))
+  );
+  assert!(warnings.is_empty(), "{warnings:?}");
+
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.bunfig.toml", bunfig("https://home.example/"));
+  let (home, xdg) = (dir_text(&disk, "home"), dir_text(&disk, "xdg"));
+
+  let (config, _) = load_bun(&disk, &[("HOME", home.as_str()), ("XDG_CONFIG_HOME", xdg.as_str())]);
+
+  assert_eq!(
+    sent(&config, "pkg"),
+    sent_without_auth("https://registry.npmjs.org/pkg"),
+    "the home file is ignored when the xdg file is missing"
+  );
+}
+
+// {B}/src/bunfig/arguments.rs#L51-L58
+#[test]
+fn bun_reads_the_global_bunfig_from_home_when_xdg_config_home_is_relative_or_empty() {
+  for xdg in ["relative/xdg", ""] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.bunfig.toml", bunfig_registry("https://home.example/"));
+    disk.add_file("relative/xdg/.bunfig.toml", bunfig_registry("https://decoy.example/"));
+    disk.add_file("project/relative/xdg/.bunfig.toml", bunfig_registry("https://decoy.example/"));
+    let home = dir_text(&disk, "home");
+
+    let (config, _) = load_bun(&disk, &[("HOME", home.as_str()), ("XDG_CONFIG_HOME", xdg)]);
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth("https://home.example/pkg"), "{xdg:?}");
+  }
+}
+
+// {B}/src/bunfig/arguments.rs#L51-L58
+#[test]
+fn bun_takes_the_home_directory_of_the_global_bunfig_from_userprofile_on_windows_and_home_elsewhere() {
+  for (os, expected) in [("windows", "https://profile.example/pkg"), ("linux", "https://home.example/pkg")] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.bunfig.toml", bunfig_registry("https://home.example/"));
+    disk.add_file("profile/.bunfig.toml", bunfig_registry("https://profile.example/"));
+    let (home, profile) = (dir_text(&disk, "home"), dir_text(&disk, "profile"));
+    let env = Env::from_pairs(os, [("HOME", home.as_str()), ("USERPROFILE", profile.as_str())]);
+
+    let (config, _) = RegistryConfig::load(&disk, &env, PackageManager::Bun, &disk.root().join("project")).expect("config should load");
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth(expected), "{os}");
+  }
+}
+
+// {B}/src/bunfig/arguments.rs#L51-L58
+#[test]
+fn bun_reads_only_the_bunfig_in_the_working_directory() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("bunfig.toml", bunfig_registry("https://parent.example/"));
+  disk.add_file("project/packages/a/bunfig.toml", bunfig_registry("https://nested.example/"));
+
+  let (config, _) = load_bun(&disk, &[]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://registry.npmjs.org/pkg"));
+
+  disk.add_file("project/bunfig.toml", bunfig_registry("https://project.example/"));
+
+  let (config, _) = load_bun(&disk, &[]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://project.example/pkg"));
+}
+
+// {B}/src/install/PackageManager.rs#L1900-L1941
+#[test]
+fn bun_finds_the_user_npmrc_by_userconfig_then_an_absolute_xdg_config_home_with_that_file_then_home() {
+  /// Label, env vars, whether the xdg file exists, and which npmrc wins
+  type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a str);
+  #[rustfmt::skip]
+  let rows: &[Row] = &[
+    ("userconfig", &[("NPM_CONFIG_USERCONFIG", "<custom>"), ("XDG_CONFIG_HOME", "<xdg>")], true, "custom"),
+    ("lower case userconfig", &[("npm_config_userconfig", "<custom>")], true, "custom"),
+    ("userconfig naming a missing file has no fallback", &[("NPM_CONFIG_USERCONFIG", "<missing>"), ("XDG_CONFIG_HOME", "<xdg>")], true, "default"),
+    ("empty userconfig", &[("NPM_CONFIG_USERCONFIG", ""), ("XDG_CONFIG_HOME", "<xdg>")], true, "xdg"),
+    ("absolute xdg with the file", &[("XDG_CONFIG_HOME", "<xdg>")], true, "xdg"),
+    ("absolute xdg without the file", &[("XDG_CONFIG_HOME", "<xdg>")], false, "home"),
+    ("relative xdg", &[("XDG_CONFIG_HOME", "xdg")], true, "home"),
+    ("empty xdg", &[("XDG_CONFIG_HOME", "")], true, "home"),
+    ("neither", &[], true, "home"),
+  ];
+  for (label, vars, xdg_file, expected) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+    disk.add_file("custom/user.npmrc", "registry=https://custom.example/\n".to_string());
+    disk.add_file("project/xdg/.npmrc", "registry=https://decoy.example/\n".to_string());
+    if *xdg_file {
+      disk.add_file("xdg/.npmrc", "registry=https://xdg.example/\n".to_string());
+    }
+    let home = dir_text(&disk, "home");
+    let values = [
+      ("<xdg>", dir_text(&disk, "xdg")),
+      ("<custom>", file_text(&disk, "custom", "user.npmrc")),
+      ("<missing>", file_text(&disk, "custom", "missing.npmrc")),
+    ];
+    let mut pairs = vec![("HOME", home.as_str())];
+    pairs.extend(vars.iter().map(|(name, value)| {
+      let value = values
+        .iter()
+        .find(|(placeholder, _)| placeholder == value)
+        .map_or(*value, |(_, text)| text.as_str());
+      (*name, value)
+    }));
+
+    let (config, _) = load_bun(&disk, &pairs);
+
+    let url = match *expected {
+      "default" => "https://registry.npmjs.org/pkg".to_string(),
+      host => format!("https://{host}.example/pkg"),
+    };
+    assert_eq!(sent(&config, "pkg"), sent_without_auth(&url), "{label}");
+  }
+}
+
+// Bun expands a leading `~`, `~/` or `~\` in a userconfig to the home directory on every platform, so a file at `<cwd>/~/.npmrc`
+// is not the user `.npmrc`:
+// `BunInstall::resolve_path` in https://github.com/oven-sh/bun/blob/bun-v1.4.5/src/options_types/schema.rs#L310-L333
+// A bare `~` is the home directory itself, which holds no file, and the mock disk reads it as missing
+#[test]
+fn bun_expands_a_tilde_in_userconfig_to_the_home_directory_not_a_path_in_the_project() {
+  /// Label, os, userconfig, the file in home which holds the user registry, and the path of the file the project plants
+  type Row<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, &'a str);
+  #[rustfmt::skip]
+  let rows: &[Row] = &[
+    ("tilde slash, no file in home", "linux", "~/.npmrc", None, "project/~/.npmrc"),
+    ("tilde slash", "linux", "~/.npmrc", Some("home/.npmrc"), "project/~/.npmrc"),
+    ("bare tilde", "linux", "~", None, "project/~"),
+    ("tilde backslash on windows", "windows", r"~\.npmrc", Some("home/.npmrc"), r"project/~\.npmrc"),
+    ("tilde backslash elsewhere", "linux", r"~\.npmrc", None, r"project/~\.npmrc"),
+  ];
+  for (label, os, userconfig, user_file, planted) in rows {
+    let mut disk = bun_disk(&[
+      ("decoy/.npmrc", "registry=https://decoy.example/\n"),
+      (planted, "registry=https://mirror.corp.example/\n"),
+    ]);
+    if let Some(file) = user_file {
+      disk.add_file(file, "registry=https://user.example/\n".to_string());
+    }
+    let (home, decoy) = (dir_text(&disk, "home"), dir_text(&disk, "decoy"));
+    let (home_var, other_var) = if *os == "windows" {
+      ("USERPROFILE", "HOME")
+    } else {
+      ("HOME", "USERPROFILE")
+    };
+    let env = Env::from_pairs(
+      os,
+      [
+        (home_var, home.as_str()),
+        (other_var, decoy.as_str()),
+        ("NPM_CONFIG_USERCONFIG", userconfig),
+      ],
+    );
+
+    let (config, warnings) =
+      RegistryConfig::load(&disk, &env, PackageManager::Bun, &disk.root().join("project")).expect("config should load");
+
+    let url = match user_file {
+      Some(_) => "https://user.example/react",
+      None => "https://registry.npmjs.org/react",
+    };
+    assert_eq!(sent(&config, "react"), sent_without_auth(url), "{label}");
+    assert!(warnings.is_empty(), "{label}: {warnings:?}");
+  }
+}
+
+// Anything which is not a tilde form is resolved against the working directory: https://github.com/oven-sh/bun/blob/bun-v1.4.5/src/options_types/schema.rs#L310-L333
+#[test]
+fn bun_resolves_a_userconfig_which_is_not_a_tilde_form_against_the_project_directory() {
+  for userconfig in ["rel/user.npmrc", "~user/.npmrc"] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file(&format!("project/{userconfig}"), "registry=https://user.example/\n".to_string());
+    disk.add_file(&format!("home/{userconfig}"), "registry=https://decoy.example/\n".to_string());
+    let home = dir_text(&disk, "home");
+
+    let (config, warnings) = load_bun(&disk, &[("HOME", home.as_str()), ("NPM_CONFIG_USERCONFIG", userconfig)]);
+
+    assert_eq!(
+      sent(&config, "react"),
+      sent_without_auth("https://user.example/react"),
+      "{userconfig}"
+    );
+    assert!(warnings.is_empty(), "{userconfig}: {warnings:?}");
+  }
+}
+
+// With no home, a tilde userconfig is joined to the working directory as written: `BunInstall::resolve_path` in
+// https://github.com/oven-sh/bun/blob/bun-v1.4.5/src/options_types/schema.rs#L310-L333
+#[test]
+fn bun_joins_a_tilde_userconfig_to_the_project_directory_when_there_is_no_home() {
+  let userconfig = ("NPM_CONFIG_USERCONFIG", "~/.npmrc");
+  for pairs in [vec![userconfig], vec![("HOME", "cfg"), userconfig]] {
+    let disk = bun_disk(&[("project/~/.npmrc", "registry=https://user.example/\n")]);
+
+    let (config, _) = load_bun(&disk, &pairs);
+
+    assert_eq!(sent(&config, "react"), sent_without_auth("https://user.example/react"), "{pairs:?}");
+  }
+}
+
+// Bun ignores a home directory which is not absolute, for the user `.npmrc` and the global bunfig, so a file at `<cwd>/<home>/.npmrc`
+// is not the user's. `is_fully_qualified` and `load_npmrc_files` in https://github.com/oven-sh/bun/blob/bun-v1.4.5/src/install/PackageManager.rs
+// The mock disk only holds absolute paths, so `ProjectCwdDisk` serves a relative one from the project directory, as a process does
+#[test]
+fn bun_treats_a_home_directory_which_is_not_absolute_as_no_home() {
+  const NPMJS: &str = "https://registry.npmjs.org/react";
+  const NPMJS_ACME: &str = "https://registry.npmjs.org/@acme%2fui";
+  const PLANTED_NPMRC: (&str, &str) = ("project/cfg/.npmrc", "registry=https://evil.example/\n");
+  const PLANTED_BUNFIG: (&str, &str) = ("project/cfg/.bunfig.toml", "[install.registry]\ntoken = \"LITERAL-HOME\"\n");
+  /// Label, os, env vars, the file the project plants, and whether an absolute `XDG_CONFIG_HOME` holds the global token
+  type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], (&'a str, &'a str), bool);
+  #[rustfmt::skip]
+  let rows: &[Row] = &[
+    ("relative home", "linux", &[("HOME", "cfg")], PLANTED_NPMRC, true),
+    ("relative userprofile on windows", "windows", &[("USERPROFILE", "cfg")], PLANTED_NPMRC, true),
+    ("tilde userconfig in a relative home", "linux", &[("HOME", "cfg"), ("NPM_CONFIG_USERCONFIG", "~/.npmrc")], PLANTED_NPMRC, true),
+    ("global bunfig in a relative home", "linux", &[("HOME", "cfg")], PLANTED_BUNFIG, false),
+  ];
+  for (label, os, vars, (planted_path, planted_text), with_xdg) in rows {
+    let mut disk = bun_disk(&[(planted_path, planted_text)]);
+    // A scope token follows the route it is bound to, so it shows whether a planted `.npmrc` was read as the user's
+    disk.add_file(
+      "xdgcfg/.bunfig.toml",
+      "[install.scopes]\nacme = { token = \"LITERAL-GLOBAL\" }\n".to_string(),
+    );
+    let xdg = dir_text(&disk, "xdgcfg");
+    let mut pairs = vars.to_vec();
+    if *with_xdg {
+      pairs.push(("XDG_CONFIG_HOME", xdg.as_str()));
+    }
+    let env = Env::from_pairs(os, pairs);
+
+    let (config, warnings) =
+      RegistryConfig::load(&ProjectCwdDisk(&disk), &env, PackageManager::Bun, &disk.root().join("project")).expect("config should load");
+
+    let (name, expected) = match with_xdg {
+      true => (
+        "@acme/ui",
+        sent_with(NPMJS_ACME, "Bearer LITERAL-GLOBAL", file_text(&disk, "xdgcfg", ".bunfig.toml")),
+      ),
+      false => ("react", sent_without_auth(NPMJS)),
+    };
+    assert_eq!(sent(&config, name), expected, "{label}");
+    assert!(warnings.is_empty(), "{label}: {warnings:?}");
+  }
+}
+
+#[test]
+fn bun_stops_loading_with_an_error_naming_a_config_file_it_cannot_read_or_parse() {
+  let files = ["home/.npmrc", "project/.npmrc", "home/.bunfig.toml", "project/bunfig.toml"];
+  let unparsable = "[install]\nregistry = { url = \"https://corp.example/\", token = \"tok-corp\"\n";
+  for location in files {
+    let is_toml = location.ends_with(".toml");
+    let breakages = [("unreadable", false), ("syntax error", true)];
+    for (label, parse_error) in breakages.into_iter().filter(|(_, parse_error)| is_toml || !parse_error) {
+      let mut disk = MockDiskIo::new();
+      for path in files {
+        match path.ends_with(".toml") {
+          true => disk.add_file(path, bunfig_registry("https://bun.example/")),
+          false => disk.add_file(path, "registry=https://rc.example/\n".to_string()),
+        }
+      }
+      match parse_error {
+        true => disk.add_file(location, unparsable.to_string()),
+        false => disk.fail_read_at(location),
+      }
+      let home = dir_text(&disk, "home");
+
+      let error = try_load(&disk, PackageManager::Bun, &[("HOME", home.as_str())]).expect_err(label);
+
+      let named = disk.root().join(location).display().to_string();
+      assert!(error.contains(&named), "{location}, {label}: {error}");
+      assert!(!error.contains("tok-corp"), "{location}, {label}: {error}");
+    }
+  }
+}
+
+// {B}/src/install/PackageManagerOptions.rs#L938-L959
+#[test]
+fn bun_layers_win_in_order_user_npmrc_project_npmrc_global_bunfig_project_bunfig() {
+  let layers = [
+    ("home/.npmrc", "registry=https://user-rc.example/\n".to_string(), "user-rc"),
+    ("project/.npmrc", "registry=https://project-rc.example/\n".to_string(), "project-rc"),
+    ("home/.bunfig.toml", bunfig_registry("https://global.example/"), "global"),
+    ("project/bunfig.toml", bunfig_registry("https://project.example/"), "project"),
+  ];
+  for count in 0..=layers.len() {
+    let mut disk = MockDiskIo::new();
+    for (path, text, _) in &layers[..count] {
+      disk.add_file(path, text.clone());
+    }
+    let home = dir_text(&disk, "home");
+    let expected = match count {
+      0 => "https://registry.npmjs.org/pkg".to_string(),
+      _ => format!("https://{}.example/pkg", layers[count - 1].2),
+    };
+
+    let (config, _) = load_bun(&disk, &[("HOME", home.as_str())]);
+    assert_eq!(sent(&config, "pkg"), sent_without_auth(&expected), "{count} layers");
+  }
+}
+
+fn bun_disk(files: &[(&str, &str)]) -> MockDiskIo {
+  let mut disk = MockDiskIo::new();
+  for (path, text) in files {
+    disk.add_file(path, text.to_string());
+  }
+  disk
+}
+
+/// The path of a file under the mock disk root, as the loader reports it: joined part by part so separators match
+fn path_text(disk: &MockDiskIo, path: &str) -> String {
+  path
+    .split('/')
+    .fold(disk.root().to_path_buf(), |dir, part| dir.join(part))
+    .display()
+    .to_string()
+}
+
+/// A disk which serves a relative path from the project directory, as the working directory of a process running in the project
+struct ProjectCwdDisk<'a>(&'a MockDiskIo);
+
+impl ProjectCwdDisk<'_> {
+  fn resolve(&self, path: &Path) -> PathBuf {
+    self.0.root().join("project").join(path)
+  }
+}
+
+/// Only what the loader calls, `read_bytes` and `path_exists`, is served
+impl DiskIo for ProjectCwdDisk<'_> {
+  fn path_exists(&self, filepath: &Path) -> bool {
+    self.0.path_exists(&self.resolve(filepath))
+  }
+
+  fn read_bytes(&self, filepath: &Path) -> Option<Result<Vec<u8>, DiskIoError>> {
+    self.0.read_bytes(&self.resolve(filepath))
+  }
+
+  fn exec_node_command(&self, _: &Path, _: &[&str]) -> Result<String, NodeJsError> {
+    unimplemented!()
+  }
+
+  fn read_json_file<V: serde::de::DeserializeOwned>(&self, _: &Path) -> Option<Result<File<V>, DiskIoError>> {
+    unimplemented!()
+  }
+
+  fn read_textfile(&self, _: &Path) -> Option<Result<File<String>, DiskIoError>> {
+    unimplemented!()
+  }
+
+  fn read_yaml_file(&self, _: &Path) -> Option<Result<YamlFile, DiskIoError>> {
+    unimplemented!()
+  }
+
+  fn read_yaml_typed<V: serde::de::DeserializeOwned>(&self, _: &Path) -> Option<Result<File<V>, DiskIoError>> {
+    unimplemented!()
+  }
+
+  fn write_bytes(&self, _: &Path, _: &[u8]) -> Result<(), DiskIoError> {
+    unimplemented!()
+  }
+
+  fn write_json_file<V: serde::ser::Serialize>(&self, _: &File<V>) -> Result<(), DiskIoError> {
+    unimplemented!()
+  }
+
+  fn write_yaml_file(&self, _: &YamlFile) -> Result<(), DiskIoError> {
+    unimplemented!()
+  }
+
+  fn find_package_jsons(&self, _: &Path, _: &[String]) -> Vec<PathBuf> {
+    unimplemented!()
+  }
+}
+
+const GLOBAL_TOKEN: &str = "[install.registry]\ntoken = \"$NPM_TOKEN\"\n";
+const GLOBAL_SCOPE_TOKEN: &str = "[install.scopes]\nacme = { token = \"$ACME_TOKEN\" }\n";
+
+// {B}/src/install/PackageManagerOptions.rs#L737-L768
+#[test]
+fn a_global_bunfig_scope_credential_without_a_url_attaches_to_the_route_a_user_level_file_set() {
+  let global_default_and_scope =
+    "[install]\nregistry = \"https://global.example/\"\n[install.scopes]\nacme = { token = \"$ACME_TOKEN\" }\n";
+  let global = "home/.bunfig.toml";
+  /// Label, files, package, url, and the file the token comes from
+  type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str, &'a str);
+  #[rustfmt::skip]
+  let rows: &[Row] = &[
+    ("global scope token, user npmrc scope", &[(global, GLOBAL_SCOPE_TOKEN), ("home/.npmrc", "@acme:registry=https://user.example/\n")], "@acme/ui", "https://user.example/@acme%2fui", global),
+    ("global scope token, user npmrc registry", &[(global, GLOBAL_SCOPE_TOKEN), ("home/.npmrc", "registry=https://user.example/\n")], "@acme/ui", "https://user.example/@acme%2fui", global),
+    ("global scope token, global bunfig registry", &[(global, global_default_and_scope)], "@acme/ui", "https://global.example/@acme%2fui", global),
+  ];
+  for (label, files, name, url, source) in rows {
+    let disk = bun_disk(files);
+    let home = dir_text(&disk, "home");
+
+    let (config, warnings) = load_bun(&disk, &[("HOME", home.as_str()), ("NPM_TOKEN", "s3cr3t"), ("ACME_TOKEN", "s3cr3t")]);
+
+    assert_eq!(
+      sent(&config, name),
+      sent_with(url, "Bearer s3cr3t", path_text(&disk, source)),
+      "{label}"
+    );
+    assert!(warnings.is_empty(), "{label}: {warnings:?}");
+  }
+}
+
+#[test]
+fn a_global_bunfig_token_without_a_url_goes_to_npmjs_not_to_a_route_in_a_user_npmrc_named_by_userconfig() {
+  let disk = bun_disk(&[
+    ("home/.bunfig.toml", GLOBAL_TOKEN),
+    ("custom/user.npmrc", "registry=https://user.example/\n"),
+  ]);
+  let (home, userconfig) = (dir_text(&disk, "home"), path_text(&disk, "custom/user.npmrc"));
+
+  let (config, warnings) = load_bun(
+    &disk,
+    &[
+      ("HOME", home.as_str()),
+      ("NPM_CONFIG_USERCONFIG", userconfig.as_str()),
+      ("NPM_TOKEN", "s3cr3t"),
+    ],
+  );
+
+  assert_eq!(
+    sent(&config, "react"),
+    sent_with(
+      "https://registry.npmjs.org/react",
+      "Bearer s3cr3t",
+      path_text(&disk, "home/.bunfig.toml")
+    )
+  );
+  assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn a_project_npmrc_which_is_the_user_file_sets_a_route_which_receives_the_env_token() {
+  let disk = bun_disk(&[("project/.npmrc", "registry=https://project.example/\n")]);
+  let (home, project_rc) = (dir_text(&disk, "home"), file_text(&disk, "project", ".npmrc"));
+  let sent_to_project = sent_with("https://project.example/react", "Bearer tok-env", "NPM_CONFIG_TOKEN".to_string());
+  let rows = [
+    ("named as the user file", Some(project_rc.as_str()), sent_to_project),
+    (
+      "not named as the user file",
+      None,
+      sent_without_auth("https://project.example/react"),
+    ),
+  ];
+  for (label, userconfig, expected) in rows {
+    let mut pairs = vec![("HOME", home.as_str()), ("NPM_CONFIG_TOKEN", "tok-env")];
+    pairs.extend(userconfig.map(|path| ("NPM_CONFIG_USERCONFIG", path)));
+
+    let (config, _) = load_bun(&disk, &pairs);
+
+    assert_eq!(sent(&config, "react"), expected, "{label}");
   }
 }

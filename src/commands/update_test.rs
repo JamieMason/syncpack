@@ -629,6 +629,39 @@ mod registry_routing {
   }
 
   #[tokio::test]
+  async fn bun_routes_by_bunfig_over_the_npmrc_with_tokens_from_the_env_and_the_env_token_only_for_the_default_registry() {
+    let npmrc = "registry=https://npm.example/\n//npm.example/:_authToken=NPMRC\n@acme:registry=https://acme.example/\n";
+    let bunfig = "[install]\nregistry = { url = \"https://bun.example/\", token = \"$BUN_T\" }\n\n\
+                  [install.scopes]\nacme = { url = \"https://acme.example/\", token = \"$ACME_T\" }\n";
+    let rows = [
+      ("tokens named by the bunfig", vec![], "Bearer B"),
+      ("env token", vec![("NPM_CONFIG_TOKEN", "E")], "Bearer E"),
+    ];
+    for (label, extra, react_authorization) in rows {
+      let mut pairs = vec![("BUN_T", "B"), ("ACME_T", "A"), ("HOME", "/home/u")];
+      pairs.extend(extra);
+      // The global bunfig is the user's own, so it can name variables to send; a project bunfig cannot
+      let builder = project()
+        .with_bun_package_manager()
+        .with_env(Env::from_pairs("linux", pairs))
+        .with_text_file(".npmrc", npmrc)
+        .with_text_file("/home/u/.bunfig.toml", bunfig);
+
+      let (requests, failed) = run_update(builder).await;
+
+      assert_eq!(
+        requests,
+        vec![
+          request("https://acme.example/@acme%2fui", Some("Bearer A")),
+          request("https://bun.example/react", Some(react_authorization)),
+        ],
+        "{label}"
+      );
+      assert!(failed.is_empty(), "{label}: {failed:?}");
+    }
+  }
+
+  #[tokio::test]
   async fn yarn_berry_routes_by_yarnrc_yml_with_scope_tokens_from_the_env_and_ignores_the_npmrc() {
     // The home file is the user's own, so it can name variables to send; a project file cannot
     let home_dir = TestBuilder::root().join("home");
@@ -871,6 +904,19 @@ mod failure_lines {
     assert_eq!(
       lines(builder).await,
       vec!["@acme/ui: 401 from npm.pkg.github.com (no auth sent)".to_string()]
+    );
+  }
+
+  #[tokio::test]
+  async fn credentials_from_an_environment_variable_name_the_variable() {
+    let builder = project(json!({"react": "^1.0.0"}))
+      .with_bun_package_manager()
+      .with_env(Env::from_pairs("linux", [("NPM_CONFIG_TOKEN", "tok-env-2b7")]))
+      .with_registry_failure("react", MockFailure::Status(401));
+
+    assert_eq!(
+      lines(builder).await,
+      vec!["react: 401 from registry.npmjs.org (auth from NPM_CONFIG_TOKEN)".to_string()]
     );
   }
 
@@ -1228,10 +1274,11 @@ mod failure_lines {
   #[tokio::test]
   async fn an_unauthorised_package_whose_credentials_were_withheld_from_the_project_npmrc_names_the_user_file_fix() {
     type WithManager = fn(TestBuilder) -> TestBuilder;
-    let managers: [(&str, WithManager); 3] = [
+    let managers: [(&str, WithManager); 4] = [
       ("npm", TestBuilder::with_npm_package_manager),
       ("unknown", TestBuilder::with_unknown_package_manager),
       ("yarn classic", TestBuilder::with_yarn_package_manager),
+      ("bun", TestBuilder::with_bun_package_manager),
     ];
     let private = "registry=https://private.example/npm/\n";
     let placeholder = |key: &str| format!("{private}{key}:_authToken=${{TOK}}\n");
@@ -1286,6 +1333,30 @@ mod failure_lines {
         assert!(!lines[0].contains("tok-4c8e"), "{manager}, {label}: {}", lines[0]);
       }
     }
+  }
+
+  #[tokio::test]
+  async fn a_bun_package_refused_after_its_project_bunfig_credentials_were_withheld_names_that_file() {
+    let bunfig = "[install]\nregistry = { url = \"https://private.example/npm/\", token = \"$TOK\" }\n";
+    let bunfig_path = TestBuilder::root().join("bunfig.toml").display().to_string();
+    let builder = project(json!({"react": "^1.0.0"}))
+      .with_bun_package_manager()
+      .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", "/home/u")]))
+      .with_text_file("bunfig.toml", bunfig)
+      .with_registry_failure("react", MockFailure::Status(401));
+
+    let lines = lines(builder).await;
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+      lines[0].starts_with("react: 401 from private.example (no auth sent) - ") && lines[0].contains(&bunfig_path),
+      "{lines:?}"
+    );
+    assert!(
+      lines[0].contains("move them to the global .bunfig.toml") && !lines[0].contains("NPM_CONFIG_USERCONFIG"),
+      "{lines:?}"
+    );
+    assert!(!lines[0].contains("tok-4c8e"), "{lines:?}");
   }
 
   // A project `.yarnrc.yml` never expands `${}` in credentials, so a refused package is told how to get them sent

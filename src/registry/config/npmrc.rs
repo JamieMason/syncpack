@@ -39,6 +39,14 @@ pub fn parse(text: &str) -> BTreeMap<String, String> {
 
 /// Merges `(source, parsed)` layers so later layers win per key, then reads routes and auth from the result
 pub fn derive(layers: &[(&str, BTreeMap<String, String>)]) -> (RegistryConfig, Vec<ConfigWarning>) {
+  derive_with(layers, route)
+}
+
+/// `derive`, with `route` reading each registry url as `(text, source, key)` into a route and the credentials it holds
+pub fn derive_with(
+  layers: &[(&str, BTreeMap<String, String>)],
+  route: fn(&str, &str, &str) -> (Route, Option<Auth>),
+) -> (RegistryConfig, Vec<ConfigWarning>) {
   let merged: BTreeMap<&str, (&str, &str)> = layers
     .iter()
     .flat_map(|(source, values)| values.iter().map(move |(key, value)| (key.as_str(), (value.as_str(), *source))))
@@ -107,6 +115,7 @@ pub(crate) fn layer(
   env: &Env,
   trusted: bool,
   source: &str,
+  normalise: impl Fn(String) -> Option<String>,
   warnings: &mut Vec<ConfigWarning>,
   withheld: &mut Vec<(String, String)>,
 ) -> BTreeMap<String, String> {
@@ -130,15 +139,16 @@ pub(crate) fn layer(
       })
       .map(|(key, value)| (replace_env(&key, env), replace_env(&value, env)))
       .collect(),
-    false => unescape_env(withhold(parse(text), source, warnings, withheld)),
+    false => unescape_env(withhold(parse(text), source, normalise, warnings, withheld)),
   }
 }
 
-/// A project file's keys without the credentials which hold a placeholder, each warned about, with the prefix of its key kept in
-/// `withheld` beside the file
+/// A project file's keys without the credentials which hold a placeholder, each warned about, with the prefix `normalise` gives its key
+/// kept in `withheld` beside the file
 fn withhold(
   values: BTreeMap<String, String>,
   source: &str,
+  normalise: impl Fn(String) -> Option<String>,
   warnings: &mut Vec<ConfigWarning>,
   withheld: &mut Vec<(String, String)>,
 ) -> BTreeMap<String, String> {
@@ -147,7 +157,8 @@ fn withhold(
     .filter(|(key, value)| {
       let held = (key.starts_with("//") || CREDENTIALS.contains(&key.as_str())) && (has_placeholder(key) || has_placeholder(value));
       if held {
-        withheld.extend(key.rsplit_once(':').map(|(prefix, _)| (prefix.to_string(), source.to_string())));
+        withheld
+          .extend(normalise(key.clone()).and_then(|key| key.rsplit_once(':').map(|(prefix, _)| (prefix.to_string(), source.to_string()))));
         warnings.push(ConfigWarning {
           source: source.to_string(),
           key: key.clone(),
@@ -160,7 +171,7 @@ fn withhold(
 }
 
 /// `Route::from_url_text`, except a url still holding a placeholder is never fetched
-fn route(text: &str, source: &str, key: &str) -> (Route, Option<Auth>) {
+pub(crate) fn route(text: &str, source: &str, key: &str) -> (Route, Option<Auth>) {
   match has_placeholder(text) {
     true => (
       Route::Invalid {
@@ -269,7 +280,7 @@ fn is_js_whitespace(char: char) -> bool {
   (char.is_whitespace() && char != '\u{85}') || char == '\u{feff}'
 }
 
-fn is_route(key: &str) -> bool {
+pub(crate) fn is_route(key: &str) -> bool {
   key == "registry" || (key.starts_with('@') && key.ends_with(":registry"))
 }
 
