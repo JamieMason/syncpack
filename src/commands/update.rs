@@ -247,6 +247,7 @@ pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &
   let now = update_row::unix_now();
   let rows = build_update_rows(&ctx, &registry_updates, now);
   let was_outdated = !rows.is_empty();
+  let nothing_checked = !registry_updates.failed.is_empty() && registry_updates.updates_by_internal_name.is_empty();
 
   // Resolve which rows the user actually wants to apply.
   let (selection, applying): (Option<Vec<bool>>, Vec<usize>) = if !was_outdated || ctx.config.cli.check {
@@ -328,7 +329,7 @@ pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &
   }
 
   // An auth failure wins over `--check` finding updates, as fixing it can reveal more
-  match (auth_failed, ctx.config.cli.check && was_outdated) {
+  match (auth_failed, ctx.config.cli.check && (was_outdated || nothing_checked)) {
     (true, _) => Err(SyncpackError::RegistryAuthFailed),
     (false, true) => Err(SyncpackError::IssuesFound),
     (false, false) => Ok(ctx),

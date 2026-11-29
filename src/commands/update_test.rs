@@ -1186,6 +1186,7 @@ mod failure_output {
 
   const INSECURE_NPMRC: &str = "@acme:registry=http://insecure.example/npm/\n//insecure.example/npm/:_authToken=T\n";
   const INVALID_NPMRC: &str = "@acme:registry=ftp://host.example/npm\n";
+  const INVALID_DEFAULT_NPMRC: &str = "registry=ftp://host.example/npm\n";
   const UNUSABLE_NPMRC: &str = "@acme:registry=https://corp.example/npm/\n//corp.example/npm/:_authToken=T\u{7f}\n";
 
   #[derive(Clone, Copy)]
@@ -1307,7 +1308,7 @@ mod failure_output {
   }
 
   #[tokio::test]
-  async fn only_a_401_a_403_or_credentials_which_were_not_sent_make_update_return_an_error() {
+  async fn beside_a_dependency_which_was_found_only_a_401_a_403_or_credentials_which_were_not_sent_make_update_return_an_error() {
     use {Failing::*, TransportKind::*};
     #[rustfmt::skip]
     let rows: &[(&str, Failing, Mode, bool, &str)] = &[
@@ -1341,6 +1342,68 @@ mod failure_output {
       let output = run(project(*failing, *outdated), MockTui::select_all(), *mode).await;
 
       assert_eq!(verdict(&output.result), *expected, "{label}");
+    }
+  }
+
+  /// `react` and `@acme/ui` are both requested and found, up to date, by the mock registry unless a row makes them fail
+  fn two_dependencies() -> TestBuilder {
+    TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"react": "^1.0.0", "@acme/ui": "^1.0.0"}}))
+      .with_registry_updates(json!({"react": ["1.0.0"], "@acme/ui": ["1.0.0"]}))
+  }
+
+  #[tokio::test]
+  async fn check_returns_an_error_when_every_lookup_failed_so_nothing_was_checked() {
+    let rows: Vec<(&str, TestBuilder, Mode, &str)> = vec![
+      (
+        "check, every dependency 500",
+        two_dependencies()
+          .with_registry_failure("react", MockFailure::Status(500))
+          .with_registry_failure("@acme/ui", MockFailure::Status(500)),
+        CHECK,
+        "issues found",
+      ),
+      (
+        "check, every dependency has an invalid default registry",
+        two_dependencies().with_text_file(".npmrc", INVALID_DEFAULT_NPMRC),
+        CHECK,
+        "issues found",
+      ),
+      (
+        "check, every dependency 401",
+        two_dependencies()
+          .with_registry_failure("react", MockFailure::Status(401))
+          .with_registry_failure("@acme/ui", MockFailure::Status(401)),
+        CHECK,
+        "auth failed",
+      ),
+      (
+        "check, one dependency 404 and the other found",
+        two_dependencies().with_registry_failure("@acme/ui", MockFailure::Status(404)),
+        CHECK,
+        "ok",
+      ),
+      (
+        "no check, every dependency 500",
+        two_dependencies()
+          .with_registry_failure("react", MockFailure::Status(500))
+          .with_registry_failure("@acme/ui", MockFailure::Status(500)),
+        APPLY,
+        "ok",
+      ),
+      (
+        "check, no dependencies",
+        TestBuilder::new()
+          .with_package(json!({"name": "a", "version": "1.0.0"}))
+          .with_registry_updates(json!({})),
+        CHECK,
+        "ok",
+      ),
+    ];
+    for (label, builder, mode, expected) in rows {
+      let output = run(builder, MockTui::select_all(), mode).await;
+
+      assert_eq!(verdict(&output.result), expected, "{label}");
     }
   }
 
