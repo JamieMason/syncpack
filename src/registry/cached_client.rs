@@ -43,12 +43,12 @@ where
   D: DiskIo + std::fmt::Debug + Send + Sync + 'static,
 {
   async fn fetch(&self, update_url: &UpdateUrl) -> Result<Arc<AllPackageVersions>, RegistryError> {
-    if let Some(hit) = self.cache.lookup(&update_url.url) {
+    if let Some(hit) = self.cache.lookup(update_url.url.as_str()) {
       debug!("registry cache hit for {}", update_url.url);
       return Ok(hit);
     }
     let fresh = self.inner.fetch(update_url).await?;
-    self.cache.store(&update_url.url, Arc::clone(&fresh));
+    self.cache.store(update_url.url.as_str(), Arc::clone(&fresh));
     Ok(fresh)
   }
 }

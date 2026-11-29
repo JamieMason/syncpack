@@ -5,7 +5,10 @@ mod client_test;
 use {
   crate::dependency::UpdateUrl,
   log::debug,
-  reqwest::{Client, StatusCode, header::ACCEPT},
+  reqwest::{
+    Client, ClientBuilder, StatusCode,
+    header::{ACCEPT, AUTHORIZATION},
+  },
   serde::{Deserialize, Serialize},
   serde_json::Value,
   std::{
@@ -61,7 +64,7 @@ pub trait RegistryClient: std::fmt::Debug + Send + Sync {
 
 /// The real implementation of `RegistryClient` which makes network
 /// requests against the npm registry. Pure HTTP — caching is layered on
-/// via `CachedRegistryClient`.
+/// via `CachedRegistryClient`. Sends only the auth it is given.
 #[derive(Debug)]
 pub struct LiveRegistryClient {
   pub client: Client,
@@ -70,9 +73,16 @@ pub struct LiveRegistryClient {
 #[async_trait::async_trait]
 impl RegistryClient for LiveRegistryClient {
   async fn fetch(&self, update_url: &UpdateUrl) -> Result<Arc<AllPackageVersions>, RegistryError> {
-    let req = self.client.get(&update_url.url).header(ACCEPT, "application/json");
-    debug!("GET {update_url:?}");
-    match req.send().await {
+    let mut request = self.client.get(update_url.url.clone()).header(ACCEPT, "application/json");
+    if let Some(auth) = &update_url.auth {
+      let value = auth.header_value().map_err(|err| RegistryError::FetchError {
+        url: update_url.url.to_string(),
+        source: Box::new(err),
+      })?;
+      request = request.header(AUTHORIZATION, value);
+    }
+    debug!("GET {}", update_url.url);
+    match request.send().await {
       Ok(res) => match res.status() {
         StatusCode::OK => match res.json::<PackageMeta>().await {
           Ok(package_meta) => {
@@ -116,8 +126,12 @@ impl RegistryClient for LiveRegistryClient {
 
 impl LiveRegistryClient {
   pub fn new() -> Self {
+    Self::with_builder(Client::builder())
+  }
+
+  pub fn with_builder(builder: ClientBuilder) -> Self {
     LiveRegistryClient {
-      client: Client::builder()
+      client: builder
         .connect_timeout(Duration::from_secs(5))
         // Per read, so a large packument that is still arriving is not cut off.
         .read_timeout(Duration::from_secs(30))

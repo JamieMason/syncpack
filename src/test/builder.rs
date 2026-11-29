@@ -23,16 +23,18 @@ use {
     cli::UpdateTarget,
     context::Context,
     disk::{Disk, File, PackageManager, detect_formatting, parse_yaml_file},
+    env::Env,
+    errors::SyncpackError,
     registry::updates::RegistryUpdates,
     sources::Sources,
-    test::mock_tui::MockTui,
+    test::{mock_disk::MockDiskIo, mock_tui::MockTui, registry_client::RequestLog},
     visit_formatting::visit_formatting,
     visit_packages::visit_packages,
   },
   serde_json::{Value, json},
   std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
   },
 };
 
@@ -59,6 +61,11 @@ pub struct TestBuilder {
   version_groups: Vec<Value>,
   interactive: bool,
   tui: Option<MockTui>,
+  env: Option<Env>,
+  request_log: RequestLog,
+  without_registry_client: bool,
+  text_files: Vec<(PathBuf, String)>,
+  unreadable_files: Vec<PathBuf>,
 }
 
 impl TestBuilder {
@@ -81,7 +88,18 @@ impl TestBuilder {
       version_groups: vec![],
       interactive: false,
       tui: None,
+      env: None,
+      request_log: RequestLog::default(),
+      without_registry_client: false,
+      text_files: vec![],
+      unreadable_files: vec![],
     }
+  }
+
+  /// The directory every relative test path is joined to, which is also the
+  /// working directory `syncpack` runs in.
+  pub fn root() -> PathBuf {
+    MockDiskIo::new().root().to_path_buf()
   }
 
   /// Inject pnpm-workspace.yaml content. The yaml lands as
@@ -227,6 +245,39 @@ impl TestBuilder {
     self
   }
 
+  /// The environment `syncpack` sees. Defaults to an empty one, so no test
+  /// depends on the machine it runs on.
+  pub fn with_env(mut self, env: Env) -> Self {
+    self.env = Some(env);
+    self
+  }
+
+  /// Add a raw text file such as `.npmrc` or `.yarnrc.yml`. A relative path
+  /// is joined to `TestBuilder::root()`; an absolute one is used as given.
+  pub fn with_text_file(mut self, path: impl AsRef<Path>, contents: &str) -> Self {
+    self.text_files.push((path.as_ref().to_path_buf(), contents.to_string()));
+    self
+  }
+
+  /// Make reading `path` fail, as if the file exists but cannot be read.
+  pub fn with_unreadable_file(mut self, path: impl AsRef<Path>) -> Self {
+    self.unreadable_files.push(path.as_ref().to_path_buf());
+    self
+  }
+
+  /// Run `syncpack` with no registry client, as `main` does for every
+  /// subcommand but `update`.
+  pub fn without_registry_client(mut self) -> Self {
+    self.without_registry_client = true;
+    self
+  }
+
+  /// A handle to every request the mock registry client receives. Take it
+  /// before `run`, read it after.
+  pub fn request_log(&self) -> RequestLog {
+    self.request_log.clone()
+  }
+
   pub fn with_config(mut self, config: Value) -> Self {
     self.config = config;
     self
@@ -266,13 +317,13 @@ impl TestBuilder {
   /// `visit_packages`. Use when a test needs the per-version time data
   /// (e.g. `update::build_update_rows` consumers).
   pub async fn run_with_updates(self) -> (Context, Option<RegistryUpdates>) {
+    self.try_run_with_updates().await.expect("syncpack analyse/inspect failed")
+  }
+
+  /// Like `run_with_updates`, but hands back the error `syncpack` returns.
+  pub async fn try_run_with_updates(self) -> Result<(Context, Option<RegistryUpdates>), SyncpackError> {
     use {
-      crate::{
-        cli::Cli,
-        registry::client::RegistryClient,
-        syncpack,
-        test::{mock_disk::MockDiskIo, registry_client::MockRegistryClient},
-      },
+      crate::{cli::Cli, registry::client::RegistryClient, syncpack, test::registry_client::MockRegistryClient},
       std::sync::Arc,
     };
 
@@ -314,6 +365,13 @@ impl TestBuilder {
       }
     }
 
+    for (path, contents) in &self.text_files {
+      disk.add_file(&path.to_string_lossy(), contents.clone());
+    }
+    for path in &self.unreadable_files {
+      disk.fail_read_at(&path.to_string_lossy());
+    }
+
     // Add .syncpackrc if config has custom settings
     let config = self.build_config();
     if config != json!({}) {
@@ -344,17 +402,17 @@ impl TestBuilder {
       MockRegistryClient::from_json(updates.clone())
     } else {
       MockRegistryClient::from_json(json!({}))
-    };
+    }
+    .with_request_log(self.request_log.clone());
     for (name, times) in &self.registry_times {
       mock = mock.with_times(name, times.clone());
     }
-    let registry_client: Arc<dyn RegistryClient> = Arc::new(mock);
+    let registry_client: Option<Arc<dyn RegistryClient>> =
+      (!self.without_registry_client).then(|| Arc::new(mock) as Arc<dyn RegistryClient>);
+    let env = self.env.unwrap_or_else(|| Env::from_pairs("linux", Vec::<(String, String)>::new()));
 
     let cli = Cli::parse(&args).expect("Cli::parse failed");
-    let (ctx, registry_updates) = syncpack::syncpack(cli, &disk, &registry_client)
-      .await
-      .expect("syncpack analyse/inspect failed");
-    (ctx, registry_updates)
+    syncpack::syncpack(cli, &disk, &env, registry_client).await
   }
 
   pub fn build(self) -> Context {

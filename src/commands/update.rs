@@ -1,16 +1,16 @@
 use {
   crate::{
-    commands::ui::{self, LINE_ENDING, update_row},
+    commands::ui::{self, text::printable, update_row},
     context::Context,
     disk::{DiskIo, copy_expected_specifier_json, copy_expected_specifier_yaml},
     errors::SyncpackError,
     instance::InstanceIdx,
-    registry::updates::RegistryUpdates,
+    registry::{config::ConfigWarning, updates::RegistryUpdates},
     source::Source,
     tui::{Tui, TuiReadiness, UpdateRow},
     version_group::VersionGroup,
   },
-  log::{error, info, warn},
+  log::{Level, error, info, log, warn},
 };
 
 #[cfg(test)]
@@ -140,7 +140,20 @@ pub fn filter_rows_for_display(rows: &[UpdateRow], selection: &[bool]) -> Vec<Up
   filtered
 }
 
+/// One line per config warning, in the order they were read
+pub fn render_warnings(warnings: &[ConfigWarning]) -> Vec<(Level, String)> {
+  warnings
+    .iter()
+    .map(|ConfigWarning { source, key, message }| (Level::Warn, printable(&format!("{source}: {key} {message}"))))
+    .collect()
+}
+
+fn print(lines: Vec<(Level, String)>) {
+  lines.into_iter().for_each(|(level, line)| log!(level, "{line}"));
+}
+
 pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &D, tui: &dyn Tui) -> Result<Context, SyncpackError> {
+  print(render_warnings(&ctx.config_warnings));
   let now = update_row::unix_now();
   let rows = build_update_rows(&ctx, &registry_updates, now);
   let was_outdated = !rows.is_empty();
@@ -215,9 +228,6 @@ pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &
     registry_updates.failed.iter().for_each(|name| {
       error!("Failed to fetch {name}");
     });
-    warn!(
-      "Syncpack does not yet support custom npm registries{LINE_ENDING}  Subscribe to https://github.com/JamieMason/syncpack/issues/220"
-    );
   } else if !was_outdated {
     ui::util::print_no_issues_found();
   }

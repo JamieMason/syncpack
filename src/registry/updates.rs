@@ -1,12 +1,16 @@
 use {
   crate::{
-    dependency::UpdateUrl,
+    dependency::{UpdateName, UpdateUrl},
     instance::Instance,
-    registry::client::{AllPackageVersions, RegistryClient, RegistryError},
+    registry::{
+      client::{AllPackageVersions, RegistryClient, RegistryError},
+      config::RegistryConfig,
+    },
     specifier::Specifier,
     version_group::VersionGroup,
   },
   indicatif::{MultiProgress, ProgressBar, ProgressStyle},
+  itertools::Itertools,
   log::debug,
   std::{
     collections::{HashMap, HashSet},
@@ -40,9 +44,11 @@ pub struct RegistryUpdates {
 
 impl RegistryUpdates {
   /// Fetch every version specifier ever published for all updateable
-  /// dependencies in the project.
+  /// dependencies in the project, from the registry `registry_config` routes
+  /// each one to.
   pub async fn fetch(
     client: &Arc<dyn RegistryClient>,
+    registry_config: &RegistryConfig,
     version_groups: &[VersionGroup],
     arena: &[Instance],
     max_concurrent_requests: usize,
@@ -54,10 +60,10 @@ impl RegistryUpdates {
     let mut handles: Vec<(String, FetchHandle)> = vec![];
     let mut updates_by_internal_name: HashMap<String, Vec<Rc<Specifier>>> = HashMap::new();
     let mut times_by_internal_name: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut failed: Vec<String> = vec![];
+    let (update_urls, mut failed) = get_unique_update_urls(version_groups, arena, registry_config);
     let cutoff_unix_seconds = age_cutoff_unix_seconds(minimum_release_age_minutes);
 
-    for update_url in get_unique_update_urls(version_groups, arena) {
+    for update_url in update_urls {
       let permit = Arc::clone(&semaphore).acquire_owned().await;
       let client = Arc::clone(&client);
       let progress_bars = Arc::clone(&progress_bars);
@@ -179,16 +185,36 @@ pub(crate) fn parse_rfc3339_to_unix_seconds(s: &str) -> Option<i64> {
   Some(days_since_epoch * 86400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64)
 }
 
-/// Return a list of every dependency we should query the registry for
-/// updates. We use internal names in order to support dependency groups,
-/// where many dependencies can be aliased as one.
-fn get_unique_update_urls(version_groups: &[VersionGroup], arena: &[Instance]) -> HashSet<UpdateUrl> {
-  version_groups.iter().fold(HashSet::new(), |mut unique_update_urls, group| {
-    group.get_update_urls(arena).inspect(|update_urls| {
-      update_urls.iter().for_each(|url| {
-        unique_update_urls.insert(url.clone());
-      });
-    });
-    unique_update_urls
-  })
+/// Return a request for every dependency we should query the registry for
+/// updates, and the internal names of those no request may be sent for. We use
+/// internal names in order to support dependency groups, where many
+/// dependencies can be aliased as one.
+fn get_unique_update_urls(
+  version_groups: &[VersionGroup],
+  arena: &[Instance],
+  registry_config: &RegistryConfig,
+) -> (Vec<UpdateUrl>, Vec<String>) {
+  version_groups
+    .iter()
+    .filter_map(|group| group.get_update_urls(arena))
+    .flatten()
+    .collect::<HashSet<UpdateName>>()
+    .into_iter()
+    .map(
+      |UpdateName {
+         internal_name,
+         package_name,
+       }| match registry_config.request(&package_name) {
+        Ok((url, auth)) => Ok(UpdateUrl {
+          internal_name,
+          url,
+          auth: auth.map(|(auth, _)| auth.clone()),
+        }),
+        Err(err) => {
+          debug!("'{internal_name}' is not requested: {err:?}");
+          Err(internal_name)
+        }
+      },
+    )
+    .partition_result()
 }

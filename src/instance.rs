@@ -17,7 +17,7 @@ mod source_idx_test;
 
 use {
   crate::{
-    dependency::{DependencyType, UpdateUrl},
+    dependency::{DependencyType, UpdateName},
     disk::Disk,
     rcfile::update_group::UpdatePolicy,
     semver_range::SemverRange,
@@ -327,7 +327,8 @@ impl Instance {
       .and_then(|preferred_semver_range| self.descriptor.specifier.with_range(preferred_semver_range))
   }
 
-  pub fn get_update_url(&self) -> Option<UpdateUrl> {
+  /// The package to look up in the registry, which for an alias is the aliased package
+  pub fn get_update_url(&self) -> Option<UpdateName> {
     if !self.is_local_instance && !matches!(self.preferred_update_policy, Some(UpdatePolicy::Skip)) {
       let internal_name = &self.descriptor.internal_name;
       let actual_name = &self.descriptor.name;
@@ -336,15 +337,10 @@ impl Instance {
         Specifier::Alias(alias) => {
           let aliased_name = &alias.name;
           if !aliased_name.is_empty() {
-            if aliased_name.starts_with("@jsr/") {
-              Some(UpdateUrl {
+            if aliased_name.starts_with("@jsr/") || aliased_name == actual_name {
+              Some(UpdateName {
                 internal_name: internal_name.clone(),
-                url: format!("https://npm.jsr.io/{aliased_name}"),
-              })
-            } else if aliased_name == actual_name {
-              Some(UpdateUrl {
-                internal_name: internal_name.clone(),
-                url: format!("https://registry.npmjs.org/{actual_name}"),
+                package_name: aliased_name.clone(),
               })
             } else {
               debug!(
@@ -356,19 +352,10 @@ impl Instance {
             None
           }
         }
-        Specifier::Exact(_) | Specifier::Range(_) | Specifier::Major(_) | Specifier::Minor(_) | Specifier::Latest(_) => {
-          if actual_name.starts_with("@jsr/") {
-            Some(UpdateUrl {
-              internal_name: internal_name.clone(),
-              url: format!("https://npm.jsr.io/{actual_name}"),
-            })
-          } else {
-            Some(UpdateUrl {
-              internal_name: internal_name.clone(),
-              url: format!("https://registry.npmjs.org/{actual_name}"),
-            })
-          }
-        }
+        Specifier::Exact(_) | Specifier::Range(_) | Specifier::Major(_) | Specifier::Minor(_) | Specifier::Latest(_) => Some(UpdateName {
+          internal_name: internal_name.clone(),
+          package_name: actual_name.clone(),
+        }),
         _ => None,
       }
     } else {

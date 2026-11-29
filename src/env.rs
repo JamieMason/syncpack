@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 #[cfg(test)]
 #[path = "env_test.rs"]
 mod env_test;
@@ -20,6 +18,14 @@ impl fmt::Debug for Env {
 }
 
 impl Env {
+  /// Variables whose name or value is not UTF-8 are skipped
+  pub fn from_process() -> Env {
+    Env::from_pairs(
+      std::env::consts::OS,
+      std::env::vars_os().filter_map(|(name, value)| name.into_string().ok().zip(value.into_string().ok())),
+    )
+  }
+
   pub fn from_pairs<K: Into<String>, V: Into<String>>(os: &str, pairs: impl IntoIterator<Item = (K, V)>) -> Env {
     Env {
       os: os.to_string(),

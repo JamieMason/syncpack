@@ -126,6 +126,7 @@ pub async fn context_with_registry_updates(
   let ctx = Context::create(config, disk, sources, dep_types).unwrap();
   let updates = RegistryUpdates::fetch(
     &client,
+    &ctx.registry_config,
     &ctx.version_groups,
     &ctx.instances,
     ctx.config.rcfile.max_concurrent_requests,

@@ -6,6 +6,7 @@ use {
     errors::{UnsupportedConfigError, UnsupportedConfigErrors},
     instance::{Instance, InstanceDescriptor, InstanceIdx},
     rcfile::{Rcfile, from_disk::RcfileError, validate_raw_dep_types},
+    registry::config::{ConfigWarning, RegistryConfig},
     sources::Sources,
     version_group::VersionGroup,
   },
@@ -37,6 +38,10 @@ pub struct Context {
   /// `ctx.disk.pnpm_workspace`.
   pub disk: Disk,
   pub instances: Vec<Instance>,
+  /// Read only for `update`; the default config otherwise.
+  pub registry_config: RegistryConfig,
+  /// Registry config lines which are read but never acted on.
+  pub config_warnings: Vec<ConfigWarning>,
   /// Sole owner of every `Source` reference. Pnpm yaml is a unit-variant
   /// slot; the actual file lives on `disk.pnpm_workspace`.
   pub sources: Sources,
@@ -128,6 +133,8 @@ impl Context {
       config,
       disk,
       instances,
+      registry_config: RegistryConfig::default(),
+      config_warnings: vec![],
       sources,
       version_groups,
     })

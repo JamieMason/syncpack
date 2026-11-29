@@ -8,11 +8,12 @@ use {
       set_semver_ranges, update,
     },
     context::{Config, Context},
-    disk::{Disk, DiskIo},
+    disk::{Disk, DiskIo, PackageManager},
+    env::Env,
     errors::SyncpackError,
     logger,
     rcfile::Rcfile,
-    registry::{client::RegistryClient, updates::RegistryUpdates},
+    registry::{client::RegistryClient, config::RegistryConfig, updates::RegistryUpdates},
     source_patterns::get_source_patterns,
     sources::Sources,
     tui::Tui,
@@ -26,9 +27,10 @@ use {
 pub async fn syncpack<D: DiskIo>(
   cli: Cli,
   io: &D,
-  registry_client: &Arc<dyn RegistryClient>,
+  env: &Env,
+  registry_client: Option<Arc<dyn RegistryClient>>,
 ) -> Result<(Context, Option<RegistryUpdates>), SyncpackError> {
-  let ctx = analyse(cli, io)?;
+  let ctx = analyse(cli, io, env)?;
   let registry_updates = fetch_updates(&ctx, registry_client).await;
   let ctx = inspect(ctx, &registry_updates);
   Ok((ctx, registry_updates))
@@ -36,10 +38,15 @@ pub async fn syncpack<D: DiskIo>(
 
 /// Analyse the project, discover config and packages, and return a `Context`.
 /// All disk reads happen here.
-fn analyse<D: DiskIo>(cli: Cli, io: &D) -> Result<Context, SyncpackError> {
+fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackError> {
   logger::configure(&cli);
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
+  let (registry_config, config_warnings) = match cli.subcommand {
+    Subcommand::Update => RegistryConfig::load(io, env, disk.package_manager.unwrap_or(PackageManager::Unknown), &cli.cwd)
+      .map_err(SyncpackError::RegistryConfigError)?,
+    _ => (RegistryConfig::default(), vec![]),
+  };
   let config = Config {
     cli,
     rcfile: rcfile.contents,
@@ -49,15 +56,22 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D) -> Result<Context, SyncpackError> {
   disk.load_package_files(io, &file_paths);
   let dep_types = catalogs::make_catalog_dep_types(&disk)?;
   let sources = Sources::from_disk(&disk, &file_paths);
-  Context::create(config, disk, sources, dep_types).map_err(SyncpackError::ContextError)
+  Context::create(config, disk, sources, dep_types)
+    .map(|ctx| Context {
+      registry_config,
+      config_warnings,
+      ..ctx
+    })
+    .map_err(SyncpackError::ContextError)
 }
 
 /// Fetch updates from the npm registry, if applicable
-async fn fetch_updates(ctx: &Context, registry_client: &Arc<dyn RegistryClient>) -> Option<RegistryUpdates> {
-  match ctx.config.cli.subcommand {
-    Subcommand::Update => {
+async fn fetch_updates(ctx: &Context, registry_client: Option<Arc<dyn RegistryClient>>) -> Option<RegistryUpdates> {
+  match (&ctx.config.cli.subcommand, registry_client) {
+    (Subcommand::Update, Some(registry_client)) => {
       let registry_updates = RegistryUpdates::fetch(
-        registry_client,
+        &registry_client,
+        &ctx.registry_config,
         &ctx.version_groups,
         &ctx.instances,
         ctx.config.rcfile.max_concurrent_requests,

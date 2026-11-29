@@ -1,16 +1,18 @@
 use {
   crate::disk::{DiskIo, DiskIoError, File, NodeJsError, YamlFile, detect_formatting},
   std::{
-    cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Mutex,
   },
 };
 
 /// In-memory filesystem for testing.
 ///
 /// Captures writes so tests can assert on serialised output. Reads
-/// pull from the mock files map.
+/// pull from the mock files map. `Send + Sync`, so it can sit behind the
+/// `Arc` a `CachedRegistryClient` takes.
+#[derive(Debug)]
 pub struct MockDiskIo {
   root: PathBuf,
   files: HashMap<PathBuf, String>,
@@ -18,7 +20,7 @@ pub struct MockDiskIo {
   byte_files: HashMap<PathBuf, Vec<u8>>,
   unwritable_files: Vec<PathBuf>,
   unreadable_files: Vec<PathBuf>,
-  writes: RefCell<HashMap<PathBuf, Vec<u8>>>,
+  writes: Mutex<HashMap<PathBuf, Vec<u8>>>,
 }
 
 impl MockDiskIo {
@@ -29,7 +31,7 @@ impl MockDiskIo {
       byte_files: HashMap::new(),
       unwritable_files: Vec::new(),
       unreadable_files: Vec::new(),
-      writes: RefCell::new(HashMap::new()),
+      writes: Mutex::new(HashMap::new()),
     }
   }
 
@@ -69,7 +71,7 @@ impl MockDiskIo {
   /// Inspect captured write bytes for a path. `None` if nothing was
   /// written there.
   pub fn written_bytes(&self, path: &Path) -> Option<Vec<u8>> {
-    self.writes.borrow().get(path).cloned()
+    self.writes.lock().expect("writes lock").get(path).cloned()
   }
 
   /// Inspect captured write text for a path (UTF-8). `None` if nothing
@@ -77,7 +79,8 @@ impl MockDiskIo {
   pub fn written_text(&self, path: &Path) -> Option<String> {
     self
       .writes
-      .borrow()
+      .lock()
+      .expect("writes lock")
       .get(path)
       .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
   }
@@ -94,7 +97,7 @@ impl MockDiskIo {
     if self.unwritable_files.iter().any(|unwritable| unwritable == path) {
       return Err(DiskIoError::FileWrite(std::io::ErrorKind::PermissionDenied.into()));
     }
-    self.writes.borrow_mut().insert(path.to_path_buf(), bytes);
+    self.writes.lock().expect("writes lock").insert(path.to_path_buf(), bytes);
     Ok(())
   }
 }

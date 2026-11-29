@@ -2,7 +2,7 @@ use {
   crate::{
     cli::SortBy,
     context::Context,
-    dependency::UpdateUrl,
+    dependency::UpdateName,
     errors::UnsupportedConfigError,
     group_selector::GroupSelector,
     instance::{Instance, InstanceIdx, InstanceState, InvalidInstance, Severity, SuspectInstance, severity::SeverityMap},
@@ -119,7 +119,7 @@ impl DependencyCore {
     self.instances.iter().any(|idx| arena[idx.0].descriptor.is_local_dependency)
   }
 
-  pub fn get_update_url(&self, arena: &[Instance]) -> Option<UpdateUrl> {
+  pub fn get_update_url(&self, arena: &[Instance]) -> Option<UpdateName> {
     if self.has_local_dependency(arena) {
       let internal_name = &self.internal_name;
       debug!("'{internal_name}' includes a local package, skipping registry request");
@@ -394,7 +394,7 @@ impl VersionGroup {
     })
   }
 
-  pub fn get_update_urls(&self, arena: &[Instance]) -> Option<Vec<UpdateUrl>> {
+  pub fn get_update_urls(&self, arena: &[Instance]) -> Option<Vec<UpdateName>> {
     match self {
       Self::PreferredSemver(g) if g.prefer_highest => Some(g.dependencies.values().filter_map(|d| d.get_update_url(arena)).collect()),
       Self::CatalogDefs(g) => Some(g.dependencies.values().filter_map(|d| d.get_update_url(arena)).collect()),

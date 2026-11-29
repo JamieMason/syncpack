@@ -3,7 +3,7 @@
 mod cache_test;
 
 use {
-  crate::{disk::DiskIo, registry::client::AllPackageVersions},
+  crate::{disk::DiskIo, env::Env, registry::client::AllPackageVersions},
   log::debug,
   serde::{Deserialize, Serialize},
   std::{
@@ -34,25 +34,20 @@ pub struct CacheEntry {
 }
 
 /// Per-user cache location: `$XDG_CACHE_HOME/syncpack/cache.json`, else
-/// `$HOME/.cache/syncpack/cache.json`, else `<tmpdir>/syncpack/cache.json`.
-/// The temp dir is world-shared on Linux, so it is a last resort.
-pub fn default_cache_filepath() -> PathBuf {
-  cache_filepath(
-    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from),
-    std::env::var_os("HOME").map(PathBuf::from),
-    std::env::temp_dir(),
-  )
+/// `$HOME/.cache/syncpack/cache.json` (or `$USERPROFILE` when `$HOME` is
+/// unset or empty), else `None`: no on-disk cache rather than a world-shared
+/// temp dir.
+pub fn default_cache_filepath(env: &Env) -> Option<PathBuf> {
+  cache_filepath(env.get("XDG_CACHE_HOME"), env.home())
 }
 
 /// Empty env vars count as unset, as the XDG spec requires.
-pub(crate) fn cache_filepath(xdg_cache_home: Option<PathBuf>, home: Option<PathBuf>, temp_dir: PathBuf) -> PathBuf {
-  let non_empty = |p: PathBuf| (!p.as_os_str().is_empty()).then_some(p);
+pub(crate) fn cache_filepath(xdg_cache_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+  let non_empty = |dir: &str| (!dir.is_empty()).then(|| PathBuf::from(dir));
   xdg_cache_home
     .and_then(non_empty)
-    .or_else(|| home.and_then(non_empty).map(|h| h.join(".cache")))
-    .unwrap_or(temp_dir)
-    .join("syncpack")
-    .join("cache.json")
+    .or_else(|| home.and_then(non_empty).map(|dir| dir.join(".cache")))
+    .map(|dir| dir.join("syncpack").join("cache.json"))
 }
 
 /// In-memory cache backed by a JSON file on disk. Read and write

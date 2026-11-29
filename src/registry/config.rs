@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 #[cfg(test)]
 #[path = "config_test.rs"]
 mod config_test;
@@ -38,6 +36,7 @@ pub struct RegistryConfig {
   pub scopes: BTreeMap<String, ScopeRoute>,
   pub auth: Vec<AuthEntry>,
   /// Credential key prefixes, each with its file, kept from an untrusted project file because they held a placeholder
+  #[allow(dead_code)] // Only tests read it; nothing reports it yet
   pub withheld_keys: Vec<(String, String)>,
 }
 
@@ -98,6 +97,7 @@ pub enum LoadError {
   Read { path: PathBuf, source: DiskIoError },
 }
 
+#[allow(dead_code)] // The fields are read only through Debug, in the debug log
 #[derive(Debug)]
 pub enum RequestError {
   InvalidRoute {

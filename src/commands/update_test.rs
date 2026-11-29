@@ -455,16 +455,16 @@ mod registry_requests {
     serde_json::json,
   };
 
-  fn requested_urls(ctx: &Context) -> Vec<String> {
-    let mut urls: Vec<String> = ctx
+  fn requested_package_names(ctx: &Context) -> Vec<String> {
+    let mut names: Vec<String> = ctx
       .version_groups
       .iter()
       .filter_map(|group| group.get_update_urls(&ctx.instances))
       .flatten()
-      .map(|update_url| update_url.url)
+      .map(|update_name| update_name.package_name)
       .collect();
-    urls.sort();
-    urls
+    names.sort();
+    names
   }
 
   #[test]
@@ -479,7 +479,7 @@ mod registry_requests {
         }),
       ])
       .build();
-    assert_eq!(requested_urls(&ctx), vec!["https://registry.npmjs.org/foo"]);
+    assert_eq!(requested_package_names(&ctx), vec!["foo"]);
   }
 
   #[test]
@@ -491,7 +491,7 @@ mod registry_requests {
       ])
       .with_update_group(json!({"dependencies": ["foo"], "isIgnored": true}))
       .build();
-    assert_eq!(requested_urls(&ctx), vec!["https://registry.npmjs.org/bar"]);
+    assert_eq!(requested_package_names(&ctx), vec!["bar"]);
   }
 
   #[test]
@@ -503,6 +503,291 @@ mod registry_requests {
       ])
       .with_update_group(json!({"dependencies": ["foo"], "packages": ["a"], "isIgnored": true}))
       .build();
-    assert_eq!(requested_urls(&ctx), vec!["https://registry.npmjs.org/foo"]);
+    assert_eq!(requested_package_names(&ctx), vec!["foo"]);
+  }
+
+  /// Pins the URL of every request when no config file exists; the cache is keyed by URL.
+  #[tokio::test]
+  async fn with_no_config_files_every_request_goes_to_the_default_registry_with_no_auth() {
+    let builder = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "local-pkg", "version": "1.0.0"}),
+        json!({
+          "name": "consumer",
+          "version": "1.0.0",
+          "dependencies": {
+            "react": "^18.0.0",
+            "lit": "npm:lit@3.2.1",
+            "Mixed_Case": "1.0.0",
+            "latest-dep": "latest",
+            "@lit-labs/ssr": "npm:@lit-labs/ssr@3.3.0",
+            "@jsr/luca__cases": "1",
+            "@luca/cases": "npm:@jsr/luca__cases@1",
+            "@std/fmt": "npm:@jsr/std__fmt@^1.0.3",
+            "@std/yaml": "npm:@jsr/std__yaml",
+            "aliased-other": "npm:something-else@1.0.0",
+            "caret-one": "^1",
+            "tilde": "~1.2",
+            "tagged": "beta",
+            "local-pkg": "^1.0.0",
+            "skipped": "^1.0.0",
+            "foo>bar": "^1.0.0"
+          }
+        }),
+      ])
+      .with_update_group(json!({"dependencies": ["skipped"], "isIgnored": true}))
+      .with_registry_updates(json!({}));
+    let requests = builder.request_log();
+
+    builder.run().await;
+
+    let npm = |name: &str| (format!("https://registry.npmjs.org/{name}"), None);
+    let jsr = |name: &str| (format!("https://npm.jsr.io/{name}"), None);
+    assert_eq!(
+      requests.sorted(),
+      vec![
+        // `@jsr/luca__cases` and its alias `@luca/cases` are two requests for one url
+        jsr("@jsr%2fluca__cases"),
+        jsr("@jsr%2fluca__cases"),
+        jsr("@jsr%2fstd__fmt"),
+        jsr("@jsr%2fstd__yaml"),
+        npm("@lit-labs%2fssr"),
+        npm("Mixed_Case"),
+        npm("latest-dep"),
+        npm("lit"),
+        npm("react"),
+      ]
+    );
+  }
+}
+
+/// Where `update` sends each request, and with which credentials, once
+/// registry config files are read.
+mod registry_routing {
+  use {
+    crate::{
+      env::Env,
+      errors::SyncpackError,
+      test::{builder::TestBuilder, registry_client::Request},
+    },
+    serde_json::{Value, json},
+  };
+
+  const CORP_NPMRC: &str = "registry=https://corp.example/npm/\n//corp.example/npm/:_authToken=T\n";
+
+  fn request(url: &str, authorization: Option<&str>) -> Request {
+    (url.to_string(), authorization.map(str::to_string))
+  }
+
+  fn package(dependencies: Value) -> Value {
+    json!({"name": "a", "version": "1.0.0", "dependencies": dependencies})
+  }
+
+  /// `react` and `@acme/ui`, which `update` looks up
+  fn project() -> TestBuilder {
+    TestBuilder::new()
+      .with_package(package(json!({"react": "^18.0.0", "@acme/ui": "^1.0.0"})))
+      .with_registry_updates(json!({"react": ["18.0.0"], "@acme/ui": ["1.0.0"]}))
+  }
+
+  /// Requests the mock registry client received, and the internal names of
+  /// the dependencies `update` reports as failed, both sorted
+  async fn run_update(builder: TestBuilder) -> (Vec<Request>, Vec<String>) {
+    let requests = builder.request_log();
+    let (_, updates) = builder.run_with_updates().await;
+    let mut failed = updates.expect("update fetches updates").failed;
+    failed.sort();
+    (requests.sorted(), failed)
+  }
+
+  #[tokio::test]
+  async fn npm_unknown_and_yarn_classic_request_the_npmrc_registry_with_its_token() {
+    type WithManager = fn(TestBuilder) -> TestBuilder;
+    let managers: [(&str, WithManager); 3] = [
+      ("npm", TestBuilder::with_npm_package_manager),
+      ("unknown", TestBuilder::with_unknown_package_manager),
+      ("yarn classic", TestBuilder::with_yarn_package_manager),
+    ];
+    for (label, with_manager) in managers {
+      let (requests, _) = run_update(with_manager(project()).with_text_file(".npmrc", CORP_NPMRC)).await;
+
+      assert_eq!(
+        requests,
+        vec![
+          request("https://corp.example/npm/@acme%2fui", Some("Bearer T")),
+          request("https://corp.example/npm/react", Some("Bearer T")),
+        ],
+        "{label}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn the_env_given_to_syncpack_reaches_the_config_loader() {
+    let env = Env::from_pairs("linux", [("NPM_CONFIG_REGISTRY", "https://env.example/")]);
+
+    let (requests, _) = run_update(project().with_env(env)).await;
+
+    assert_eq!(
+      requests,
+      vec![
+        request("https://env.example/@acme%2fui", None),
+        request("https://env.example/react", None)
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn an_npmrc_outside_the_working_directory_and_home_never_affects_routing() {
+    let root = TestBuilder::root();
+    let parent = root.parent().expect("the working directory has a parent");
+    let leaked = "registry=https://evil.example/\n@acme:registry=https://evil.example/scoped/\n//evil.example/:_authToken=EVIL-TOKEN\n";
+    let builder = project()
+      .with_npm_package_manager()
+      .with_text_file(parent.join(".npmrc"), leaked)
+      .with_text_file(parent.join("sibling-project").join(".npmrc"), leaked)
+      .with_text_file("packages/a/.npmrc", leaked);
+
+    let (requests, _) = run_update(builder).await;
+
+    for (url, authorization) in &requests {
+      assert!(!url.contains("evil.example"), "{url} was routed by another directory's .npmrc");
+      assert!(
+        authorization.as_deref().is_none_or(|header| !header.contains("EVIL-TOKEN")),
+        "{url} carried a token from another directory's .npmrc"
+      );
+    }
+    assert_eq!(
+      requests,
+      vec![
+        request("https://registry.npmjs.org/@acme%2fui", None),
+        request("https://registry.npmjs.org/react", None)
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_token_is_never_sent_over_http_and_its_package_is_recorded_as_failed() {
+    let builder = TestBuilder::new()
+      .with_package(package(json!({"react": "^18.0.0", "@corp/pkg": "^1.0.0"})))
+      .with_registry_updates(json!({"react": ["18.0.0"], "@corp/pkg": ["1.0.0"]}))
+      .with_text_file(
+        ".npmrc",
+        "@corp:registry=http://insecure.example/npm/\n//insecure.example/npm/:_authToken=T\n",
+      );
+
+    let (requests, failed) = run_update(builder).await;
+
+    assert_eq!(requests, vec![request("https://registry.npmjs.org/react", None)]);
+    assert_eq!(failed, vec!["@corp/pkg"]);
+  }
+
+  #[tokio::test]
+  async fn update_without_a_registry_client_fetches_nothing_and_returns_no_updates() {
+    let builder = project().without_registry_client();
+    let requests = builder.request_log();
+
+    let (_, updates) = builder.run_with_updates().await;
+
+    assert!(updates.is_none());
+    assert!(requests.sorted().is_empty());
+  }
+
+  #[tokio::test]
+  async fn update_fails_naming_the_project_npmrc_when_it_cannot_be_read() {
+    let result = project()
+      .with_npm_package_manager()
+      .with_text_file(".npmrc", CORP_NPMRC)
+      .with_unreadable_file(".npmrc")
+      .try_run_with_updates()
+      .await;
+
+    let Err(error) = result else {
+      panic!("update should fail when .npmrc cannot be read");
+    };
+    assert!(matches!(error, SyncpackError::RegistryConfigError(_)), "{error:?}");
+    let path = TestBuilder::root().join(".npmrc");
+    assert!(error.to_string().contains(&path.display().to_string()), "{error}");
+  }
+
+  #[tokio::test]
+  async fn other_commands_never_read_npmrc_and_request_nothing() {
+    for subcommand in ["lint", "list"] {
+      let builder = project()
+        .with_subcommand(subcommand)
+        .with_npm_package_manager()
+        .with_text_file(".npmrc", "_authToken=bare-token\n")
+        .with_unreadable_file(".npmrc");
+      let requests = builder.request_log();
+
+      let (ctx, updates) = builder.run_with_updates().await;
+
+      assert!(updates.is_none(), "{subcommand}");
+      assert!(requests.sorted().is_empty(), "{subcommand}");
+      assert!(ctx.config_warnings.is_empty(), "{subcommand}");
+    }
+  }
+
+  #[tokio::test]
+  async fn update_puts_the_config_warnings_on_the_context_without_the_value_they_warn_about() {
+    let (ctx, _) = project()
+      .with_npm_package_manager()
+      .with_text_file(".npmrc", "_authToken=bare-token-4c8e\n")
+      .run_with_updates()
+      .await;
+
+    assert_eq!(ctx.config_warnings.len(), 1, "{:?}", ctx.config_warnings);
+    let warning = &ctx.config_warnings[0];
+    assert_eq!(warning.key, "_authToken");
+    assert_eq!(warning.source, TestBuilder::root().join(".npmrc").display().to_string());
+    assert!(!format!("{warning:?}").contains("bare-token-4c8e"));
+  }
+}
+
+/// The line `update` prints for each config warning
+mod warning_lines {
+  use {
+    crate::{commands::update::render_warnings, registry::config::ConfigWarning},
+    log::Level,
+  };
+
+  fn warning(source: &str, key: &str, message: &str) -> ConfigWarning {
+    ConfigWarning {
+      source: source.to_string(),
+      key: key.to_string(),
+      message: message.to_string(),
+    }
+  }
+
+  #[test]
+  fn each_warning_is_one_warn_line_of_its_source_key_and_message_in_order() {
+    let warnings = [
+      warning("/repo/.npmrc", "_authToken", "is never sent"),
+      warning("NPM_TOKEN", "@acme:registry", "is not used"),
+    ];
+
+    assert_eq!(
+      render_warnings(&warnings),
+      vec![
+        (Level::Warn, "/repo/.npmrc: _authToken is never sent".to_string()),
+        (Level::Warn, "NPM_TOKEN: @acme:registry is not used".to_string()),
+      ]
+    );
+  }
+
+  #[test]
+  fn control_characters_in_the_source_key_and_message_are_replaced_and_backslashes_are_kept() {
+    let warnings = [
+      warning("/p/\u{1b}[31m.npmrc", "@a\u{7}b:registry", "is\r\nbroken\u{9b}"),
+      warning("C:\\Users\\u\\.npmrc", "_authToken", "is never sent"),
+    ];
+
+    assert_eq!(
+      render_warnings(&warnings),
+      vec![
+        (Level::Warn, "/p/?[31m.npmrc: @a?b:registry is??broken?".to_string()),
+        (Level::Warn, "C:\\Users\\u\\.npmrc: _authToken is never sent".to_string()),
+      ]
+    );
   }
 }

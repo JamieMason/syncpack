@@ -1,14 +1,38 @@
 use {
   crate::{
     dependency::UpdateUrl,
-    registry::client::{AllPackageVersions, RegistryClient, RegistryError},
+    registry::{
+      client::{AllPackageVersions, RegistryClient, RegistryError},
+      config::Auth,
+    },
   },
   reqwest::StatusCode,
   std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, Mutex},
   },
 };
+
+/// The url text and `Authorization` header text a request was sent with
+pub type Request = (String, Option<String>);
+
+/// Shared handle to the requests a `MockRegistryClient` received, so a test
+/// can read them after the client has been moved into `syncpack`.
+#[derive(Clone, Debug, Default)]
+pub struct RequestLog(Arc<Mutex<Vec<Request>>>);
+
+impl RequestLog {
+  fn record(&self, request: Request) {
+    self.0.lock().expect("request log lock").push(request);
+  }
+
+  /// Sorted, because the order requests go out in is not stable
+  pub fn sorted(&self) -> Vec<Request> {
+    let mut requests = self.0.lock().expect("request log lock").clone();
+    requests.sort();
+    requests
+  }
+}
 
 /// A mock implementation of RegistryClient for testing
 #[derive(Debug)]
@@ -17,12 +41,16 @@ pub struct MockRegistryClient {
   pub package_data: BTreeMap<String, Vec<String>>,
   // Optional per-version publish timestamps keyed by package name
   pub package_times: BTreeMap<String, HashMap<String, String>>,
+  requests: RequestLog,
 }
 
 #[async_trait::async_trait]
 impl RegistryClient for MockRegistryClient {
-  /// Return a dynamically constructed PackageMeta based on the package name
+  /// Record the request, then return a dynamically constructed PackageMeta
+  /// based on the internal name
   async fn fetch(&self, update_url: &UpdateUrl) -> Result<Arc<AllPackageVersions>, RegistryError> {
+    let authorization = update_url.auth.as_ref().map(Auth::header_text);
+    self.requests.record((update_url.url.to_string(), authorization));
     self
       .package_data
       .get(&update_url.internal_name)
@@ -62,6 +90,7 @@ impl MockRegistryClient {
     MockRegistryClient {
       package_data,
       package_times: BTreeMap::new(),
+      requests: RequestLog::default(),
     }
   }
 
@@ -69,6 +98,12 @@ impl MockRegistryClient {
   /// that exercise the `minimumReleaseAge` filter.
   pub fn with_times(mut self, package: &str, times: HashMap<String, String>) -> Self {
     self.package_times.insert(package.to_string(), times);
+    self
+  }
+
+  /// Record into `log` instead of a private log
+  pub fn with_request_log(mut self, log: RequestLog) -> Self {
+    self.requests = log;
     self
   }
 }

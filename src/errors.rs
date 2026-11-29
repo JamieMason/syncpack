@@ -1,5 +1,5 @@
 use {
-  crate::{context::ContextError, disk::DiskIoError, rcfile::from_disk::RcfileError},
+  crate::{context::ContextError, disk::DiskIoError, rcfile::from_disk::RcfileError, registry::config::LoadError},
   itertools::Itertools,
   std::{fmt, path::PathBuf},
   thiserror::Error,
@@ -97,6 +97,8 @@ pub enum SyncpackError {
   NoSubcommand,
   #[error(transparent)]
   RcfileError(RcfileError),
+  #[error(transparent)]
+  RegistryConfigError(LoadError),
   #[error(
     "Bun catalog blocks were found at both top-level (/catalog or /catalogs/*) and nested under /workspaces (/workspaces/catalog or /workspaces/catalogs/*) in the root package.json. Only one location can be used."
   )]
