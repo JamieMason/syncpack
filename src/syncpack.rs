@@ -43,8 +43,14 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
   let (registry_config, config_warnings) = match cli.subcommand {
-    Subcommand::Update => RegistryConfig::load(io, env, disk.package_manager.unwrap_or(PackageManager::Unknown), &cli.cwd)
-      .map_err(SyncpackError::RegistryConfigError)?,
+    Subcommand::Update => RegistryConfig::load(
+      io,
+      env,
+      disk.package_manager.unwrap_or(PackageManager::Unknown),
+      &cli.cwd,
+      disk.pnpm_workspace.as_ref().map(|file| &file.contents),
+    )
+    .map_err(SyncpackError::RegistryConfigError)?,
     _ => (RegistryConfig::default(), vec![]),
   };
   let config = Config {

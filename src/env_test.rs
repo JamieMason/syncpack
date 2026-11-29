@@ -134,6 +134,24 @@ fn home_is_home_then_userprofile_and_never_empty() {
 }
 
 #[test]
+fn with_prefix_yields_the_rest_of_each_name_that_starts_with_the_exact_prefix() {
+  let env = Env::from_pairs(
+    "linux",
+    [
+      ("npm_config_registry", "r"),
+      ("npm_config_cache", "c"),
+      ("NPM_CONFIG_UPPER", "u"),
+      ("npm_config_", "bare"),
+      ("other", "o"),
+    ],
+  );
+  let mut found: Vec<(&str, &str)> = env.with_prefix("npm_config_").collect();
+  found.sort();
+  assert_eq!(found, vec![("", "bare"), ("cache", "c"), ("registry", "r")]);
+  assert_eq!(env.with_prefix("missing_").count(), 0);
+}
+
+#[test]
 fn debug_output_never_prints_values() {
   let env = Env::from_pairs("linux", [("NPM_TOKEN", "tok-env-9d41c7"), ("HOME", "/home/secret-user-3b8f")]);
   let dump = format!("{env:?}");

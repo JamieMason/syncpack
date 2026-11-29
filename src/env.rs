@@ -68,4 +68,12 @@ impl Env {
     let non_empty = |name: &str| self.get(name).filter(|value| !value.is_empty());
     non_empty("HOME").or_else(|| non_empty("USERPROFILE"))
   }
+
+  /// The rest of each name starting with `prefix` in its exact case, with its value
+  pub fn with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    self
+      .vars
+      .iter()
+      .filter_map(move |(name, value)| name.strip_prefix(prefix).map(|rest| (rest, value.as_str())))
+  }
 }

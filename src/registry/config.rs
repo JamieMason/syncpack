@@ -3,6 +3,7 @@ mod bunfig;
 #[path = "config_test.rs"]
 mod config_test;
 mod npmrc;
+mod pnpm;
 mod yarnrc;
 
 use {
@@ -39,8 +40,12 @@ pub struct RegistryConfig {
   pub auth: Vec<AuthEntry>,
   /// Whether unscoped names get credentials; Yarn Berry sends them only with `npmAlwaysAuth`
   pub unscoped_auth: bool,
+  /// pnpm `tokenHelper` key prefixes, where the walk stops as syncpack never runs them
+  pub helper_keys: Vec<String>,
   /// Credential key prefixes, each with its file, kept from an untrusted project file because they held a placeholder
   pub withheld_keys: Vec<(String, String)>,
+  /// pnpm's key walk: `{directory}@scope/` keys first, and the keys again without the port
+  pub pnpm_keys: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -68,7 +73,7 @@ pub struct AuthEntry {
 
 #[derive(Debug, PartialEq)]
 pub enum MatchRule {
-  /// npm and Bun: the longest key which is a path prefix of the request url
+  /// npm, pnpm and Bun: the longest key which is a path prefix of the request url
   Prefix,
   /// Yarn `npmRegistries`: the registry url itself
   Exact,
@@ -156,7 +161,9 @@ impl Default for RegistryConfig {
       scopes: BTreeMap::new(),
       auth: vec![],
       unscoped_auth: true,
+      helper_keys: vec![],
       withheld_keys: vec![],
+      pnpm_keys: false,
     }
   }
 }
@@ -207,13 +214,14 @@ impl ScopeRoute {
 }
 
 impl RegistryConfig {
-  /// Reads the npm config, which Yarn classic also follows, Yarn Berry's `.yarnrc.yml` files, or Bun's `bunfig.toml` and `.npmrc` files;
-  /// pnpm gets the default config
+  /// Reads the npm config, which Yarn classic also follows, Yarn Berry's `.yarnrc.yml` files, Bun's `bunfig.toml` and `.npmrc` files,
+  /// or pnpm's `.npmrc`, `auth.ini` and `config.yaml` files with the parsed `pnpm-workspace.yaml`
   pub fn load(
     io: &impl DiskIo,
     env: &Env,
     package_manager: PackageManager,
     cwd: &Path,
+    pnpm_workspace: Option<&yaml_serde::Value>,
   ) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
     match package_manager {
       PackageManager::Npm | PackageManager::Unknown => load_npm(io, env, cwd, package_manager),
@@ -221,7 +229,7 @@ impl RegistryConfig {
       PackageManager::Yarn if !is_yarn_berry(io, cwd) => load_npm(io, env, cwd, package_manager),
       PackageManager::Yarn => load_yarn(io, env, cwd),
       PackageManager::Bun => load_bun(io, env, cwd),
-      PackageManager::Pnpm => Ok((RegistryConfig::default(), vec![])),
+      PackageManager::Pnpm => load_pnpm(io, env, cwd, pnpm_workspace),
     }
   }
 
@@ -235,7 +243,7 @@ impl RegistryConfig {
       .registry(name)
       .ok()
       .filter(|(registry, _)| package_url(registry, name) == *url)
-      .and_then(|(registry, route_auth)| route_auth.or_else(|| self.url_auth(&registry, url)))
+      .and_then(|(registry, route_auth)| route_auth.or_else(|| self.url_auth(&registry, url, Some(name))))
   }
 
   pub fn request(&self, name: &str) -> Result<(Url, Option<SourcedAuth<'_>>), RequestError> {
@@ -253,7 +261,7 @@ impl RegistryConfig {
   /// The untrusted project file whose credentials for the url `name` resolves to were withheld for holding a placeholder
   pub fn withheld_placeholder(&self, name: &str) -> Option<&str> {
     self.resolve(name).ok().and_then(|url| {
-      let walk = self.key_walk(&url);
+      let walk = self.key_walk(&url, Some(name));
       self
         .withheld_keys
         .iter()
@@ -294,25 +302,47 @@ impl RegistryConfig {
       })
   }
 
-  fn url_auth(&self, registry: &Url, url: &Url) -> Option<SourcedAuth<'_>> {
+  fn url_auth(&self, registry: &Url, url: &Url, name: Option<&str>) -> Option<SourcedAuth<'_>> {
     registry_keys(registry)
       .find_map(|key| self.auth.iter().find(|entry| entry.rule == MatchRule::Exact && entry.key == key))
       .or_else(|| {
-        self.key_walk(url).into_iter().find_map(|candidate| {
-          self
-            .auth
-            .iter()
-            .find(|entry| entry.rule == MatchRule::Prefix && entry.key == candidate)
-        })
+        self
+          .key_walk(url, name)
+          .into_iter()
+          .take_while(|key| !self.helper_keys.contains(key))
+          .find_map(|candidate| {
+            self
+              .auth
+              .iter()
+              .find(|entry| entry.rule == MatchRule::Prefix && entry.key == candidate)
+          })
       })
       .map(|entry| (&entry.auth, entry.source.as_str()))
   }
 
-  /// npm's walk up the path of `url`
-  fn key_walk(&self, url: &Url) -> Vec<String> {
-    parent_keys(&format!("//{}{}", host_port(url), url.path()))
-      .map(str::to_string)
-      .collect()
+  /// pnpm's `{directory}@scope/` keys for `name`, then npm's walk up the path of `url`, then pnpm's walk again on the host without its port
+  fn key_walk(&self, url: &Url, name: Option<&str>) -> Vec<String> {
+    let path = url.path();
+    let hosts = [
+      Some(host_port(url)),
+      self.pnpm_keys.then(|| url.host_str().unwrap_or_default().to_string()),
+    ];
+    let general: Vec<String> = hosts
+      .into_iter()
+      .flatten()
+      .flat_map(|host| parent_keys(&format!("//{host}{path}")).map(str::to_string).collect::<Vec<_>>())
+      .collect();
+    let scope = name
+      .filter(|_| self.pnpm_keys)
+      .and_then(|name| name.split_once('/'))
+      .map(|(scope, _)| scope);
+    let scoped = scope.into_iter().flat_map(|scope| {
+      general
+        .iter()
+        .filter(|key| key.ends_with('/'))
+        .map(move |directory| format!("{directory}{scope}/"))
+    });
+    scoped.chain(general.iter().cloned()).collect()
   }
 }
 
@@ -459,6 +489,74 @@ fn load_bun(io: &impl DiskIo, env: &Env, cwd: &Path) -> Result<(RegistryConfig, 
         project_bunfig: file(3),
       };
       bunfig::derive(&files, env).map_err(|(path, reason)| LoadError::Parse { path, reason })
+    })
+}
+
+/// pnpm's files: the user `.npmrc`, `auth.ini` and `config.yaml` in its config directory, then the project `.npmrc`
+fn load_pnpm(
+  io: &impl DiskIo,
+  env: &Env,
+  cwd: &Path,
+  workspace: Option<&yaml_serde::Value>,
+) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
+  let non_empty = |name: &str| env.get(name).filter(|value| !value.is_empty());
+  let home = non_empty(if env.os == "windows" { "USERPROFILE" } else { "HOME" }).map(Path::new);
+  let config_dir = non_empty("PNPM_CONFIG_HOME")
+    .map(PathBuf::from)
+    .or_else(|| non_empty("XDG_CONFIG_HOME").map(|xdg| Path::new(xdg).join("pnpm")))
+    .or_else(|| match env.os.as_str() {
+      "windows" => non_empty("LOCALAPPDATA")
+        .map(|local| Path::new(local).join("pnpm").join("config"))
+        .or_else(|| home.map(|home| home.join(".config").join("pnpm"))),
+      "macos" => home.map(|home| home.join("Library").join("Preferences").join("pnpm")),
+      _ => home.map(|home| home.join(".config").join("pnpm")),
+    });
+  let config_yaml = config_dir
+    .as_ref()
+    .map_or(Ok(None), |dir| read_rc(io, &dir.join("config.yaml")))?
+    .map(|(path, text)| match yaml_serde::from_str::<yaml_serde::Value>(&text) {
+      Ok(yaml) => Ok((path, yaml)),
+      Err(_) => Err(LoadError::Parse {
+        path,
+        reason: "It is not valid YAML".to_string(),
+      }),
+    })
+    .transpose()?;
+  let user_path = [
+    "pnpm_config_npmrc_auth_file",
+    "PNPM_CONFIG_NPMRC_AUTH_FILE",
+    "PNPM_CONFIG_USERCONFIG",
+  ]
+  .into_iter()
+  .find_map(non_empty)
+  .or_else(|| {
+    config_yaml
+      .as_ref()
+      .and_then(|(_, yaml)| yaml.get("npmrcAuthFile"))
+      .and_then(yaml_serde::Value::as_str)
+      .filter(|path| !path.is_empty())
+  })
+  .or_else(|| ["npm_config_userconfig", "NPM_CONFIG_USERCONFIG"].into_iter().find_map(non_empty))
+  .map(|path| cwd.join(path))
+  .or_else(|| home.map(|home| home.join(".npmrc")));
+  let project_path = cwd.join(".npmrc");
+  let (user_path, project_trusted) = user_npmrc(user_path, &project_path);
+  let workspace_source = cwd.join("pnpm-workspace.yaml").display().to_string();
+  [user_path, config_dir.map(|dir| dir.join("auth.ini")), Some(project_path)]
+    .into_iter()
+    .map(|path| path.map_or(Ok(None), |path| read_rc(io, &path)))
+    .collect::<Result<Vec<_>, _>>()
+    .and_then(|files| {
+      let file = |at: usize| files[at].as_ref().map(|(source, text)| (source.as_str(), text.as_str()));
+      let files = pnpm::Files {
+        user_npmrc: file(0),
+        auth_ini: file(1),
+        project_npmrc: file(2),
+        project_trusted,
+        config_yaml: config_yaml.as_ref().map(|(source, yaml)| (source.as_str(), yaml)),
+        workspace: workspace.map(|yaml| (workspace_source.as_str(), yaml)),
+      };
+      pnpm::derive(&files, env).map_err(|(path, reason)| LoadError::Parse { path, reason })
     })
 }
 

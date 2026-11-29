@@ -2,7 +2,7 @@ use {
   crate::{
     commands::ui::{self, text::printable, update_row},
     context::Context,
-    disk::{DiskIo, copy_expected_specifier_json, copy_expected_specifier_yaml},
+    disk::{DiskIo, PackageManager, copy_expected_specifier_json, copy_expected_specifier_yaml},
     errors::SyncpackError,
     instance::InstanceIdx,
     registry::{
@@ -165,11 +165,15 @@ pub fn render_untimed_hosts(hosts: &BTreeSet<String>) -> Vec<(Level, String)> {
 }
 
 /// One line per package which could not be looked up, by name
-pub fn render_failures(failures: &[Failure], registry_config: &RegistryConfig) -> Vec<(Level, String)> {
+pub fn render_failures(
+  failures: &[Failure],
+  registry_config: &RegistryConfig,
+  package_manager: Option<PackageManager>,
+) -> Vec<(Level, String)> {
   failures
     .iter()
     .sorted_by_key(|&failure| (&failure.internal_name, &failure.package_name))
-    .map(|failure| (Level::Error, printable(&failure_line(failure, registry_config))))
+    .map(|failure| (Level::Error, printable(&failure_line(failure, registry_config, package_manager))))
     .collect()
 }
 
@@ -181,6 +185,7 @@ fn failure_line(
     reason,
   }: &Failure,
   registry_config: &RegistryConfig,
+  package_manager: Option<PackageManager>,
 ) -> String {
   let name = match internal_name == package_name {
     true => internal_name.clone(),
@@ -225,7 +230,7 @@ fn failure_line(
         (Some(source), _) => {
           format!("{line} - credentials from {source} are not sent to unscoped packages while npmAlwaysAuth is not true for this registry")
         }
-        (None, Some(source)) => format!("{line} - {}", placeholder_fix(source)),
+        (None, Some(source)) => format!("{line} - {}", placeholder_fix(package_manager, source)),
         (None, None) => line,
       }
     }
@@ -233,8 +238,9 @@ fn failure_line(
 }
 
 /// Where credentials a project file names by placeholder must move to be sent
-fn placeholder_fix(source: &str) -> String {
-  match source {
+fn placeholder_fix(package_manager: Option<PackageManager>, source: &str) -> String {
+  match package_manager {
+    Some(PackageManager::Pnpm) => "credentials in the project .npmrc hold ${}, which syncpack does not expand in a project file: move them to ~/.npmrc or point PNPM_CONFIG_NPMRC_AUTH_FILE at that file".to_string(),
     _ if source.ends_with(".yarnrc.yml") => format!(
       "credentials in {source} hold ${{}}, which syncpack does not expand there: put them under npmRegistries in ~/.yarnrc.yml, or set YARN_NPM_REGISTRY_SERVER and YARN_NPM_AUTH_TOKEN"
     ),
@@ -266,7 +272,7 @@ fn print(lines: Vec<(Level, String)>) {
 pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &D, tui: &dyn Tui) -> Result<Context, SyncpackError> {
   print(render_warnings(&ctx.config_warnings));
   print(render_untimed_hosts(&registry_updates.untimed_hosts));
-  let failures = render_failures(&registry_updates.failed, &ctx.registry_config);
+  let failures = render_failures(&registry_updates.failed, &ctx.registry_config, ctx.package_manager());
   let auth_failed = registry_updates.failed.iter().any(|failure| is_auth_failure(&failure.reason));
   let now = update_row::unix_now();
   let rows = build_update_rows(&ctx, &registry_updates, now);

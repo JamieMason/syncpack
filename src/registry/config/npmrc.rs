@@ -16,7 +16,7 @@ use {
 };
 
 /// Never sent unless prefixed with the registry they are for
-const CREDENTIALS: [&str; 4] = ["_authToken", "_auth", "username", "_password"];
+pub(crate) const CREDENTIALS: [&str; 4] = ["_authToken", "_auth", "username", "_password"];
 
 const PASSWORD: GeneralPurpose = GeneralPurpose::new(
   &alphabet::STANDARD,
@@ -145,7 +145,7 @@ pub(crate) fn layer(
 
 /// A project file's keys without the credentials which hold a placeholder, each warned about, with the prefix `normalise` gives its key
 /// kept in `withheld` beside the file
-fn withhold(
+pub(crate) fn withhold(
   values: BTreeMap<String, String>,
   source: &str,
   normalise: impl Fn(String) -> Option<String>,
@@ -198,7 +198,7 @@ fn has_placeholder(text: &str) -> bool {
 }
 
 /// Each `${...}` with a non-empty body free of `$`, `{` and `}`: its byte range and the backslashes before it
-fn placeholders(text: &str) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+pub(crate) fn placeholders(text: &str) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
   let mut at = 0;
   std::iter::from_fn(move || {
     loop {
@@ -222,7 +222,7 @@ pub fn replace_env(text: &str, env: &Env) -> String {
 }
 
 /// A project file's keys and values as npm's env-replace leaves them where it would not expand: an odd run before `${X}` halved
-fn unescape_env(values: BTreeMap<String, String>) -> BTreeMap<String, String> {
+pub(crate) fn unescape_env(values: BTreeMap<String, String>) -> BTreeMap<String, String> {
   values
     .into_iter()
     .map(|(key, value)| (substitute(&key, None), substitute(&value, None)))

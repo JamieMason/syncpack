@@ -629,6 +629,40 @@ mod registry_routing {
   }
 
   #[tokio::test]
+  async fn pnpm_routes_by_the_workspace_registries_with_tokens_from_the_npmrc_and_the_env_and_ignores_npm_config_registry() {
+    let workspace = "registries:\n  'https://corp.example/npm/':\n    scopes: ['@']\n  'https://acme.example/':\n    scopes: ['@acme']\n";
+    let npmrc = "//corp.example/npm/:_authToken=NPMRC-TOKEN\n_authToken=UNSCOPED-TOKEN\n";
+    let env = Env::from_pairs(
+      "linux",
+      [
+        ("pnpm_config_//acme.example/:_authToken", "ENV-TOKEN"),
+        ("NPM_CONFIG_REGISTRY", "https://npm-env.example/"),
+      ],
+    );
+    let builder = project()
+      .with_pnpm_catalogs(workspace)
+      .with_env(env)
+      .with_text_file(".npmrc", npmrc);
+    let requests = builder.request_log();
+
+    let (ctx, updates) = builder.run_with_updates().await;
+
+    assert_eq!(
+      requests.sorted(),
+      vec![
+        request("https://acme.example/@acme%2fui", Some("Bearer ENV-TOKEN")),
+        request("https://corp.example/npm/react", Some("Bearer NPMRC-TOKEN")),
+      ]
+    );
+    assert!(updates.expect("update fetches updates").failed.is_empty());
+    assert!(!ctx.config_warnings.is_empty(), "the unscoped token is pinned with a warning");
+    let warnings = format!("{:?}", ctx.config_warnings);
+    for token in ["NPMRC-TOKEN", "UNSCOPED-TOKEN", "ENV-TOKEN"] {
+      assert!(!warnings.contains(token), "{token} is in {warnings}");
+    }
+  }
+
+  #[tokio::test]
   async fn bun_routes_by_bunfig_over_the_npmrc_with_tokens_from_the_env_and_the_env_token_only_for_the_default_registry() {
     let npmrc = "registry=https://npm.example/\n//npm.example/:_authToken=NPMRC\n@acme:registry=https://acme.example/\n";
     let bunfig = "[install]\nregistry = { url = \"https://bun.example/\", token = \"$BUN_T\" }\n\n\
@@ -851,13 +885,17 @@ mod failure_lines {
   /// What `update` prints for the failures of a run, every one an error
   async fn lines(builder: TestBuilder) -> Vec<String> {
     let (ctx, updates) = builder.run_with_updates().await;
-    render_failures(&updates.expect("update fetches updates").failed, &ctx.registry_config)
-      .into_iter()
-      .map(|(level, line)| {
-        assert_eq!(level, Level::Error, "{line}");
-        line
-      })
-      .collect()
+    render_failures(
+      &updates.expect("update fetches updates").failed,
+      &ctx.registry_config,
+      ctx.package_manager(),
+    )
+    .into_iter()
+    .map(|(level, line)| {
+      assert_eq!(level, Level::Error, "{line}");
+      line
+    })
+    .collect()
   }
 
   #[tokio::test]
@@ -1096,7 +1134,7 @@ mod failure_lines {
       vec![plain(), earlier_name_later_package(), alias()],
     ];
     for failed in inputs {
-      let lines: Vec<String> = render_failures(&failed, &RegistryConfig::default())
+      let lines: Vec<String> = render_failures(&failed, &RegistryConfig::default(), None)
         .into_iter()
         .map(|(_, line)| line)
         .collect();
@@ -1270,6 +1308,75 @@ mod failure_lines {
     }
   }
 
+  // pnpm never expands `${}` in the credentials of a project `.npmrc`, so a refused package is told how to get them sent
+  #[tokio::test]
+  async fn an_unauthorised_package_whose_credentials_pnpm_withheld_from_the_project_npmrc_names_the_fix() {
+    let private = "registry=https://private.example/npm/\n";
+    let placeholder = |key: &str| format!("{private}{key}:_authToken=${{TOK}}\n");
+    // Name, status, project `.npmrc`, whether it is also the user file, host, whether credentials were sent, whether the line has the hint,
+    // and the `~/.npmrc` they were sent from, if it has one
+    type Row = (&'static str, u16, String, bool, &'static str, bool, bool, &'static str);
+    #[rustfmt::skip]
+    let rows: Vec<(&str, Row)> = vec![
+      ("the default registry", ("react", 401, "//registry.npmjs.org/:_authToken=${TOK}\n".to_string(), false, "registry.npmjs.org", false, true, "")),
+      ("a private registry on a path", ("react", 401, placeholder("//private.example/npm/"), false, "private.example", false, true, "")),
+      ("403", ("react", 403, placeholder("//private.example/npm/"), false, "private.example", false, true, "")),
+      ("a scoped package", ("@acme/ui", 401, "@acme:registry=https://acme.example/\n//acme.example/:_authToken=${TOK}\n".to_string(), false, "acme.example", false, true, "")),
+      ("404", ("react", 404, placeholder("//private.example/npm/"), false, "private.example", false, false, "")),
+      ("a placeholder credential for another host", ("react", 401, placeholder("//other.example/"), false, "private.example", false, false, "")),
+      ("a placeholder credential for another path on the host", ("react", 401, placeholder("//private.example/other/"), false, "private.example", false, false, "")),
+      ("no placeholder and no credentials", ("react", 401, private.to_string(), false, "private.example", false, false, "")),
+      ("credentials which were sent", ("react", 401, format!("{private}//private.example/npm/:_authToken=tok-4c8e\n"), false, "private.example", true, false, "")),
+      ("a project file which is also the user file, so expanded and sent", ("react", 401, placeholder("//private.example/npm/"), true, "private.example", true, false, "")),
+      ("a registry with a port, as the credentials are for the host without it", ("react", 401, "registry=https://reg.example:8443/\n//reg.example/:_authToken=${TOK}\n".to_string(), false, "reg.example:8443", false, true, "")),
+      ("the default registry, with its credentials under registry.npmjs.com, which is another registry", ("react", 401, "//registry.npmjs.com/:_authToken=${TOK}\n".to_string(), false, "registry.npmjs.org", false, false, "")),
+      ("a scoped credential key, for a package in that scope", ("@acme/ui", 401, "//registry.npmjs.org/:@acme:_authToken=${TOK}\n".to_string(), false, "registry.npmjs.org", false, true, "")),
+      ("a scoped credential key under a registry path, for a package in that scope", ("@acme/ui", 401, placeholder("//private.example/npm/:@acme"), false, "private.example", false, true, "")),
+      ("a scoped credential key at the host root of a registry with a path, for a package in that scope", ("@acme/ui", 401, placeholder("//private.example/:@acme"), false, "private.example", false, true, "")),
+      ("a scoped credential key, for a package outside that scope", ("react", 401, "//registry.npmjs.org/:@acme:_authToken=${TOK}\n".to_string(), false, "registry.npmjs.org", false, false, "")),
+      ("credentials sent from ~/.npmrc, though the project file withheld its own", ("react", 401, placeholder("//private.example/npm/"), false, "private.example", true, false, "//private.example/npm/:_authToken=tok-4c8e\n")),
+      ("an unscoped credential and no registry, so pinned to npmjs", ("react", 401, "_authToken=${TOK}\n".to_string(), false, "registry.npmjs.org", false, true, "")),
+      ("an unscoped credential pinned to the registry of its own file", ("react", 401, format!("{private}_authToken=${{TOK}}\n"), false, "private.example", false, true, "")),
+      ("an unscoped credential, for a scope routed to another host than the one it is pinned to", ("@acme/ui", 401, "@acme:registry=https://acme.example/\n_authToken=${TOK}\n".to_string(), false, "acme.example", false, false, "")),
+    ];
+    for (label, (name, status, npmrc_text, trusted, host, sent, hinted, user_npmrc)) in rows {
+      let mut dependencies = json!({});
+      dependencies[name] = json!("^1.0.0");
+      let env = match trusted {
+        true => Env::from_pairs("linux", [("PNPM_CONFIG_NPMRC_AUTH_FILE", ".npmrc"), ("TOK", "tok-4c8e")]),
+        false => Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", "/home/u")]),
+      };
+      let builder = project(dependencies)
+        .with_pnpm_package_manager()
+        .with_env(env)
+        .with_text_file(".npmrc", &npmrc_text)
+        .with_text_file("/home/u/.npmrc", user_npmrc)
+        .with_registry_failure(name, MockFailure::Status(status));
+
+      let lines = lines(builder).await;
+
+      assert_eq!(lines.len(), 1, "{label}: {lines:?}");
+      let auth = match sent {
+        true if !user_npmrc.is_empty() => "(auth from /home/u/.npmrc)".to_string(),
+        true => format!("(auth from {})", npmrc()),
+        false => "(no auth sent)".to_string(),
+      };
+      let start = format!("{name}: {status} from {host} {auth}");
+      match hinted {
+        true => {
+          assert!(lines[0].starts_with(&format!("{start} - ")), "{label}: {}", lines[0]);
+          assert!(
+            lines[0].contains("PNPM_CONFIG_NPMRC_AUTH_FILE") && lines[0].contains("~/.npmrc"),
+            "{label}: {}",
+            lines[0]
+          );
+        }
+        false => assert_eq!(lines, vec![start], "{label}"),
+      }
+      assert!(!lines[0].contains("tok-4c8e"), "{label}: {}", lines[0]);
+    }
+  }
+
   // The project file never expands `${}` in credentials, so a refused package is told how to get them sent
   #[tokio::test]
   async fn an_unauthorised_package_whose_credentials_were_withheld_from_the_project_npmrc_names_the_user_file_fix() {
@@ -1357,6 +1464,27 @@ mod failure_lines {
       "{lines:?}"
     );
     assert!(!lines[0].contains("tok-4c8e"), "{lines:?}");
+  }
+
+  #[tokio::test]
+  async fn the_pnpm_hint_for_withheld_project_credentials_keeps_its_wording() {
+    let builder = project(json!({"react": "^1.0.0"}))
+      .with_pnpm_package_manager()
+      .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", "/home/u")]))
+      .with_text_file(
+        ".npmrc",
+        "registry=https://private.example/npm/\n//private.example/npm/:_authToken=${TOK}\n",
+      )
+      .with_registry_failure("react", MockFailure::Status(401));
+
+    assert_eq!(
+      lines(builder).await,
+      vec![
+        "react: 401 from private.example (no auth sent) - credentials in the project .npmrc hold ${}, which syncpack does not expand in a project \
+         file: move them to ~/.npmrc or point PNPM_CONFIG_NPMRC_AUTH_FILE at that file"
+          .to_string()
+      ]
+    );
   }
 
   // A project `.yarnrc.yml` never expands `${}` in credentials, so a refused package is told how to get them sent
@@ -1719,7 +1847,7 @@ mod failure_output {
     ctx.config.cli.interactive = mode.interactive;
     ctx.config.cli.dry_run = mode.dry_run;
     let warnings = render_warnings(&ctx.config_warnings);
-    let failures = render_failures(&updates.failed, &ctx.registry_config);
+    let failures = render_failures(&updates.failed, &ctx.registry_config, ctx.package_manager());
     let package_json = ctx.disk.package_json_files[0].filepath.clone();
     let disk = MockDiskIo::new();
     let (result, log) = capture(|| update::run(ctx, updates, &disk, &tui));

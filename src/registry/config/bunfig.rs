@@ -115,7 +115,7 @@ pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWar
       };
       // Credentials in an `.npmrc` registry url yield to an `.npmrc` line for that url
       let yield_to_line = |scope: ScopeRoute| match &scope.route {
-        Route::Valid(url) if lines.url_auth(url, url).is_some() => ScopeRoute { auth: None, ..scope },
+        Route::Valid(url) if lines.url_auth(url, url, None).is_some() => ScopeRoute { auth: None, ..scope },
         _ => scope,
       };
       let mut record_withheld = |registry: &Registry, source: &str, trusted: bool, scope: &ScopeRoute| {

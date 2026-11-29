@@ -926,7 +926,7 @@ pub(crate) fn env(pairs: &[(&str, &str)]) -> Env {
 }
 
 fn try_load(disk: &MockDiskIo, manager: PackageManager, pairs: &[(&str, &str)]) -> Result<(RegistryConfig, Vec<ConfigWarning>), String> {
-  RegistryConfig::load(disk, &env(pairs), manager, &disk.root().join("project")).map_err(|error| error.to_string())
+  RegistryConfig::load(disk, &env(pairs), manager, &disk.root().join("project"), None).map_err(|error| error.to_string())
 }
 
 fn load_npm(disk: &MockDiskIo, pairs: &[(&str, &str)]) -> (RegistryConfig, Vec<ConfigWarning>) {
@@ -1063,7 +1063,8 @@ fn userconfig_tilde_backslash_is_home_on_windows_only() {
     let home = dir_text(&disk, "home");
     let env = Env::from_pairs(os, [("USERPROFILE", home.as_str()), ("NPM_CONFIG_USERCONFIG", r"~\custom.npmrc")]);
 
-    let (config, _) = RegistryConfig::load(&disk, &env, PackageManager::Npm, &disk.root().join("project")).expect("config should load");
+    let (config, _) =
+      RegistryConfig::load(&disk, &env, PackageManager::Npm, &disk.root().join("project"), None).expect("config should load");
 
     assert_eq!(sent(&config, "pkg"), sent_without_auth(expected), "{os}");
   }
@@ -1456,10 +1457,311 @@ fn unknown_package_manager_loads_like_npm() {
   assert_eq!(sent(&config, "pkg"), sent_without_auth("https://project.example/pkg"));
 }
 
+/// The error text, or the config and warnings, loading pnpm's config with the env for `os` and the parsed `pnpm-workspace.yaml`
+fn try_load_pnpm(
+  disk: &MockDiskIo,
+  os: &str,
+  pairs: &[(&str, &str)],
+  workspace: Option<&str>,
+) -> Result<(RegistryConfig, Vec<ConfigWarning>), String> {
+  let workspace: Option<yaml_serde::Value> = workspace.map(|text| yaml_serde::from_str(text).expect("test yaml should parse"));
+  let env = Env::from_pairs(os, pairs.iter().copied());
+  RegistryConfig::load(disk, &env, PackageManager::Pnpm, &disk.root().join("project"), workspace.as_ref())
+    .map_err(|error| error.to_string())
+}
+
+fn load_pnpm(disk: &MockDiskIo, pairs: &[(&str, &str)]) -> (RegistryConfig, Vec<ConfigWarning>) {
+  try_load_pnpm(disk, "linux", pairs, None).expect("config should load")
+}
+
 pub(crate) fn invalid_route_of(config: &RegistryConfig, name: &str) -> Option<(String, String)> {
   match config.request(name) {
     Err(RequestError::InvalidRoute { source, key }) => Some((source, key)),
     _ => None,
+  }
+}
+
+// {P} is https://github.com/pnpm/pnpm/blob/96c737a3585c16cd8e83218c919a51b6cdcfb8b8
+// files: {P}/crates/config/src/auth_sources.rs#L414-L421, no `npm_config_registry`: {P}/crates/config/src/loading.rs#L340-L378
+#[test]
+fn pnpm_reads_the_user_and_project_npmrc_and_never_reads_npm_config_registry() {
+  let mut disk = MockDiskIo::new();
+  let rc = "registry=https://rc.example/\n@s:registry=https://scope.example/\n//rc.example/:_authToken=tok\n_authToken=s3cr3t\n";
+  disk.add_file("home/.npmrc", rc.to_string());
+  disk.add_file("project/.npmrc", rc.to_string());
+  let home = dir_text(&disk, "home");
+
+  let pairs = [
+    ("HOME", home.as_str()),
+    ("NPM_CONFIG_REGISTRY", "https://env.example/"),
+    ("npm_config_registry", "https://env.example/"),
+  ];
+  let (config, warnings) = load_pnpm(&disk, &pairs);
+
+  assert_eq!(
+    sent(&config, "pkg"),
+    sent_with("https://rc.example/pkg", "Bearer tok", file_text(&disk, "project", ".npmrc"))
+  );
+  assert_eq!(sent(&config, "@s/ui"), sent_without_auth("https://scope.example/@s%2fui"));
+  let mut sources: Vec<&str> = warnings.iter().map(|warning| warning.source.as_str()).collect();
+  sources.sort();
+  let mut files = [file_text(&disk, "home", ".npmrc"), file_text(&disk, "project", ".npmrc")];
+  files.sort();
+  assert_eq!(sources, files, "one warning for the unscoped _authToken of each file");
+  assert!(!format!("{warnings:?}").contains("s3cr3t"), "{warnings:?}");
+}
+
+#[test]
+fn pnpm_without_files_or_a_home_directory_gives_the_default_config() {
+  let disk = MockDiskIo::new();
+  let home = dir_text(&disk, "home");
+
+  for pairs in [vec![], vec![("HOME", home.as_str())]] {
+    let (config, warnings) = load_pnpm(&disk, &pairs);
+
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_without_auth("https://registry.npmjs.org/pkg"),
+      "{pairs:?}"
+    );
+    assert!(config.auth.is_empty() && warnings.is_empty(), "{pairs:?}: {warnings:?}");
+  }
+}
+
+/// Label, os, env vars naming directories under the disk root, and the directory `config.yaml` and `auth.ini` are read from
+type ConfigDirRow<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+
+// {P}/crates/config-dir/src/lib.rs#L18-L41, {P}/crates/config/src/defaults.rs#L178-L194
+#[test]
+fn the_pnpm_config_dir_follows_pnpm_config_home_then_xdg_config_home_then_the_os_default() {
+  #[rustfmt::skip]
+  let rows: &[ConfigDirRow] = &[
+    ("linux", "linux", &[("HOME", "home")], "home/.config/pnpm"),
+    ("macos", "macos", &[("HOME", "home")], "home/Library/Preferences/pnpm"),
+    ("windows with LOCALAPPDATA", "windows", &[("USERPROFILE", "home"), ("LOCALAPPDATA", "local")], "local/pnpm/config"),
+    ("windows without LOCALAPPDATA", "windows", &[("USERPROFILE", "home")], "home/.config/pnpm"),
+    ("windows with an empty LOCALAPPDATA", "windows", &[("USERPROFILE", "home"), ("LOCALAPPDATA", "")], "home/.config/pnpm"),
+    ("windows takes USERPROFILE and not HOME", "windows", &[("HOME", "other"), ("USERPROFILE", "home")], "home/.config/pnpm"),
+    ("linux takes HOME and not USERPROFILE", "linux", &[("HOME", "home"), ("USERPROFILE", "other")], "home/.config/pnpm"),
+    ("LOCALAPPDATA only counts on windows", "linux", &[("HOME", "home"), ("LOCALAPPDATA", "local")], "home/.config/pnpm"),
+    ("XDG_CONFIG_HOME on linux", "linux", &[("HOME", "home"), ("XDG_CONFIG_HOME", "xdg")], "xdg/pnpm"),
+    ("XDG_CONFIG_HOME on macos", "macos", &[("HOME", "home"), ("XDG_CONFIG_HOME", "xdg")], "xdg/pnpm"),
+    ("XDG_CONFIG_HOME on windows", "windows", &[("USERPROFILE", "home"), ("LOCALAPPDATA", "local"), ("XDG_CONFIG_HOME", "xdg")], "xdg/pnpm"),
+    ("an empty XDG_CONFIG_HOME", "linux", &[("HOME", "home"), ("XDG_CONFIG_HOME", "")], "home/.config/pnpm"),
+    ("PNPM_CONFIG_HOME as it is", "linux", &[("HOME", "home"), ("XDG_CONFIG_HOME", "xdg"), ("PNPM_CONFIG_HOME", "custom")], "custom"),
+    ("an empty PNPM_CONFIG_HOME", "linux", &[("HOME", "home"), ("XDG_CONFIG_HOME", "xdg"), ("PNPM_CONFIG_HOME", "")], "xdg/pnpm"),
+  ];
+
+  for (label, os, vars, dir) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file(&format!("{dir}/config.yaml"), "registry: https://marker.example/\n".to_string());
+    disk.add_file(&format!("{dir}/auth.ini"), "//marker.example/:_authToken=tok-ini\n".to_string());
+    let resolved: Vec<(&str, String)> = vars
+      .iter()
+      .map(|(name, value)| (*name, if value.is_empty() { String::new() } else { dir_text(&disk, value) }))
+      .collect();
+    let pairs: Vec<(&str, &str)> = resolved.iter().map(|(name, value)| (*name, value.as_str())).collect();
+
+    let (config, warnings) = try_load_pnpm(&disk, os, &pairs, None).unwrap_or_else(|error| panic!("{label} should load: {error}"));
+
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_with("https://marker.example/pkg", "Bearer tok-ini", file_text(&disk, dir, "auth.ini")),
+      "{label}"
+    );
+    assert!(warnings.is_empty(), "{label}: {warnings:?}");
+  }
+}
+
+// {P}/crates/config/src/auth_sources.rs#L474-L491
+#[test]
+fn the_pnpm_user_file_follows_the_pnpm_env_then_config_yaml_then_the_npm_env_then_home() {
+  let ranked = [
+    "pnpm_config_npmrc_auth_file",
+    "PNPM_CONFIG_NPMRC_AUTH_FILE",
+    "PNPM_CONFIG_USERCONFIG",
+    "npmrcAuthFile",
+    "npm_config_userconfig",
+    "NPM_CONFIG_USERCONFIG",
+  ];
+  for winner in 0..=ranked.len() {
+    let mut disk = MockDiskIo::new();
+    for rank in 0..ranked.len() {
+      disk.add_file(&format!("rc/{rank}.npmrc"), format!("registry=https://rc-{rank}.example/\n"));
+    }
+    disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+    let mut pairs = vec![("HOME", dir_text(&disk, "home"))];
+    for (rank, name) in ranked.iter().enumerate().skip(winner) {
+      let path = file_text(&disk, "rc", &format!("{rank}.npmrc"));
+      match *name {
+        "npmrcAuthFile" => {
+          let yaml = format!("npmrcAuthFile: {}\n", serde_json::to_string(&path).expect("path is text"));
+          disk.add_file("home/.config/pnpm/config.yaml", yaml);
+        }
+        _ => pairs.push((*name, path)),
+      }
+    }
+    let pairs: Vec<(&str, &str)> = pairs.iter().map(|(name, value)| (*name, value.as_str())).collect();
+
+    let (config, _) = load_pnpm(&disk, &pairs);
+
+    let expected = match winner < ranked.len() {
+      true => format!("https://rc-{winner}.example/pkg"),
+      false => "https://home.example/pkg".to_string(),
+    };
+    let named = ranked.get(winner).unwrap_or(&"home");
+    assert_eq!(sent(&config, "pkg"), sent_without_auth(&expected), "{named} should win");
+  }
+}
+
+// {P}/crates/config/src/auth_sources.rs#L474-L491
+#[test]
+fn an_empty_npmrc_auth_file_in_config_yaml_gives_way_to_the_next_source() {
+  for (label, pairs, expected) in [
+    (
+      "the npm env",
+      &[("npm_config_userconfig", "custom.npmrc")][..],
+      "https://custom.example/pkg",
+    ),
+    ("the home file", &[][..], "https://home.example/pkg"),
+  ] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+    disk.add_file("project/custom.npmrc", "registry=https://custom.example/\n".to_string());
+    disk.add_file("home/.config/pnpm/config.yaml", "npmrcAuthFile: ''\n".to_string());
+    let home = dir_text(&disk, "home");
+    let mut vars = vec![("HOME", home.as_str())];
+    vars.extend(pairs);
+
+    let (config, _) = load_pnpm(&disk, &vars);
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth(expected), "{label}");
+  }
+}
+
+// taken as written: {P}/crates/config/src/auth_sources.rs#L474-L491
+// Matches pnpm 12 and pnpm 10.33.4, so `~/x` is `<cwd>/~/x`, unlike npm and Bun
+#[test]
+fn the_pnpm_user_file_path_is_resolved_against_the_working_directory_and_is_never_trimmed_or_tilde_expanded() {
+  #[rustfmt::skip]
+  let rows: &[(&str, &str, &str, &str)] = &[
+    ("relative", "custom.npmrc", "project/custom.npmrc", "https://custom.example/pkg"),
+    ("a tilde is not the home directory", "~/custom.npmrc", "project/~/custom.npmrc", "https://custom.example/pkg"),
+    ("a leading space is part of the name", " custom.npmrc", "project/ custom.npmrc", "https://custom.example/pkg"),
+    ("a missing file does not fall back to the home file", "missing.npmrc", "project/custom.npmrc", "https://registry.npmjs.org/pkg"),
+  ];
+  for (label, value, path, expected) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+    disk.add_file("home/custom.npmrc", "registry=https://decoy.example/\n".to_string());
+    disk.add_file(path, "registry=https://custom.example/\n".to_string());
+    let home = dir_text(&disk, "home");
+
+    let (config, _) = load_pnpm(&disk, &[("HOME", home.as_str()), ("PNPM_CONFIG_NPMRC_AUTH_FILE", value)]);
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth(expected), "{label}");
+  }
+}
+
+// untrusted: {P}/crates/config/src/npmrc_auth/ini.rs#L205-L279, user file path: {P}/crates/config/src/auth_sources.rs#L474-L491
+#[test]
+fn the_project_npmrc_is_trusted_only_when_the_user_file_path_names_it() {
+  let rc = "registry=https://${HOST}/npm/\n//${HOST}/npm/:_authToken=${TOK}\n//unset.example/:_authToken=${UNSET}\n";
+  let disk = MockDiskIo::new();
+  let project_rc = file_text(&disk, "project", ".npmrc");
+  let via_parent = Path::new("..").join("project").join(".npmrc").display().to_string();
+  let in_config_yaml = "npmrcAuthFile: .npmrc\n";
+  type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, bool);
+  #[rustfmt::skip]
+  let rows: &[Row] = &[
+    ("an absolute path in the pnpm env", &[("PNPM_CONFIG_NPMRC_AUTH_FILE", project_rc.as_str())], "", true),
+    ("a relative path in the pnpm env", &[("PNPM_CONFIG_NPMRC_AUTH_FILE", ".npmrc")], "", true),
+    ("npm_config_userconfig", &[("npm_config_userconfig", project_rc.as_str())], "", true),
+    ("npmrcAuthFile in config.yaml", &[], in_config_yaml, true),
+    ("a relative path through the parent directory", &[("PNPM_CONFIG_NPMRC_AUTH_FILE", via_parent.as_str())], "", true),
+    ("another file", &[("PNPM_CONFIG_NPMRC_AUTH_FILE", "other.npmrc")], "", false),
+    ("no user file path", &[], "", false),
+  ];
+  for (label, vars, config_yaml, trusted) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("project/.npmrc", rc.to_string());
+    if !config_yaml.is_empty() {
+      disk.add_file("home/.config/pnpm/config.yaml", config_yaml.to_string());
+    }
+    let home = dir_text(&disk, "home");
+    let mut pairs = vec![("HOME", home.as_str()), ("HOST", "corp.example"), ("TOK", "tok-expanded")];
+    pairs.extend(vars.iter().copied());
+
+    let (config, warnings) = load_pnpm(&disk, &pairs);
+
+    // A trusted file warns once for the unset placeholder however often it is read; an untrusted one, for each credential line it drops
+    // and for its registry
+    assert_eq!(warnings.len(), if *trusted { 1 } else { 3 }, "{label}: {warnings:?}");
+    match *trusted {
+      true => assert_eq!(
+        sent(&config, "pkg"),
+        sent_with(
+          "https://corp.example/npm/pkg",
+          "Bearer tok-expanded",
+          file_text(&disk, "project", ".npmrc")
+        ),
+        "{label}"
+      ),
+      false => assert_eq!(
+        invalid_route_of(&config, "pkg"),
+        Some((file_text(&disk, "project", ".npmrc"), "registry".to_string())),
+        "{label}"
+      ),
+    }
+  }
+}
+
+#[test]
+fn a_refused_registries_map_stops_loading_with_an_error_naming_the_workspace_file() {
+  let disk = MockDiskIo::new();
+  let refused = "registries:\n  '@acme': 'https://a.example/'\n  'https://b.example/':\n    scopes: ['@w']\n";
+
+  let error = try_load_pnpm(&disk, "linux", &[], Some(refused)).expect_err("a map with both shapes is refused");
+
+  assert!(error.contains(&file_text(&disk, "project", "pnpm-workspace.yaml")), "{error}");
+}
+
+#[test]
+fn pnpm_stops_loading_with_an_error_naming_a_file_it_cannot_read() {
+  for (label, dir, name) in [
+    ("user file", "home", ".npmrc"),
+    ("auth.ini", "home/.config/pnpm", "auth.ini"),
+    ("project file", "project", ".npmrc"),
+  ] {
+    let mut disk = MockDiskIo::new();
+    for (dir, name) in [("home", ".npmrc"), ("home/.config/pnpm", "auth.ini"), ("project", ".npmrc")] {
+      disk.add_file(&format!("{dir}/{name}"), "registry=https://rc.example/\n".to_string());
+    }
+    disk.fail_read_at(&format!("{dir}/{name}"));
+    let home = dir_text(&disk, "home");
+
+    let error = try_load_pnpm(&disk, "linux", &[("HOME", home.as_str())], None).expect_err(label);
+
+    assert!(error.contains(&file_text(&disk, dir, name)), "{label}: {error}");
+  }
+}
+
+#[test]
+fn pnpm_stops_loading_with_an_error_naming_a_config_yaml_it_cannot_use() {
+  for (label, yaml) in [
+    ("not yaml", "registry: [\n"),
+    ("an unset placeholder", "registry: 'https://${HOST}/'\n"),
+  ] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.config/pnpm/config.yaml", yaml.to_string());
+    let home = dir_text(&disk, "home");
+
+    let error = try_load_pnpm(&disk, "linux", &[("HOME", home.as_str())], None).expect_err(label);
+
+    assert!(
+      error.contains(&file_text(&disk, "home/.config/pnpm", "config.yaml")),
+      "{label}: {error}"
+    );
   }
 }
 
@@ -2488,7 +2790,8 @@ fn bun_takes_the_home_directory_of_the_global_bunfig_from_userprofile_on_windows
     let (home, profile) = (dir_text(&disk, "home"), dir_text(&disk, "profile"));
     let env = Env::from_pairs(os, [("HOME", home.as_str()), ("USERPROFILE", profile.as_str())]);
 
-    let (config, _) = RegistryConfig::load(&disk, &env, PackageManager::Bun, &disk.root().join("project")).expect("config should load");
+    let (config, _) =
+      RegistryConfig::load(&disk, &env, PackageManager::Bun, &disk.root().join("project"), None).expect("config should load");
 
     assert_eq!(sent(&config, "pkg"), sent_without_auth(expected), "{os}");
   }
@@ -2602,7 +2905,7 @@ fn bun_expands_a_tilde_in_userconfig_to_the_home_directory_not_a_path_in_the_pro
     );
 
     let (config, warnings) =
-      RegistryConfig::load(&disk, &env, PackageManager::Bun, &disk.root().join("project")).expect("config should load");
+      RegistryConfig::load(&disk, &env, PackageManager::Bun, &disk.root().join("project"), None).expect("config should load");
 
     let url = match user_file {
       Some(_) => "https://user.example/react",
@@ -2679,8 +2982,14 @@ fn bun_treats_a_home_directory_which_is_not_absolute_as_no_home() {
     }
     let env = Env::from_pairs(os, pairs);
 
-    let (config, warnings) =
-      RegistryConfig::load(&ProjectCwdDisk(&disk), &env, PackageManager::Bun, &disk.root().join("project")).expect("config should load");
+    let (config, warnings) = RegistryConfig::load(
+      &ProjectCwdDisk(&disk),
+      &env,
+      PackageManager::Bun,
+      &disk.root().join("project"),
+      None,
+    )
+    .expect("config should load");
 
     let (name, expected) = match with_xdg {
       true => (
