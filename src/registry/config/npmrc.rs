@@ -100,6 +100,65 @@ pub fn derive(layers: &[(&str, BTreeMap<String, String>)]) -> (RegistryConfig, V
   )
 }
 
+/// A file's keys as npm reads them; a trusted one loses the credentials naming an unset variable, an untrusted one expands nothing
+/// and loses the credentials which hold a placeholder, per `withhold`
+pub(crate) fn layer(
+  text: &str,
+  env: &Env,
+  trusted: bool,
+  source: &str,
+  warnings: &mut Vec<ConfigWarning>,
+  withheld: &mut Vec<(String, String)>,
+) -> BTreeMap<String, String> {
+  match trusted {
+    true => parse(text)
+      .into_iter()
+      .filter(|(key, value)| {
+        let unset = key
+          .rsplit(':')
+          .next()
+          .filter(|field| CREDENTIALS.contains(field))
+          .and_then(|_| unset_variable(value, env));
+        unset.iter().for_each(|name| {
+          warnings.push(ConfigWarning {
+            source: source.to_string(),
+            key: key.clone(),
+            message: format!("is not sent: the environment variable {name} is not set"),
+          })
+        });
+        unset.is_none()
+      })
+      .map(|(key, value)| (replace_env(&key, env), replace_env(&value, env)))
+      .collect(),
+    false => unescape_env(withhold(parse(text), source, warnings, withheld)),
+  }
+}
+
+/// A project file's keys without the credentials which hold a placeholder, each warned about, with the prefix of its key kept in
+/// `withheld` beside the file
+fn withhold(
+  values: BTreeMap<String, String>,
+  source: &str,
+  warnings: &mut Vec<ConfigWarning>,
+  withheld: &mut Vec<(String, String)>,
+) -> BTreeMap<String, String> {
+  values
+    .into_iter()
+    .filter(|(key, value)| {
+      let held = (key.starts_with("//") || CREDENTIALS.contains(&key.as_str())) && (has_placeholder(key) || has_placeholder(value));
+      if held {
+        withheld.extend(key.rsplit_once(':').map(|(prefix, _)| (prefix.to_string(), source.to_string())));
+        warnings.push(ConfigWarning {
+          source: source.to_string(),
+          key: key.clone(),
+          message: "is not sent: syncpack does not expand ${} in the credentials of a project file".to_string(),
+        });
+      }
+      !held
+    })
+    .collect()
+}
+
 /// `Route::from_url_text`, except a url still holding a placeholder is never fetched
 fn route(text: &str, source: &str, key: &str) -> (Route, Option<Auth>) {
   match has_placeholder(text) {
@@ -112,6 +171,15 @@ fn route(text: &str, source: &str, key: &str) -> (Route, Option<Auth>) {
     ),
     false => Route::from_url_text(text, source, key),
   }
+}
+
+/// The first `${NAME}` npm would expand in `text` whose variable is not set
+fn unset_variable<'t>(text: &'t str, env: &Env) -> Option<&'t str> {
+  placeholders(text)
+    .filter(|(_, _, backslashes)| backslashes % 2 == 0)
+    .filter_map(|(start, _, _)| reference(&text[start..]))
+    .find(|(_, name, optional)| !optional && env.get(name).is_none())
+    .map(|(_, name, _)| name)
 }
 
 fn has_placeholder(text: &str) -> bool {

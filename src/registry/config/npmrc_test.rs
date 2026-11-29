@@ -4,7 +4,7 @@ use {
     registry::config::{
       AuthEntry, ConfigWarning, MatchRule, RegistryConfig, Route, ScopeRoute,
       config_test::{env, sent},
-      npmrc::{derive, parse, replace_env, route, unescape_env},
+      npmrc::{derive, layer, parse, replace_env, route, unescape_env, withhold},
     },
   },
   base64::{Engine, engine::general_purpose::STANDARD},
@@ -520,6 +520,99 @@ fn route_credentials_win_over_a_key_line_for_the_packages_on_that_route_only() {
       ("@t/x", "https://r.example/t/@t%2fx", Some(bearer("T"))),
     ],
   );
+}
+
+/// The keys `withhold` keeps from `text` read with no expansion, its warnings, and the `(prefix, source)` pairs it records
+fn withheld_from(text: &str) -> (Vec<String>, Vec<ConfigWarning>, Vec<(String, String)>) {
+  let (mut warnings, mut withheld) = (vec![], vec![]);
+  let kept = withhold(parse(text), SOURCE, &mut warnings, &mut withheld);
+  (kept.into_keys().collect(), warnings, withheld)
+}
+
+#[test]
+fn withhold_drops_a_credential_holding_a_placeholder_and_records_its_prefix_and_a_warning() {
+  /// Label, the file, the key dropped, its recorded prefix, and text no warning may hold
+  type Row<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, &'a str);
+  #[rustfmt::skip]
+  let rows: &[Row] = &[
+    ("a token", "//h.example/:_authToken=${TOK_VAR}", "//h.example/:_authToken", Some("//h.example/"), "TOK_VAR"),
+    ("an _auth value", "//h.example/:_auth=${TOK_VAR}", "//h.example/:_auth", Some("//h.example/"), "TOK_VAR"),
+    ("a username", "//h.example/:username=${TOK_VAR}", "//h.example/:username", Some("//h.example/"), "TOK_VAR"),
+    ("a password", "//h.example/:_password=${TOK_VAR}", "//h.example/:_password", Some("//h.example/"), "TOK_VAR"),
+    ("a quoted placeholder", r#"//h.example/:_authToken="${TOK_VAR}""#, "//h.example/:_authToken", Some("//h.example/"), "TOK_VAR"),
+    ("a placeholder beside text", "//h.example/:_authToken=Bearer ${TOK_VAR}", "//h.example/:_authToken", Some("//h.example/"), "TOK_VAR"),
+    ("a path in the prefix", "//h.example/npm/:_authToken=${TOK_VAR}", "//h.example/npm/:_authToken", Some("//h.example/npm/"), "TOK_VAR"),
+    ("a placeholder in the key", "//${HOST}/npm/:_authToken=lit-secret", "//${HOST}/npm/:_authToken", Some("//${HOST}/npm/"), "lit-secret"),
+    ("a bare token has no prefix to record", "_authToken=${TOK_VAR}", "_authToken", None, "TOK_VAR"),
+    ("a bare password has no prefix to record", "_password=${TOK_VAR}", "_password", None, "TOK_VAR"),
+  ];
+  for (label, text, key, prefix, secret) in rows {
+    let (kept, warnings, withheld) = withheld_from(text);
+
+    assert!(kept.is_empty(), "{label}: {kept:?}");
+    let recorded: Vec<(String, String)> = prefix.iter().map(|prefix| (prefix.to_string(), SOURCE.to_string())).collect();
+    assert_eq!(withheld, recorded, "{label}");
+    assert_eq!(warnings.len(), 1, "{label}: {warnings:?}");
+    assert_eq!((warnings[0].source.as_str(), warnings[0].key.as_str()), (SOURCE, *key), "{label}");
+    let dump = format!("{warnings:?}");
+    assert!(!dump.contains(secret), "{label}: a warning holds {secret}: {dump}");
+  }
+}
+
+#[test]
+fn withhold_keeps_literal_credentials_and_keys_which_are_not_credentials() {
+  #[rustfmt::skip]
+  let rows: &[(&str, &str, &[&str])] = &[
+    ("a literal token", "//h.example/:_authToken=lit-tok", &["//h.example/:_authToken"]),
+    ("a literal bare token", "_authToken=lit-tok", &["_authToken"]),
+    ("a registry which holds a placeholder", "registry=${REG}", &["registry"]),
+    ("a scope registry which holds a placeholder", "@s:registry=https://r.example/${ID}/", &["@s:registry"]),
+    ("a key which is not a credential", "email=${MAIL}", &["email"]),
+    ("an escaped placeholder is literal text", r"//h.example/:_authToken=\${TOK}", &["//h.example/:_authToken"]),
+    ("a placeholder without a closing brace", "//h.example/:_authToken=${TOK", &["//h.example/:_authToken"]),
+    ("an empty placeholder", "//h.example/:_authToken=${}", &["//h.example/:_authToken"]),
+  ];
+  for (label, text, keys) in rows {
+    let (kept, warnings, withheld) = withheld_from(text);
+
+    assert_eq!(kept, *keys, "{label}");
+    assert!(warnings.is_empty(), "{label}: {warnings:?}");
+    assert!(withheld.is_empty(), "{label}: {withheld:?}");
+  }
+}
+
+#[test]
+fn a_trusted_layer_drops_a_credential_whose_variable_is_unset_and_warns_naming_the_variable() {
+  let (mut warnings, mut withheld) = (vec![], vec![]);
+
+  let kept = layer(
+    "//h.example/:_authToken=${NPM_TOKEN}",
+    &env(&[]),
+    true,
+    SOURCE,
+    &mut warnings,
+    &mut withheld,
+  );
+
+  assert!(kept.is_empty(), "{kept:?}");
+  assert_eq!(warnings.len(), 1, "{warnings:?}");
+  assert_eq!(
+    (warnings[0].source.as_str(), warnings[0].key.as_str()),
+    (SOURCE, "//h.example/:_authToken")
+  );
+  assert!(warnings[0].message.contains("NPM_TOKEN"), "{warnings:?}");
+  assert!(withheld.is_empty(), "{withheld:?}");
+
+  let kept = layer(
+    "registry=${UNSET}\n//h.example/:_authToken=\\${NPM_TOKEN}",
+    &env(&[]),
+    true,
+    SOURCE,
+    &mut vec![],
+    &mut vec![],
+  );
+
+  assert_eq!(kept.len(), 2, "an escaped placeholder and a non-credential key stay: {kept:?}");
 }
 
 #[test]

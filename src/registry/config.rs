@@ -6,17 +6,29 @@ mod config_test;
 mod npmrc;
 
 use {
+  crate::{
+    disk::{DiskIo, DiskIoError, PackageManager},
+    env::Env,
+  },
   base64::{Engine, engine::general_purpose::STANDARD},
   percent_encoding::percent_decode_str,
   reqwest::{
     Url,
     header::{HeaderValue, InvalidHeaderValue},
   },
-  std::{collections::BTreeMap, fmt, net::Ipv4Addr},
+  std::{
+    collections::BTreeMap,
+    fmt,
+    net::Ipv4Addr,
+    path::{Component, Path, PathBuf},
+  },
+  thiserror::Error,
 };
 
 const NPM_REGISTRY: &str = "https://registry.npmjs.org/";
 const JSR_REGISTRY: &str = "https://npm.jsr.io/";
+// Yarn classic's built-in default, a public npm mirror it exports as `npm_config_registry` to scripts
+const YARN_REGISTRY: &str = "https://registry.yarnpkg.com/";
 
 /// Which registry each package is fetched from, and which credentials go with it
 #[derive(Debug)]
@@ -25,6 +37,8 @@ pub struct RegistryConfig {
   /// Keyed by the scope with its `@`, such as `@acme`
   pub scopes: BTreeMap<String, ScopeRoute>,
   pub auth: Vec<AuthEntry>,
+  /// Credential key prefixes, each with its file, kept from an untrusted project file because they held a placeholder
+  pub withheld_keys: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,6 +89,13 @@ pub struct ConfigWarning {
   pub source: String,
   pub key: String,
   pub message: String,
+}
+
+/// An rc file exists but cannot be read
+#[derive(Debug, Error)]
+pub enum LoadError {
+  #[error("Failed to read {}\n\n{source}", .path.display())]
+  Read { path: PathBuf, source: DiskIoError },
 }
 
 #[derive(Debug)]
@@ -130,6 +151,7 @@ impl Default for RegistryConfig {
       },
       scopes: BTreeMap::new(),
       auth: vec![],
+      withheld_keys: vec![],
     }
   }
 }
@@ -180,6 +202,19 @@ impl ScopeRoute {
 }
 
 impl RegistryConfig {
+  /// Reads the npm config, which Yarn also follows; Bun and pnpm get the default config
+  pub fn load(
+    io: &impl DiskIo,
+    env: &Env,
+    package_manager: PackageManager,
+    cwd: &Path,
+  ) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
+    match package_manager {
+      PackageManager::Npm | PackageManager::Yarn | PackageManager::Unknown => load_npm(io, env, cwd, package_manager),
+      PackageManager::Bun | PackageManager::Pnpm => Ok((RegistryConfig::default(), vec![])),
+    }
+  }
+
   fn resolve(&self, name: &str) -> Result<Url, RequestError> {
     self.registry(name).map(|(registry, _)| package_url(&registry, name))
   }
@@ -244,6 +279,109 @@ impl RegistryConfig {
       .map(str::to_string)
       .collect()
   }
+}
+
+/// npm's layers, later winning per key: the user file, the project file, then `NPM_CONFIG_REGISTRY`
+fn load_npm(
+  io: &impl DiskIo,
+  env: &Env,
+  cwd: &Path,
+  package_manager: PackageManager,
+) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
+  let project = cwd.join(".npmrc");
+  let (user, project_trusted) = user_npmrc(npm_userconfig(env, cwd), &project);
+  [user, Some(project)]
+    .into_iter()
+    .map(|path| path.map_or(Ok(None), |path| read_rc(io, &path)))
+    .collect::<Result<Vec<_>, _>>()
+    .map(|files| {
+      let mut warnings = vec![];
+      let mut withheld = vec![];
+      let mut layers: Vec<(&str, BTreeMap<String, String>)> = files
+        .iter()
+        .zip([true, project_trusted])
+        .filter_map(|(file, trusted)| {
+          file.as_ref().map(|(source, text)| {
+            (
+              source.as_str(),
+              npmrc::layer(text, env, trusted, source, &mut warnings, &mut withheld),
+            )
+          })
+        })
+        .collect();
+      layers.extend(
+        env
+          .get_ignore_case("NPM_CONFIG_REGISTRY")
+          .map(npmrc::js_trim)
+          .filter(|value| !value.is_empty())
+          // Yarn classic exports its default to scripts even when `.npmrc` sets a registry, and its own install still uses `.npmrc`
+          .filter(|value| package_manager != PackageManager::Yarn || ![YARN_REGISTRY, YARN_REGISTRY.trim_end_matches('/')].contains(value))
+          .map(|value| {
+            (
+              "NPM_CONFIG_REGISTRY",
+              BTreeMap::from([("registry".to_string(), npmrc::replace_env(value, env))]),
+            )
+          }),
+      );
+      let (mut config, npm_warnings) = npmrc::derive(&layers);
+      warnings.extend(npm_warnings);
+      config.withheld_keys = withheld;
+      (config, warnings)
+    })
+}
+
+/// The user `.npmrc` to read and whether the project one is trusted; a user path naming the project file trusts it, so it is read once
+fn user_npmrc(user: Option<PathBuf>, project: &Path) -> (Option<PathBuf>, bool) {
+  let trusted = user.as_deref().is_some_and(|path| same_path(path, project));
+  (user.filter(|_| !trusted), trusted)
+}
+
+/// Whether `path` reaches `file` once `.` and `..` are resolved as written; a symlink to it is not followed, so stays untrusted
+// Lexical fold, as npm's `path.resolve`, so `link/../.npmrc` names `./.npmrc`
+fn same_path(path: &Path, file: &Path) -> bool {
+  let lexical = |path: &Path| {
+    path.components().fold(PathBuf::new(), |mut out, component| {
+      match component {
+        Component::CurDir => {}
+        Component::ParentDir => {
+          out.pop();
+        }
+        other => out.push(other),
+      }
+      out
+    })
+  };
+  lexical(path) == lexical(file)
+}
+
+/// npm's `userconfig`: the env var trimmed, with `${}` expanded and `~/` (or `~\` on Windows) or a relative path resolved, else `~/.npmrc`
+fn npm_userconfig(env: &Env, cwd: &Path) -> Option<PathBuf> {
+  env
+    .get_ignore_case("NPM_CONFIG_USERCONFIG")
+    .map(npmrc::js_trim)
+    .filter(|value| !value.is_empty())
+    .map(|value| {
+      let value = npmrc::replace_env(value, env);
+      let tilde = value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\").filter(|_| env.os == "windows"));
+      match (tilde, env.home()) {
+        (Some(rest), Some(home)) => Path::new(home).join(rest),
+        _ => cwd.join(&value),
+      }
+    })
+    .or_else(|| env.home().map(|home| Path::new(home).join(".npmrc")))
+}
+
+/// The file's source and text, or `None` when it does not exist
+fn read_rc(io: &impl DiskIo, path: &Path) -> Result<Option<(String, String)>, LoadError> {
+  io.read_bytes(path)
+    .transpose()
+    .map(|bytes| bytes.map(|bytes| (path.display().to_string(), String::from_utf8_lossy(&bytes).into_owned())))
+    .map_err(|source| LoadError::Read {
+      path: path.to_path_buf(),
+      source,
+    })
 }
 
 /// Url keeps userinfo percent-encoded; decode it as reqwest does, which drops any part that is not UTF-8

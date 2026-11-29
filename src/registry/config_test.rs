@@ -1,10 +1,13 @@
 use {
   crate::{
+    disk::PackageManager,
     env::Env,
-    registry::config::{Auth, AuthEntry, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
+    registry::config::{Auth, AuthEntry, ConfigWarning, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
+    test::mock_disk::MockDiskIo,
   },
   base64::{Engine, engine::general_purpose::STANDARD},
   reqwest::Url,
+  std::path::{Path, PathBuf},
 };
 
 fn url(text: &str) -> Url {
@@ -865,8 +868,26 @@ fn debug_output_hides_tokens_and_shows_sources() {
   }
 }
 
+/// Directory under the mock disk root, as text for use as an env value
+fn dir_text(disk: &MockDiskIo, name: &str) -> String {
+  disk.root().join(name).display().to_string()
+}
+
+/// A file's path as the loader reports it, built by joining so separators match
+fn file_text(disk: &MockDiskIo, dir: &str, name: &str) -> String {
+  disk.root().join(dir).join(name).display().to_string()
+}
+
 pub(crate) fn env(pairs: &[(&str, &str)]) -> Env {
   Env::from_pairs("linux", pairs.iter().copied())
+}
+
+fn try_load(disk: &MockDiskIo, manager: PackageManager, pairs: &[(&str, &str)]) -> Result<(RegistryConfig, Vec<ConfigWarning>), String> {
+  RegistryConfig::load(disk, &env(pairs), manager, &disk.root().join("project")).map_err(|error| error.to_string())
+}
+
+fn load_npm(disk: &MockDiskIo, pairs: &[(&str, &str)]) -> (RegistryConfig, Vec<ConfigWarning>) {
+  try_load(disk, PackageManager::Npm, pairs).expect("config should load")
 }
 
 /// Url and `(auth, source)` that `request` gives for `name`
@@ -875,6 +896,1026 @@ pub(crate) fn sent(config: &RegistryConfig, name: &str) -> (String, Option<(Stri
   (url.to_string(), auth.map(|(auth, source)| (auth.header_text(), source.to_string())))
 }
 
+fn sent_with(url: &str, auth: &str, source: String) -> (String, Option<(String, String)>) {
+  (url.to_string(), Some((auth.to_string(), source)))
+}
+
+/// The url `request` gives for `name`, or the error text, so a failing row can be named
+fn resolved_url(config: &RegistryConfig, name: &str) -> Result<String, String> {
+  config
+    .request(name)
+    .map(|(url, _)| url.to_string())
+    .map_err(|error| format!("{error:?}"))
+}
+
 pub(crate) fn sent_without_auth(url: &str) -> (String, Option<(String, String)>) {
   (url.to_string(), None)
+}
+
+#[test]
+fn user_npmrc_is_read_from_home() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file(
+    "home/.npmrc",
+    "registry=https://user.example/\n//user.example/:_authToken=tok\n".to_string(),
+  );
+  let home = dir_text(&disk, "home");
+
+  let (config, warnings) = load_npm(&disk, &[("HOME", home.as_str())]);
+
+  assert_eq!(
+    sent(&config, "pkg"),
+    sent_with("https://user.example/pkg", "Bearer tok", file_text(&disk, "home", ".npmrc"))
+  );
+  assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn user_npmrc_is_found_through_userprofile_when_home_is_unset_or_empty() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.npmrc", "registry=https://user.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  for pairs in [
+    vec![("USERPROFILE", home.as_str())],
+    vec![("HOME", ""), ("USERPROFILE", home.as_str())],
+  ] {
+    let (config, _) = load_npm(&disk, &pairs);
+    assert_eq!(sent(&config, "pkg"), sent_without_auth("https://user.example/pkg"), "{pairs:?}");
+  }
+}
+
+#[test]
+fn missing_files_and_home_give_the_default_config() {
+  let disk = MockDiskIo::new();
+  let home = dir_text(&disk, "home");
+
+  for pairs in [vec![], vec![("HOME", home.as_str())]] {
+    let (config, warnings) = load_npm(&disk, &pairs);
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_without_auth("https://registry.npmjs.org/pkg"),
+      "{pairs:?}"
+    );
+    assert!(config.auth.is_empty() && config.scopes.is_empty() && warnings.is_empty());
+  }
+}
+
+#[test]
+fn npm_config_userconfig_in_any_case_replaces_the_home_npmrc() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+  disk.add_file("elsewhere/custom.npmrc", "registry=https://custom.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+  let custom = file_text(&disk, "elsewhere", "custom.npmrc");
+
+  let (config, _) = load_npm(&disk, &[("HOME", home.as_str()), ("Npm_Config_UserConfig", custom.as_str())]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://custom.example/pkg"));
+}
+
+// npm trims string values before expanding them: https://github.com/npm/cli/blob/v12.2.3/workspaces/config/lib/parse-field.js
+#[test]
+fn userconfig_value_is_trimmed_then_gets_tilde_cwd_and_env_expansion() {
+  let rows = [
+    ("trailing space is trimmed", "~/custom.npmrc ".to_string(), "home/custom.npmrc"),
+    ("leading space is trimmed", " ~/custom.npmrc".to_string(), "home/custom.npmrc"),
+    ("tilde is home", "~/custom.npmrc".to_string(), "home/custom.npmrc"),
+    (
+      "relative is against the cwd",
+      "rel/custom.npmrc".to_string(),
+      "project/rel/custom.npmrc",
+    ),
+    (
+      "variables are expanded",
+      "${CONF_DIR}/custom.npmrc".to_string(),
+      "conf/custom.npmrc",
+    ),
+  ];
+  for (label, value, file) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+    disk.add_file(file, "registry=https://custom.example/\n".to_string());
+    let home = dir_text(&disk, "home");
+    let conf_dir = dir_text(&disk, "conf");
+
+    let pairs = [
+      ("HOME", home.as_str()),
+      ("CONF_DIR", conf_dir.as_str()),
+      ("NPM_CONFIG_USERCONFIG", value.as_str()),
+    ];
+    let (config, _) = load_npm(&disk, &pairs);
+    assert_eq!(sent(&config, "pkg"), sent_without_auth("https://custom.example/pkg"), "{label}");
+  }
+}
+
+#[test]
+fn userconfig_tilde_backslash_is_home_on_windows_only() {
+  for (os, expected) in [
+    ("windows", "https://custom.example/pkg"),
+    ("linux", "https://registry.npmjs.org/pkg"),
+  ] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/custom.npmrc", "registry=https://custom.example/\n".to_string());
+    let home = dir_text(&disk, "home");
+    let env = Env::from_pairs(os, [("USERPROFILE", home.as_str()), ("NPM_CONFIG_USERCONFIG", r"~\custom.npmrc")]);
+
+    let (config, _) = RegistryConfig::load(&disk, &env, PackageManager::Npm, &disk.root().join("project")).expect("config should load");
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth(expected), "{os}");
+  }
+}
+
+// npm strips exactly `~/` and calls `resolve(home, f.slice(2))`, so a second separator makes the rest absolute and drops home:
+// https://github.com/npm/cli/blob/v12.2.3/workspaces/config/lib/parse-field.js
+#[test]
+fn userconfig_tilde_followed_by_a_second_separator_is_a_path_from_the_filesystem_root() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/custom.npmrc", "registry=https://decoy.example/\n".to_string());
+  disk.add_file("/custom.npmrc", "registry=https://custom.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  let (config, _) = load_npm(&disk, &[("HOME", home.as_str()), ("NPM_CONFIG_USERCONFIG", "~//custom.npmrc")]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://custom.example/pkg"));
+}
+
+// A bare tilde is not `~/`, so it is a relative path to a file named `~` in the working directory
+#[test]
+fn userconfig_bare_tilde_is_a_file_in_the_working_directory() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+  disk.add_file("project/~", "registry=https://custom.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  let (config, _) = load_npm(&disk, &[("HOME", home.as_str()), ("NPM_CONFIG_USERCONFIG", "~")]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://custom.example/pkg"));
+}
+
+#[test]
+fn userconfig_pointing_at_a_missing_file_means_no_user_file_and_no_fallback_to_home() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+  let missing = file_text(&disk, "home", "missing.npmrc");
+
+  let (config, warnings) = load_npm(&disk, &[("HOME", home.as_str()), ("NPM_CONFIG_USERCONFIG", missing.as_str())]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://registry.npmjs.org/pkg"));
+  assert!(warnings.is_empty());
+}
+
+#[test]
+fn empty_userconfig_counts_as_unset() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  let (config, _) = load_npm(&disk, &[("HOME", home.as_str()), ("NPM_CONFIG_USERCONFIG", "")]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://home.example/pkg"));
+}
+
+// npm trims the value to "" and then reads a directory, logs EISDIR and keeps loading; the home file is read as if the variable were unset
+#[test]
+fn whitespace_only_userconfig_counts_as_unset() {
+  for value in ["   ", "\u{a0}"] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", "registry=https://home.example/\n".to_string());
+    disk.fail_read_at("project");
+    let home = dir_text(&disk, "home");
+
+    let (config, warnings) = try_load(
+      &disk,
+      PackageManager::Npm,
+      &[("HOME", home.as_str()), ("NPM_CONFIG_USERCONFIG", value)],
+    )
+    .unwrap_or_else(|error| panic!("{value:?} should not be a load error: {error}"));
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth("https://home.example/pkg"), "{value:?}");
+    assert!(warnings.is_empty(), "{value:?}: {warnings:?}");
+  }
+}
+
+#[test]
+fn project_npmrc_beats_user_npmrc_per_key() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file(
+    "home/.npmrc",
+    "registry=https://user.example/\n@s:registry=https://user-scope.example/\n".to_string(),
+  );
+  disk.add_file("project/.npmrc", "registry=https://project.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  let (config, _) = load_npm(&disk, &[("HOME", home.as_str())]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://project.example/pkg"));
+  assert_eq!(sent(&config, "@s/x"), sent_without_auth("https://user-scope.example/@s%2fx"));
+}
+
+#[test]
+fn project_npmrc_is_only_read_from_the_working_directory() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file(".npmrc", "registry=https://parent.example/\n".to_string());
+  disk.add_file("project/nested/.npmrc", "registry=https://nested.example/\n".to_string());
+
+  let (config, _) = load_npm(&disk, &[]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://registry.npmjs.org/pkg"));
+}
+
+#[test]
+fn npm_config_registry_beats_both_files_in_any_case_and_empty_is_ignored() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.npmrc", "registry=https://user.example/\n".to_string());
+  disk.add_file("project/.npmrc", "registry=https://project.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  let (config, _) = load_npm(&disk, &[("HOME", home.as_str()), ("Npm_Config_Registry", "https://env.example/")]);
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://env.example/pkg"));
+  let (config, _) = load_npm(&disk, &[("HOME", home.as_str()), ("NPM_CONFIG_REGISTRY", "")]);
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://project.example/pkg"));
+}
+
+// npm trims string settings before use: https://github.com/npm/cli/blob/v12.2.3/workspaces/config/lib/parse-field.js
+#[test]
+fn env_registry_value_is_trimmed() {
+  let disk = MockDiskIo::new();
+
+  for value in [
+    " https://x.example/ ",
+    "\u{a0}https://x.example/\u{a0}",
+    "\u{feff}https://x.example/",
+  ] {
+    let (config, warnings) = load_npm(&disk, &[("NPM_CONFIG_REGISTRY", value)]);
+
+    assert_eq!(resolved_url(&config, "pkg"), Ok("https://x.example/pkg".to_string()), "{value:?}");
+    assert!(warnings.is_empty(), "{value:?}: {warnings:?}");
+  }
+}
+
+#[test]
+fn whitespace_only_env_registry_is_ignored() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("project/.npmrc", "registry=https://project.example/\n".to_string());
+
+  for value in ["   ", "\u{a0}"] {
+    let (config, warnings) = load_npm(&disk, &[("NPM_CONFIG_REGISTRY", value)]);
+
+    assert_eq!(
+      resolved_url(&config, "pkg"),
+      Ok("https://project.example/pkg".to_string()),
+      "{value:?}"
+    );
+    assert!(warnings.is_empty(), "{value:?}: {warnings:?}");
+  }
+  let (config, _) = load_npm(&MockDiskIo::new(), &[("NPM_CONFIG_REGISTRY", "   ")]);
+  assert_eq!(
+    resolved_url(&config, "pkg"),
+    Ok("https://registry.npmjs.org/pkg".to_string()),
+    "no file"
+  );
+}
+
+// npm skips empty env values before choosing a spelling: https://github.com/npm/cli/blob/v12.2.3/workspaces/config/lib/index.js lines 368-380
+#[test]
+fn empty_lowercase_env_registry_does_not_hide_a_set_uppercase_one() {
+  let disk = MockDiskIo::new();
+
+  let (config, _) = load_npm(&disk, &[("npm_config_registry", ""), ("NPM_CONFIG_REGISTRY", "https://x.example/")]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://x.example/pkg"));
+}
+
+#[test]
+fn scope_registry_in_a_file_still_beats_the_env_default_registry() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("project/.npmrc", "@s:registry=https://scope.example/\n".to_string());
+
+  let (config, _) = load_npm(&disk, &[("NPM_CONFIG_REGISTRY", "https://env.example/")]);
+
+  assert_eq!(sent(&config, "@s/x"), sent_without_auth("https://scope.example/@s%2fx"));
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://env.example/pkg"));
+}
+
+#[test]
+fn credentials_in_the_env_registry_attach_to_the_default_route_and_are_sourced_from_the_variable() {
+  let disk = MockDiskIo::new();
+
+  let (config, _) = load_npm(&disk, &[("NPM_CONFIG_REGISTRY", "https://bob:pw@env.example/npm/")]);
+
+  assert_eq!(
+    sent(&config, "pkg"),
+    sent_with("https://env.example/npm/pkg", "Basic Ym9iOnB3", "NPM_CONFIG_REGISTRY".to_string())
+  );
+  assert!(config.auth.is_empty());
+}
+
+#[test]
+fn env_registry_value_has_its_variables_expanded() {
+  let disk = MockDiskIo::new();
+
+  let (config, _) = load_npm(&disk, &[("NPM_CONFIG_REGISTRY", "${REG}"), ("REG", "https://e.example/")]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://e.example/pkg"));
+}
+
+#[test]
+fn unusable_env_registry_is_an_invalid_route_sourced_from_the_variable() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("project/.npmrc", "registry=https://project.example/\n".to_string());
+
+  let (config, _) = load_npm(&disk, &[("NPM_CONFIG_REGISTRY", "not a url")]);
+
+  assert!(
+    matches!(
+      config.request("pkg"),
+      Err(RequestError::InvalidRoute { ref source, ref key }) if source == "NPM_CONFIG_REGISTRY" && key == "registry"
+    ),
+    "{:?}",
+    config.request("pkg").map(|(url, _)| url)
+  );
+}
+
+#[test]
+fn one_file_token_and_another_file_auth_for_the_same_key_resolve_to_the_token() {
+  let rows = [
+    (
+      "token in user, auth in project",
+      "//r.example/:_authToken=T",
+      "//r.example/:_auth=B",
+      "Bearer T",
+      "home",
+    ),
+    (
+      "auth in user, token in project",
+      "//r.example/:_auth=B",
+      "//r.example/:_authToken=T",
+      "Bearer T",
+      "project",
+    ),
+    (
+      "token in both, project wins",
+      "//r.example/:_authToken=T1",
+      "//r.example/:_authToken=T",
+      "Bearer T",
+      "project",
+    ),
+  ];
+  for (label, user, project, expected, winner) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", format!("{user}\n"));
+    disk.add_file("project/.npmrc", format!("registry=https://r.example/\n{project}\n"));
+    let home = dir_text(&disk, "home");
+
+    let (config, _) = load_npm(&disk, &[("HOME", home.as_str())]);
+
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_with("https://r.example/pkg", expected, file_text(&disk, winner, ".npmrc")),
+      "{label}"
+    );
+  }
+}
+
+// npm merges layers per key first and only then checks truthiness, so an empty value in a later file masks the earlier one
+// https://github.com/npm/cli/blob/v12.2.3/workspaces/config/lib/index.js
+// https://github.com/npm/npm-registry-fetch/blob/v20.0.2/lib/auth.js
+#[test]
+fn empty_auth_value_in_a_later_file_masks_the_same_key_in_an_earlier_file() {
+  const USER_TOKEN: &str = "//r.example/:_authToken=USERTOK\n";
+  const USER_TOKEN_AND_AUTH: &str = "//r.example/:_authToken=USERTOK\n//r.example/:_auth=QkFTSUM=\n";
+  let rows = [
+    ("empty token, no other credential", USER_TOKEN, "//r.example/:_authToken=", None),
+    (
+      "unset optional variable in the project file is withheld, so it does not mask the user token",
+      USER_TOKEN,
+      "//r.example/:_authToken=${T?}",
+      Some("Bearer USERTOK"),
+    ),
+    (
+      "empty token falls through to _auth",
+      USER_TOKEN_AND_AUTH,
+      "//r.example/:_authToken=",
+      Some("Basic QkFTSUM="),
+    ),
+    (
+      "unset optional variable in the project file is withheld, so the user token still beats _auth",
+      USER_TOKEN_AND_AUTH,
+      "//r.example/:_authToken=${T?}",
+      Some("Bearer USERTOK"),
+    ),
+  ];
+  for (label, user, project, expected) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", user.to_string());
+    disk.add_file("project/.npmrc", format!("registry=https://r.example/\n{project}\n"));
+    let home = dir_text(&disk, "home");
+
+    let (config, _) = load_npm(&disk, &[("HOME", home.as_str())]);
+
+    let expected = match expected {
+      Some(auth) => sent_with("https://r.example/pkg", auth, file_text(&disk, "home", ".npmrc")),
+      None => sent_without_auth("https://r.example/pkg"),
+    };
+    assert_eq!(sent(&config, "pkg"), expected, "{label}");
+  }
+}
+
+#[test]
+fn empty_registry_in_a_later_file_does_not_mask_the_registry_of_an_earlier_file() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.npmrc", "registry=https://mirror.example/\n".to_string());
+  disk.add_file("project/.npmrc", "registry=\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  let (config, _) = load_npm(&disk, &[("HOME", home.as_str())]);
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://mirror.example/pkg"));
+}
+
+#[test]
+fn username_and_password_from_different_files_combine_and_name_the_password_file() {
+  let rows = [
+    (
+      "username in user",
+      "//r.example/:username=bob",
+      "//r.example/:_password=c2VjcmV0",
+      "project",
+    ),
+    (
+      "username in project",
+      "//r.example/:_password=c2VjcmV0",
+      "//r.example/:username=bob",
+      "home",
+    ),
+  ];
+  for (label, user, project, password_file) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", format!("{user}\n"));
+    disk.add_file("project/.npmrc", format!("registry=https://r.example/\n{project}\n"));
+    let home = dir_text(&disk, "home");
+
+    let (config, _) = load_npm(&disk, &[("HOME", home.as_str())]);
+
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_with(
+        "https://r.example/pkg",
+        "Basic Ym9iOnNlY3JldA==",
+        file_text(&disk, password_file, ".npmrc")
+      ),
+      "{label}"
+    );
+  }
+}
+
+#[test]
+fn unreadable_rc_file_stops_loading_with_an_error_naming_it() {
+  for (label, unreadable) in [("user file", "home/.npmrc"), ("project file", "project/.npmrc")] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", "registry=https://user.example/\n".to_string());
+    disk.add_file("project/.npmrc", "registry=https://project.example/\n".to_string());
+    disk.fail_read_at(unreadable);
+    let home = dir_text(&disk, "home");
+
+    let error = try_load(&disk, PackageManager::Npm, &[("HOME", home.as_str())]).expect_err(label);
+
+    let (dir, name) = unreadable.split_once('/').expect("relative path has a directory");
+    assert!(error.contains(&file_text(&disk, dir, name)), "{label}: {error}");
+  }
+}
+
+#[test]
+fn rc_files_which_are_not_utf8_are_decoded_lossily_like_npm_does() {
+  let rc = b"# caf\xe9 notes\nregistry=https://corp.example/npm/\n";
+  for (label, path) in [("user file", "home/.npmrc"), ("project file", "project/.npmrc")] {
+    let mut disk = MockDiskIo::new();
+    disk.add_bytes(path, rc);
+    let home = dir_text(&disk, "home");
+
+    let (config, warnings) =
+      try_load(&disk, PackageManager::Npm, &[("HOME", home.as_str())]).unwrap_or_else(|error| panic!("{label} should load: {error}"));
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth("https://corp.example/npm/pkg"), "{label}");
+    assert!(warnings.is_empty(), "{label}: {warnings:?}");
+  }
+}
+
+#[test]
+fn unknown_package_manager_loads_like_npm() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("project/.npmrc", "registry=https://project.example/\n".to_string());
+
+  let (config, _) = try_load(&disk, PackageManager::Unknown, &[]).expect("config should load");
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://project.example/pkg"));
+}
+
+pub(crate) fn invalid_route_of(config: &RegistryConfig, name: &str) -> Option<(String, String)> {
+  match config.request(name) {
+    Err(RequestError::InvalidRoute { source, key }) => Some((source, key)),
+    _ => None,
+  }
+}
+
+#[test]
+fn yarn_without_yarnrc_yml_loads_like_npm_from_the_same_files_and_env() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.npmrc", "//project.example/:_authToken=tok\n".to_string());
+  disk.add_file("project/.npmrc", "registry=https://project.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  let (config, warnings) = try_load(&disk, PackageManager::Yarn, &[("HOME", home.as_str())]).expect("config should load");
+  assert_eq!(
+    sent(&config, "pkg"),
+    sent_with("https://project.example/pkg", "Bearer tok", file_text(&disk, "home", ".npmrc"))
+  );
+  assert!(warnings.is_empty(), "{warnings:?}");
+
+  let pairs = [("HOME", home.as_str()), ("NPM_CONFIG_REGISTRY", "https://env.example/")];
+  let (config, _) = try_load(&disk, PackageManager::Yarn, &pairs).expect("config should load");
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://env.example/pkg"));
+}
+
+#[test]
+fn yarn_classic_treats_its_exported_default_registry_as_unset() {
+  let mut corp = MockDiskIo::new();
+  corp.add_file("project/.npmrc", "registry=https://corp.example/npm/\n".to_string());
+  let none = MockDiskIo::new();
+  let yarn = PackageManager::Yarn;
+  let rows = [
+    (
+      "yarn classic, .npmrc registry",
+      &corp,
+      yarn,
+      "npm_config_registry",
+      "https://registry.yarnpkg.com",
+      "https://corp.example/npm/pkg",
+    ),
+    (
+      "yarn classic, .npmrc registry, trailing slash",
+      &corp,
+      yarn,
+      "npm_config_registry",
+      "https://registry.yarnpkg.com/",
+      "https://corp.example/npm/pkg",
+    ),
+    (
+      "yarn classic, .npmrc registry, upper case name",
+      &corp,
+      yarn,
+      "NPM_CONFIG_REGISTRY",
+      "https://registry.yarnpkg.com",
+      "https://corp.example/npm/pkg",
+    ),
+    (
+      "yarn classic, no files",
+      &none,
+      yarn,
+      "npm_config_registry",
+      "https://registry.yarnpkg.com",
+      "https://registry.npmjs.org/pkg",
+    ),
+    (
+      "yarn classic, no files, trailing slash",
+      &none,
+      yarn,
+      "npm_config_registry",
+      "https://registry.yarnpkg.com/",
+      "https://registry.npmjs.org/pkg",
+    ),
+    (
+      "yarn classic, another registry in the env",
+      &corp,
+      yarn,
+      "npm_config_registry",
+      "https://mirror.example/",
+      "https://mirror.example/pkg",
+    ),
+    (
+      "npm, the same value",
+      &corp,
+      PackageManager::Npm,
+      "npm_config_registry",
+      "https://registry.yarnpkg.com",
+      "https://registry.yarnpkg.com/pkg",
+    ),
+    (
+      "unknown, the same value",
+      &corp,
+      PackageManager::Unknown,
+      "npm_config_registry",
+      "https://registry.yarnpkg.com/",
+      "https://registry.yarnpkg.com/pkg",
+    ),
+  ];
+  for (label, disk, manager, name, value, expected) in rows {
+    let (config, warnings) = try_load(disk, manager, &[(name, value)]).expect("config should load");
+
+    assert_eq!(resolved_url(&config, "pkg"), Ok(expected.to_string()), "{label}");
+    assert!(warnings.is_empty(), "{label}: {warnings:?}");
+  }
+}
+
+#[test]
+fn env_vars_in_auth_keys_values_and_registries_are_expanded_in_the_user_file() {
+  let rows = [
+    (
+      "set variable",
+      "${NPM_TOKEN}",
+      vec![("NPM_TOKEN", "abc")],
+      Some("Bearer abc"),
+      false,
+    ),
+    ("unset variable is not sent and is warned about", "${NPM_TOKEN}", vec![], None, true),
+    ("unset optional variable leaves no auth", "${NPM_TOKEN?}", vec![], None, false),
+  ];
+  for (label, token, extra, expected, warned) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file(
+      "home/.npmrc",
+      format!("registry=${{REG}}\n//registry.npmjs.org/:_authToken={token}\n"),
+    );
+    let home = dir_text(&disk, "home");
+    let mut pairs = vec![("HOME", home.as_str()), ("REG", "https://r.example/")];
+    pairs.extend(extra);
+
+    let (config, warnings) = load_npm(&disk, &pairs);
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth("https://r.example/pkg"), "{label}");
+    let entry = config.auth.iter().find(|entry| entry.key == "//registry.npmjs.org/");
+    assert_eq!(entry.map(|entry| entry.auth.header_text()).as_deref(), expected, "{label}");
+    if let Some(entry) = entry {
+      assert_eq!(entry.source, file_text(&disk, "home", ".npmrc"), "{label}");
+    }
+    assert_eq!(warnings.len(), usize::from(warned), "{label}: {warnings:?}");
+  }
+}
+
+#[test]
+fn a_token_whose_variable_is_unset_is_not_sent_and_the_token_of_the_parent_key_is_sent_instead() {
+  for manager in NPM_LIKE {
+    let mut disk = MockDiskIo::new();
+    disk.add_file(
+      "home/.npmrc",
+      "registry=https://h.example/b/\n//h.example/b/:_authToken=${UNSET}\n//h.example/:_authToken=tok\n".to_string(),
+    );
+    let home = dir_text(&disk, "home");
+    let source = file_text(&disk, "home", ".npmrc");
+
+    let (config, warnings) = try_load(&disk, manager, &[("HOME", home.as_str())]).expect("config should load");
+
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_with("https://h.example/b/pkg", "Bearer tok", source.clone()),
+      "{manager:?}"
+    );
+    assert_eq!(warnings.len(), 1, "{manager:?}: {warnings:?}");
+    assert_eq!(
+      (warnings[0].source.as_str(), warnings[0].key.as_str()),
+      (source.as_str(), "//h.example/b/:_authToken"),
+      "{manager:?}"
+    );
+    assert!(warnings[0].message.contains("UNSET"), "{manager:?}: {warnings:?}");
+    assert!(config.withheld_keys.is_empty(), "{manager:?}");
+  }
+}
+
+// A host which expands to nothing leaves `https:///npm/`, which the url parser reads as the host `npm`
+#[test]
+fn a_registry_host_which_expands_to_nothing_is_an_invalid_route_and_names_its_file_and_key() {
+  for manager in NPM_LIKE {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", "registry=https://${HOST?}/npm/\n".to_string());
+    let home = dir_text(&disk, "home");
+
+    let (config, _) = try_load(&disk, manager, &[("HOME", home.as_str())]).expect("config should load");
+
+    assert_eq!(
+      invalid_route_of(&config, "pkg"),
+      Some((file_text(&disk, "home", ".npmrc"), "registry".to_string())),
+      "{manager:?}"
+    );
+  }
+}
+
+/// Whether a warning says the placeholder in `key` of `source` was withheld
+pub(crate) fn withheld_warning(warnings: &[ConfigWarning], source: &str, key: &str) -> bool {
+  warnings
+    .iter()
+    .any(|warning| warning.source == source && warning.key.contains(key) && warning.message.contains("${}"))
+}
+
+#[test]
+fn a_path_names_a_file_when_both_are_the_same_once_dot_segments_are_folded_as_written() {
+  let cwd = Path::new("/work/project");
+  let file = cwd.join(".npmrc");
+  #[rustfmt::skip]
+  let rows: &[(&str, PathBuf, bool)] = &[
+    ("the same path", cwd.join(".npmrc"), true),
+    ("a . segment", cwd.join(".").join(".npmrc"), true),
+    ("a relative path through the parent directory", cwd.join("..").join("project").join(".npmrc"), true),
+    ("a sibling directory and back", Path::new("/work/other/../project/.npmrc").to_path_buf(), true),
+    ("a .. segment past the root", Path::new("/../work/project/.npmrc").to_path_buf(), true),
+    ("another file", cwd.join("other.npmrc"), false),
+    ("the parent directory file", cwd.join("..").join(".npmrc"), false),
+  ];
+  for (label, path, expected) in rows {
+    assert_eq!(super::same_path(path, &file), *expected, "{label}");
+  }
+}
+
+/// The managers which read `.npmrc` like npm
+const NPM_LIKE: [PackageManager; 3] = [PackageManager::Npm, PackageManager::Unknown, PackageManager::Yarn];
+
+// The project file is in the working directory, so it is untrusted, unless the user file path names it
+#[test]
+fn the_project_npmrc_is_trusted_by_npm_only_when_the_user_file_path_names_it() {
+  let rc = "registry=https://${HOST}/npm/\n//${HOST}/npm/:_authToken=${TOK}\n//unset.example/:_authToken=${UNSET}\n";
+  let disk = MockDiskIo::new();
+  let (project_rc, project_dir) = (file_text(&disk, "project", ".npmrc"), dir_text(&disk, "project"));
+  let via_parent = Path::new("..").join("project").join(".npmrc").display().to_string();
+  /// Label, the env, and whether the project file is trusted
+  type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+  #[rustfmt::skip]
+  let rows: &[Row] = &[
+    ("an absolute path", &[("NPM_CONFIG_USERCONFIG", project_rc.as_str())], true),
+    ("a relative path", &[("NPM_CONFIG_USERCONFIG", ".npmrc")], true),
+    ("a path with spaces around it", &[("NPM_CONFIG_USERCONFIG", " .npmrc ")], true),
+    ("the lower case name", &[("npm_config_userconfig", project_rc.as_str())], true),
+    ("a mixed case name", &[("Npm_Config_UserConfig", ".npmrc")], true),
+    ("a tilde path in a home which is the project", &[("HOME", project_dir.as_str()), ("NPM_CONFIG_USERCONFIG", "~/.npmrc")], true),
+    ("a home which is the project", &[("HOME", project_dir.as_str())], true),
+    ("a relative path through the parent directory", &[("NPM_CONFIG_USERCONFIG", via_parent.as_str())], true),
+    ("another file", &[("NPM_CONFIG_USERCONFIG", "other.npmrc")], false),
+    ("no user file path", &[], false),
+  ];
+  for manager in NPM_LIKE {
+    for (label, vars, trusted) in rows {
+      let mut disk = MockDiskIo::new();
+      disk.add_file("project/.npmrc", rc.to_string());
+      let home = dir_text(&disk, "home");
+      let mut pairs = vec![("HOST", "corp.example"), ("TOK", "tok-expanded")];
+      pairs.extend(vars.iter().copied());
+      if !vars.iter().any(|(name, _)| *name == "HOME") {
+        pairs.push(("HOME", home.as_str()));
+      }
+
+      let (config, warnings) = try_load(&disk, manager, &pairs).expect("config should load");
+
+      match trusted {
+        true => {
+          assert_eq!(invalid_route_of(&config, "pkg"), None, "{manager:?}, {label}");
+          assert_eq!(
+            sent(&config, "pkg"),
+            sent_with("https://corp.example/npm/pkg", "Bearer tok-expanded", project_rc.clone()),
+            "{manager:?}, {label}"
+          );
+          // Read once, as the user file: a second read as the project file would withhold both credentials, and the one unset
+          // placeholder is warned about once
+          assert_eq!(warnings.len(), 1, "{manager:?}, {label}: {warnings:?}");
+          assert!(config.withheld_keys.is_empty(), "{manager:?}, {label}");
+        }
+        false => {
+          assert_eq!(
+            invalid_route_of(&config, "pkg"),
+            Some((project_rc.clone(), "registry".to_string())),
+            "{manager:?}, {label}"
+          );
+          // The unset credential line, the token line and the registry each warn
+          assert_eq!(warnings.len(), 3, "{manager:?}, {label}: {warnings:?}");
+        }
+      }
+    }
+  }
+}
+
+#[test]
+fn a_project_npmrc_withholds_npm_credentials_which_hold_a_placeholder_with_a_warning_and_never_sends_the_variable() {
+  let private = "registry=https://private.example/npm/\n";
+  #[rustfmt::skip]
+  let rows: &[(&str, String, &str, &str)] = &[
+    ("a token", format!("{private}//private.example/npm/:_authToken=${{TOK}}\n"), "https://private.example/npm/pkg", "_authToken"),
+    ("an _auth value", format!("{private}//private.example/npm/:_auth=${{TOK}}\n"), "https://private.example/npm/pkg", "_auth"),
+    ("a password", format!("{private}//private.example/npm/:username=u\n//private.example/npm/:_password=${{PW}}\n"), "https://private.example/npm/pkg", "_password"),
+    ("the default registry token", "//registry.npmjs.org/:_authToken=${TOK}\n".to_string(), "https://registry.npmjs.org/pkg", "_authToken"),
+    ("an unscoped token", format!("{private}_authToken=${{TOK}}\n"), "https://private.example/npm/pkg", "_authToken"),
+    ("a placeholder in the key", format!("{private}//${{HOST}}/npm/:_authToken=lit-tok\n"), "https://private.example/npm/pkg", "_authToken"),
+    ("a quoted placeholder", format!("{private}//private.example/npm/:_authToken=\"${{TOK}}\"\n"), "https://private.example/npm/pkg", "_authToken"),
+  ];
+  // The password is base64 of `secret-pw`, so it would be sent if it were expanded
+  let pairs = [("TOK", "tok-secret-7e1"), ("PW", "c2VjcmV0LXB3"), ("HOST", "private.example")];
+  for manager in NPM_LIKE {
+    for (label, text, url, field) in rows {
+      let mut disk = MockDiskIo::new();
+      disk.add_file("project/.npmrc", text.clone());
+
+      let (config, warnings) = try_load(&disk, manager, &pairs).expect("config should load");
+
+      assert_eq!(sent(&config, "pkg"), sent_without_auth(url), "{manager:?}, {label}");
+      let source = file_text(&disk, "project", ".npmrc");
+      assert!(withheld_warning(&warnings, &source, field), "{manager:?}, {label}: {warnings:?}");
+      let dump = format!("{warnings:?}");
+      for secret in ["tok-secret-7e1", "c2VjcmV0LXB3", "secret-pw"] {
+        assert!(!dump.contains(secret), "{manager:?}, {label}: a warning holds {secret}: {dump}");
+      }
+    }
+  }
+}
+
+#[test]
+fn a_project_npmrc_registry_which_holds_a_placeholder_is_never_requested_and_names_its_file_and_key() {
+  #[rustfmt::skip]
+  let rows: &[(&str, &str, &str, &str)] = &[
+    ("the registry", "registry=${REG}\n", "pkg", "registry"),
+    ("a placeholder in the host", "registry=https://${TOK}.example/\n", "pkg", "registry"),
+    ("a placeholder in the path", "registry=https://private.example/${TOK}/\n", "pkg", "registry"),
+    ("a scope registry", "@s:registry=https://private.example/${CI_PROJECT_ID}/\n", "@s/pkg", "@s:registry"),
+  ];
+  let pairs = [("REG", "https://r.example/"), ("TOK", "tok-secret-7e1"), ("CI_PROJECT_ID", "123")];
+  for manager in NPM_LIKE {
+    for (label, text, name, key) in rows {
+      let mut disk = MockDiskIo::new();
+      disk.add_file("project/.npmrc", text.to_string());
+
+      let (config, warnings) = try_load(&disk, manager, &pairs).expect("config should load");
+
+      let (source, found) = invalid_route_of(&config, name).unwrap_or_else(|| panic!("{manager:?}, {label}: the route should be invalid"));
+      assert_eq!(source, file_text(&disk, "project", ".npmrc"), "{manager:?}, {label}");
+      assert!(found.contains(key), "{manager:?}, {label}: {found}");
+      assert_eq!(warnings.len(), 1, "{manager:?}, {label}: {warnings:?}");
+      assert_eq!(
+        (warnings[0].source.as_str(), warnings[0].key.as_str()),
+        (source.as_str(), *key),
+        "{manager:?}, {label}"
+      );
+      if name.starts_with('@') {
+        assert_eq!(
+          resolved_url(&config, "other"),
+          Ok("https://registry.npmjs.org/other".to_string()),
+          "{manager:?}, {label}: a scope registry leaves the default route alone"
+        );
+      }
+    }
+  }
+}
+
+#[test]
+fn a_project_npmrc_still_sends_a_literal_npm_token_and_keeps_an_escaped_placeholder_as_text_while_the_user_file_expands() {
+  for manager in NPM_LIKE {
+    let mut disk = MockDiskIo::new();
+    disk.add_file(
+      "project/.npmrc",
+      "registry=https://private.example/npm/\n//private.example/npm/:_authToken=lit-tok\n".to_string(),
+    );
+    let (config, warnings) = try_load(&disk, manager, &[]).expect("config should load");
+
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_with(
+        "https://private.example/npm/pkg",
+        "Bearer lit-tok",
+        file_text(&disk, "project", ".npmrc")
+      ),
+      "{manager:?}, literal"
+    );
+    assert!(warnings.is_empty(), "{manager:?}: {warnings:?}");
+
+    let mut disk = MockDiskIo::new();
+    disk.add_file(
+      "project/.npmrc",
+      "registry=https://private.example/npm/\n//private.example/npm/:_authToken=\\${TOK}\n".to_string(),
+    );
+    let (config, warnings) = try_load(&disk, manager, &[("TOK", "tok-secret-7e1")]).expect("config should load");
+
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_with(
+        "https://private.example/npm/pkg",
+        "Bearer ${TOK}",
+        file_text(&disk, "project", ".npmrc")
+      ),
+      "{manager:?}, escaped placeholder"
+    );
+    assert!(warnings.is_empty(), "{manager:?}: {warnings:?}");
+
+    // The user file is the user's own, so its placeholders expand, and a project key for the same url does not mask them
+    let mut disk = MockDiskIo::new();
+    disk.add_file("home/.npmrc", "//private.example/npm/:_authToken=${TOK}\n".to_string());
+    disk.add_file(
+      "project/.npmrc",
+      "registry=https://private.example/npm/\n//private.example/npm/:_authToken=${TOK}\n".to_string(),
+    );
+    let home = dir_text(&disk, "home");
+    let (config, _) = try_load(&disk, manager, &[("HOME", home.as_str()), ("TOK", "tok-user")]).expect("config should load");
+
+    assert_eq!(
+      sent(&config, "pkg"),
+      sent_with(
+        "https://private.example/npm/pkg",
+        "Bearer tok-user",
+        file_text(&disk, "home", ".npmrc")
+      ),
+      "{manager:?}, user file"
+    );
+  }
+}
+
+// The ini decode halves each `\\` first, then npm's env-replace halves an odd run before `${X}` and leaves the placeholder as text
+#[test]
+fn a_project_npmrc_unescapes_an_escaped_placeholder_as_the_user_file_does_and_withholds_one_which_would_expand() {
+  let pairs = [("X", "tok-val")];
+  type Row<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
+  // Label, the value as written, what the user file sends, and what the project file sends, `None` when it withholds the placeholder
+  #[rustfmt::skip]
+  let rows: &[Row] = &[
+    ("one backslash", r"\${X}", "${X}", Some("${X}")),
+    ("two backslashes", r"\\${X}", "${X}", Some("${X}")),
+    ("three backslashes leave an even run", r"\\\${X}", "\\tok-val", None),
+    ("four backslashes leave an even run", r"\\\\${X}", "\\tok-val", None),
+    ("five backslashes leave an odd run of three", r"\\\\\${X}", "\\${X}", Some("\\${X}")),
+  ];
+  for manager in NPM_LIKE {
+    for (label, written, user_sends, project_sends) in rows {
+      let rc = format!("registry=https://h.example/npm/\n//h.example/npm/:_authToken={written}\n");
+
+      let mut disk = MockDiskIo::new();
+      disk.add_file("home/.npmrc", rc.clone());
+      let home = dir_text(&disk, "home");
+      let (config, warnings) = try_load(&disk, manager, &[("HOME", home.as_str()), ("X", "tok-val")]).expect("config should load");
+      assert_eq!(
+        sent(&config, "pkg"),
+        sent_with(
+          "https://h.example/npm/pkg",
+          &format!("Bearer {user_sends}"),
+          file_text(&disk, "home", ".npmrc")
+        ),
+        "{manager:?}, {label}, user file"
+      );
+      assert!(warnings.is_empty(), "{manager:?}, {label}, user file: {warnings:?}");
+
+      let mut disk = MockDiskIo::new();
+      disk.add_file("project/.npmrc", rc);
+      let (config, warnings) = try_load(&disk, manager, &pairs).expect("config should load");
+      let source = file_text(&disk, "project", ".npmrc");
+      match project_sends {
+        Some(text) => {
+          assert_eq!(
+            sent(&config, "pkg"),
+            sent_with("https://h.example/npm/pkg", &format!("Bearer {text}"), source),
+            "{manager:?}, {label}, project file"
+          );
+          assert!(warnings.is_empty(), "{manager:?}, {label}, project file: {warnings:?}");
+        }
+        None => {
+          assert_eq!(
+            sent(&config, "pkg"),
+            sent_without_auth("https://h.example/npm/pkg"),
+            "{manager:?}, {label}, project file"
+          );
+          assert!(
+            withheld_warning(&warnings, &source, "_authToken"),
+            "{manager:?}, {label}, project file: {warnings:?}"
+          );
+        }
+      }
+    }
+  }
+}
+
+// The unescaped url still holds `${X}`, which the user file's route refuses too; the backslash must not become a path separator
+#[test]
+fn a_project_npmrc_registry_with_an_escaped_placeholder_is_refused_as_the_user_file_refuses_it() {
+  for manager in NPM_LIKE {
+    for (label, written) in [
+      ("one backslash", r"https://h.example/\${X}/"),
+      ("two backslashes", r"https://h.example/\\${X}/"),
+    ] {
+      let rc = format!("registry={written}\n");
+      let mut user_disk = MockDiskIo::new();
+      user_disk.add_file("home/.npmrc", rc.clone());
+      let home = dir_text(&user_disk, "home");
+      let (user_config, _) = try_load(&user_disk, manager, &[("HOME", home.as_str()), ("X", "tok-val")]).expect("config should load");
+      let mut project_disk = MockDiskIo::new();
+      project_disk.add_file("project/.npmrc", rc);
+
+      let (project_config, warnings) = try_load(&project_disk, manager, &[("X", "tok-val")]).expect("config should load");
+
+      let key_of = |config: &RegistryConfig| invalid_route_of(config, "pkg").map(|(_, key)| key);
+      assert_eq!(
+        key_of(&user_config),
+        Some("registry".to_string()),
+        "{manager:?}, {label}, user file"
+      );
+      assert_eq!(
+        key_of(&project_config),
+        key_of(&user_config),
+        "{manager:?}, {label}: {:?}",
+        resolved_url(&project_config, "pkg")
+      );
+      assert_eq!(warnings.len(), 1, "{manager:?}, {label}: {warnings:?}");
+    }
+  }
 }

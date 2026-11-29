@@ -14,7 +14,10 @@ use {
 pub struct MockDiskIo {
   root: PathBuf,
   files: HashMap<PathBuf, String>,
+  /// Files whose contents are not necessarily UTF-8
+  byte_files: HashMap<PathBuf, Vec<u8>>,
   unwritable_files: Vec<PathBuf>,
+  unreadable_files: Vec<PathBuf>,
   writes: RefCell<HashMap<PathBuf, Vec<u8>>>,
 }
 
@@ -23,7 +26,9 @@ impl MockDiskIo {
     Self {
       root: std::env::current_dir().unwrap(),
       files: HashMap::new(),
+      byte_files: HashMap::new(),
       unwritable_files: Vec::new(),
+      unreadable_files: Vec::new(),
       writes: RefCell::new(HashMap::new()),
     }
   }
@@ -38,9 +43,22 @@ impl MockDiskIo {
     self.files.insert(abs_path, contents);
   }
 
+  /// Add a file whose bytes may not be UTF-8, served by `read_bytes`.
+  /// `relative_path` is relative to root.
+  pub fn add_bytes(&mut self, relative_path: &str, contents: &[u8]) {
+    let abs_path = self.root.join(relative_path);
+    self.byte_files.insert(abs_path, contents.to_vec());
+  }
+
   /// Make every write to `relative_path` fail with a permission error.
   pub fn fail_write_at(&mut self, relative_path: &str) {
     self.unwritable_files.push(self.root.join(relative_path));
+  }
+
+  /// Make every `read_textfile` and `read_bytes` of `relative_path` fail with a
+  /// permission error, as if the file exists but cannot be read.
+  pub fn fail_read_at(&mut self, relative_path: &str) {
+    self.unreadable_files.push(self.root.join(relative_path));
   }
 
   pub fn add_json<V: serde::Serialize>(&mut self, relative_path: &str, value: &V) {
@@ -65,7 +83,11 @@ impl MockDiskIo {
   }
 
   fn has_children(&self, dir: &Path) -> bool {
-    self.files.keys().any(|f| f.starts_with(dir) && f != dir)
+    self
+      .files
+      .keys()
+      .chain(self.byte_files.keys())
+      .any(|f| f.starts_with(dir) && f != dir)
   }
 
   fn record_write(&self, path: &Path, bytes: Vec<u8>) -> Result<(), DiskIoError> {
@@ -83,7 +105,7 @@ impl DiskIo for MockDiskIo {
   }
 
   fn path_exists(&self, filepath: &Path) -> bool {
-    self.files.contains_key(filepath) || self.has_children(filepath)
+    self.files.contains_key(filepath) || self.byte_files.contains_key(filepath) || self.has_children(filepath)
   }
 
   fn read_json_file<V: serde::de::DeserializeOwned>(&self, filepath: &Path) -> Option<Result<File<V>, DiskIoError>> {
@@ -98,10 +120,21 @@ impl DiskIo for MockDiskIo {
   }
 
   fn read_bytes(&self, filepath: &Path) -> Option<Result<Vec<u8>, DiskIoError>> {
-    self.files.get(filepath).map(|raw| Ok(raw.as_bytes().to_vec()))
+    if self.unreadable_files.iter().any(|unreadable| unreadable == filepath) {
+      return Some(Err(DiskIoError::FileRead(std::io::ErrorKind::PermissionDenied.into())));
+    }
+    self
+      .files
+      .get(filepath)
+      .map(|raw| raw.as_bytes().to_vec())
+      .or_else(|| self.byte_files.get(filepath).cloned())
+      .map(Ok)
   }
 
   fn read_textfile(&self, filepath: &Path) -> Option<Result<File<String>, DiskIoError>> {
+    if self.unreadable_files.iter().any(|unreadable| unreadable == filepath) {
+      return Some(Err(DiskIoError::FileRead(std::io::ErrorKind::PermissionDenied.into())));
+    }
     self.files.get(filepath).map(|raw| {
       Ok(File {
         filepath: filepath.to_path_buf(),
