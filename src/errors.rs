@@ -99,6 +99,8 @@ pub enum SyncpackError {
   RcfileError(RcfileError),
   #[error(transparent)]
   RegistryConfigError(LoadError),
+  #[error("A registry refused the credentials, or they were not sent")]
+  RegistryAuthFailed,
   #[error(
     "Bun catalog blocks were found at both top-level (/catalog or /catalogs/*) and nested under /workspaces (/workspaces/catalog or /workspaces/catalogs/*) in the root package.json. Only one location can be used."
   )]

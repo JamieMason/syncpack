@@ -36,7 +36,6 @@ pub struct RegistryConfig {
   pub scopes: BTreeMap<String, ScopeRoute>,
   pub auth: Vec<AuthEntry>,
   /// Credential key prefixes, each with its file, kept from an untrusted project file because they held a placeholder
-  #[allow(dead_code)] // Only tests read it; nothing reports it yet
   pub withheld_keys: Vec<(String, String)>,
 }
 
@@ -97,7 +96,6 @@ pub enum LoadError {
   Read { path: PathBuf, source: DiskIoError },
 }
 
-#[allow(dead_code)] // The fields are read only through Debug, in the debug log
 #[derive(Debug)]
 pub enum RequestError {
   InvalidRoute {
@@ -240,6 +238,18 @@ impl RegistryConfig {
         }),
         _ => Ok((url, auth)),
       }
+    })
+  }
+
+  /// The untrusted project file whose credentials for the url `name` resolves to were withheld for holding a placeholder
+  pub fn withheld_placeholder(&self, name: &str) -> Option<&str> {
+    self.resolve(name).ok().and_then(|url| {
+      let walk = self.key_walk(&url);
+      self
+        .withheld_keys
+        .iter()
+        .find(|(key, _)| walk.contains(key))
+        .map(|(_, source)| source.as_str())
     })
   }
 

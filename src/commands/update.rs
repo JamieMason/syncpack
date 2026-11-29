@@ -5,12 +5,18 @@ use {
     disk::{DiskIo, copy_expected_specifier_json, copy_expected_specifier_yaml},
     errors::SyncpackError,
     instance::InstanceIdx,
-    registry::{config::ConfigWarning, updates::RegistryUpdates},
+    registry::{
+      client::TransportKind,
+      config::{ConfigWarning, RegistryConfig, RequestError},
+      updates::{Failure, FailureReason, Outcome, RegistryUpdates},
+    },
     source::Source,
     tui::{Tui, TuiReadiness, UpdateRow},
     version_group::VersionGroup,
   },
-  log::{Level, error, info, log, warn},
+  itertools::Itertools,
+  log::{Level, info, log, warn},
+  reqwest::StatusCode,
 };
 
 #[cfg(test)]
@@ -148,12 +154,96 @@ pub fn render_warnings(warnings: &[ConfigWarning]) -> Vec<(Level, String)> {
     .collect()
 }
 
+/// One line per package which could not be looked up, by name
+pub fn render_failures(failures: &[Failure], registry_config: &RegistryConfig) -> Vec<(Level, String)> {
+  failures
+    .iter()
+    .sorted_by_key(|&failure| (&failure.internal_name, &failure.package_name))
+    .map(|failure| (Level::Error, printable(&failure_line(failure, registry_config))))
+    .collect()
+}
+
+/// A sent request names only its host; one never sent names the config key behind it, never the host
+fn failure_line(
+  Failure {
+    internal_name,
+    package_name,
+    reason,
+  }: &Failure,
+  registry_config: &RegistryConfig,
+) -> String {
+  let name = match internal_name == package_name {
+    true => internal_name.clone(),
+    false => format!("{internal_name} ({package_name})"),
+  };
+  match reason {
+    FailureReason::NotSent(RequestError::InvalidRoute { source, key }) => {
+      format!("{name}: not requested, {key} in {source} is not a valid registry url")
+    }
+    FailureReason::NotSent(RequestError::UnsafeName) => {
+      format!("{name}: not requested, the name cannot be made into a safe registry url")
+    }
+    FailureReason::NotSent(RequestError::InsecureAuth { source }) => {
+      format!("{name}: not requested, auth from {source} is never sent over http")
+    }
+    FailureReason::NotSent(RequestError::UnusableAuth { source }) => {
+      format!("{name}: not requested, auth from {source} is not a valid header value")
+    }
+    FailureReason::Sent {
+      host,
+      outcome,
+      auth_source,
+    } => {
+      let what = match outcome {
+        Outcome::Status(status) => format!("{} from", status.as_u16()),
+        Outcome::Transport(TransportKind::Connect) => "could not connect to".to_string(),
+        Outcome::Transport(TransportKind::Timeout) => "timed out waiting for".to_string(),
+        Outcome::Transport(TransportKind::RedirectRefused) => "refused a redirect from".to_string(),
+        Outcome::Transport(TransportKind::BadResponse) => "bad response from".to_string(),
+        Outcome::Transport(TransportKind::Other) => "request failed for".to_string(),
+      };
+      let auth = auth_source
+        .as_ref()
+        .map_or_else(|| "(no auth sent)".to_string(), |source| format!("(auth from {source})"));
+      let line = format!("{name}: {what} {host} {auth}");
+      let placeholder = (is_auth_failure(reason) && auth_source.is_none())
+        .then(|| registry_config.withheld_placeholder(package_name))
+        .flatten();
+      match placeholder {
+        Some(source) => format!("{line} - {}", placeholder_fix(source)),
+        None => line,
+      }
+    }
+  }
+}
+
+/// Where credentials a project file names by placeholder must move to be sent
+fn placeholder_fix(source: &str) -> String {
+  format!(
+    "credentials in {source} hold ${{}}, which syncpack does not expand in a project file: move them to ~/.npmrc or point NPM_CONFIG_USERCONFIG at that file"
+  )
+}
+
+/// The registry refused the request, or the credentials it needs would not be sent
+fn is_auth_failure(reason: &FailureReason) -> bool {
+  match reason {
+    FailureReason::NotSent(RequestError::InsecureAuth { .. } | RequestError::UnusableAuth { .. }) => true,
+    FailureReason::Sent {
+      outcome: Outcome::Status(status),
+      ..
+    } => [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN].contains(status),
+    _ => false,
+  }
+}
+
 fn print(lines: Vec<(Level, String)>) {
   lines.into_iter().for_each(|(level, line)| log!(level, "{line}"));
 }
 
 pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &D, tui: &dyn Tui) -> Result<Context, SyncpackError> {
   print(render_warnings(&ctx.config_warnings));
+  let failures = render_failures(&registry_updates.failed, &ctx.registry_config);
+  let auth_failed = registry_updates.failed.iter().any(|failure| is_auth_failure(&failure.reason));
   let now = update_row::unix_now();
   let rows = build_update_rows(&ctx, &registry_updates, now);
   let was_outdated = !rows.is_empty();
@@ -187,7 +277,10 @@ pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &
           let applying = picks.into_iter().filter(|i| *i < rows.len()).collect();
           (Some(sel), applying)
         }
-        None => return Err(SyncpackError::Cancelled),
+        None => {
+          print(failures);
+          return Err(SyncpackError::Cancelled);
+        }
       },
     }
   } else {
@@ -223,22 +316,21 @@ pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &
     }
   }
 
-  if !registry_updates.failed.is_empty() {
+  if !failures.is_empty() {
     info!(" ");
-    registry_updates.failed.iter().for_each(|name| {
-      error!("Failed to fetch {name}");
-    });
+    print(failures);
   } else if !was_outdated {
     ui::util::print_no_issues_found();
   }
 
-  if ctx.config.cli.check {
-    return if was_outdated { Err(SyncpackError::IssuesFound) } else { Ok(ctx) };
-  }
-
-  if !ctx.config.cli.dry_run {
+  if !ctx.config.cli.check && !ctx.config.cli.dry_run {
     ctx.disk.write_dirty(io, ctx.config.rcfile.indent.as_deref())?;
   }
 
-  Ok(ctx)
+  // An auth failure wins over `--check` finding updates, as fixing it can reveal more
+  match (auth_failed, ctx.config.cli.check && was_outdated) {
+    (true, _) => Err(SyncpackError::RegistryAuthFailed),
+    (false, true) => Err(SyncpackError::IssuesFound),
+    (false, false) => Ok(ctx),
+  }
 }

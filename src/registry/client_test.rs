@@ -2,7 +2,7 @@ use {
   crate::{
     dependency::UpdateUrl,
     registry::{
-      client::{LiveRegistryClient, PackageMeta, RegistryClient},
+      client::{AllPackageVersions, LiveRegistryClient, PackageMeta, RegistryClient, RegistryError, TransportKind},
       config::Auth,
     },
   },
@@ -12,7 +12,7 @@ use {
     collections::BTreeMap,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::Duration,
   },
@@ -153,4 +153,173 @@ async fn a_redirect_to_another_port_does_not_carry_the_authorization_header() {
     None,
     "the token followed the redirect:\n{request_b}"
   );
+}
+
+#[tokio::test]
+async fn a_chain_of_redirects_which_never_ends_is_a_redirect_failure() {
+  let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+  let port = listener.local_addr().unwrap().port();
+  // Detached: it blocks in `accept` until the test process exits
+  thread::spawn(move || {
+    for (next, stream) in listener.incoming().enumerate() {
+      let mut stream = stream.expect("accept a connection");
+      read_request(&mut stream);
+      let response =
+        format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/next-{next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      stream.write_all(response.as_bytes()).ok();
+    }
+  });
+  let client = LiveRegistryClient::with_builder(reqwest::Client::builder().no_proxy());
+
+  let error = client
+    .fetch(&update_url(port, None))
+    .await
+    .expect_err("a redirect loop is an error");
+
+  assert!(
+    matches!(
+      error,
+      RegistryError::FetchError {
+        kind: TransportKind::RedirectRefused,
+        ..
+      }
+    ),
+    "{error:?}"
+  );
+}
+
+fn http_response(status: &str, body: &str) -> String {
+  format!(
+    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    body.len()
+  )
+}
+
+fn update_url(port: u16, auth: Option<Auth>) -> UpdateUrl {
+  UpdateUrl {
+    internal_name: "pkg".to_string(),
+    url: Url::parse(&format!("http://127.0.0.1:{port}/pkg")).unwrap(),
+    auth,
+  }
+}
+
+/// Fetch `pkg` from a loopback server which answers one request with `response`
+async fn fetch_answered_with(response: String) -> Result<Arc<AllPackageVersions>, RegistryError> {
+  let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+  let port = listener.local_addr().unwrap().port();
+  let _seen = serve_once(listener, response);
+  let client = LiveRegistryClient::with_builder(reqwest::Client::builder().no_proxy());
+  client.fetch(&update_url(port, None)).await
+}
+
+#[tokio::test]
+async fn a_status_other_than_200_is_an_http_error_which_keeps_the_status() {
+  let rows = [
+    (401, "401 Unauthorized"),
+    (403, "403 Forbidden"),
+    (404, "404 Not Found"),
+    (500, "500 Internal Server Error"),
+    (503, "503 Service Unavailable"),
+  ];
+  for (code, line) in rows {
+    let error = fetch_answered_with(http_response(line, "{}"))
+      .await
+      .expect_err("a status other than 200 is an error");
+
+    assert!(
+      matches!(&error, RegistryError::HttpError { status, .. } if status.as_u16() == code),
+      "{code}: {error:?}"
+    );
+  }
+}
+
+#[tokio::test]
+async fn a_200_whose_body_is_not_a_package_is_a_bad_response() {
+  let truncated =
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\nConnection: close\r\n\r\n{\"name\":\"pkg\"".to_string();
+  let rows = [
+    ("not json", http_response("200 OK", "<html>Sign in</html>")),
+    ("json of another shape", http_response("200 OK", r#"{"name":1,"versions":[]}"#)),
+    ("an empty body", http_response("200 OK", "")),
+    ("a body cut short", truncated),
+  ];
+  for (label, response) in rows {
+    let error = fetch_answered_with(response).await.expect_err(label);
+
+    assert!(
+      matches!(
+        error,
+        RegistryError::FetchError {
+          kind: TransportKind::BadResponse,
+          ..
+        }
+      ),
+      "{label}: {error:?}"
+    );
+  }
+}
+
+#[tokio::test]
+async fn a_refused_connection_is_a_connect_failure() {
+  let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+  let port = listener.local_addr().unwrap().port();
+  drop(listener);
+  let client = LiveRegistryClient::with_builder(reqwest::Client::builder().no_proxy());
+
+  let error = client.fetch(&update_url(port, None)).await.expect_err("nothing is listening");
+
+  assert!(
+    matches!(
+      error,
+      RegistryError::FetchError {
+        kind: TransportKind::Connect,
+        ..
+      }
+    ),
+    "{error:?}"
+  );
+}
+
+#[tokio::test]
+async fn a_connection_closed_before_any_response_is_an_other_failure() {
+  let error = fetch_answered_with(String::new()).await.expect_err("no response arrives");
+
+  assert!(
+    matches!(
+      error,
+      RegistryError::FetchError {
+        kind: TransportKind::Other,
+        ..
+      }
+    ),
+    "{error:?}"
+  );
+}
+
+#[tokio::test]
+async fn a_token_which_cannot_be_a_header_value_is_an_other_failure_and_nothing_is_sent() {
+  let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+  let port = listener.local_addr().unwrap().port();
+  let client = LiveRegistryClient::with_builder(reqwest::Client::builder().no_proxy());
+  let auth = Auth::Bearer("tok\nsecret-77c1".to_string());
+
+  let error = client
+    .fetch(&update_url(port, Some(auth)))
+    .await
+    .expect_err("the header cannot be built");
+
+  assert!(
+    matches!(
+      error,
+      RegistryError::FetchError {
+        kind: TransportKind::Other,
+        ..
+      }
+    ),
+    "{error:?}"
+  );
+  let text = format!("{error:?} {error}");
+  assert!(!text.contains("secret-77c1"), "the token was exposed: {text}");
+  listener.set_nonblocking(true).expect("make accept non-blocking");
+  assert!(listener.accept().is_err(), "a request was sent without its credentials");
 }

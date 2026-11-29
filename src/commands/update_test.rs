@@ -595,7 +595,12 @@ mod registry_routing {
   async fn run_update(builder: TestBuilder) -> (Vec<Request>, Vec<String>) {
     let requests = builder.request_log();
     let (_, updates) = builder.run_with_updates().await;
-    let mut failed = updates.expect("update fetches updates").failed;
+    let mut failed: Vec<String> = updates
+      .expect("update fetches updates")
+      .failed
+      .into_iter()
+      .map(|failure| failure.internal_name)
+      .collect();
     failed.sort();
     (requests.sorted(), failed)
   }
@@ -744,6 +749,378 @@ mod registry_routing {
   }
 }
 
+/// The line `update` prints for each package it could not look up
+mod failure_lines {
+  use {
+    crate::{
+      commands::update::render_failures,
+      env::Env,
+      registry::{
+        client::TransportKind,
+        config::RegistryConfig,
+        updates::{Failure, FailureReason, Outcome},
+      },
+      test::{builder::TestBuilder, registry_client::MockFailure},
+    },
+    log::Level,
+    reqwest::StatusCode,
+    serde_json::{Value, json},
+  };
+
+  const ACME_NPMRC: &str = "registry=https://npm.acme.com/\n//npm.acme.com/:_authToken=T\n";
+
+  fn npmrc() -> String {
+    TestBuilder::root().join(".npmrc").display().to_string()
+  }
+
+  fn project(dependencies: Value) -> TestBuilder {
+    TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": dependencies}))
+      .with_registry_updates(json!({}))
+  }
+
+  /// What `update` prints for the failures of a run, every one an error
+  async fn lines(builder: TestBuilder) -> Vec<String> {
+    let (ctx, updates) = builder.run_with_updates().await;
+    render_failures(&updates.expect("update fetches updates").failed, &ctx.registry_config)
+      .into_iter()
+      .map(|(level, line)| {
+        assert_eq!(level, Level::Error, "{line}");
+        line
+      })
+      .collect()
+  }
+
+  #[tokio::test]
+  async fn each_failed_package_gets_one_line_with_its_status_host_and_auth_file_in_name_order() {
+    let builder = project(json!({"d-500": "^1.0.0", "b-403": "^1.0.0", "a-401": "^1.0.0", "c-404": "^1.0.0", "ok": "^1.0.0"}))
+      .with_registry_updates(json!({"ok": ["1.0.0"]}))
+      .with_text_file(".npmrc", ACME_NPMRC)
+      .with_registry_failure("d-500", MockFailure::Status(500))
+      .with_registry_failure("b-403", MockFailure::Status(403))
+      .with_registry_failure("a-401", MockFailure::Status(401))
+      .with_registry_failure("c-404", MockFailure::Status(404));
+    let auth = format!("(auth from {})", npmrc());
+
+    assert_eq!(
+      lines(builder).await,
+      vec![
+        format!("a-401: 401 from npm.acme.com {auth}"),
+        format!("b-403: 403 from npm.acme.com {auth}"),
+        format!("c-404: 404 from npm.acme.com {auth}"),
+        format!("d-500: 500 from npm.acme.com {auth}"),
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn the_host_keeps_its_port_and_drops_the_scheme_and_path() {
+    let npmrc_text = "registry=https://corp.example:8443/some/path/\n//corp.example:8443/some/path/:_authToken=T\n";
+    let builder = project(json!({"react": "^1.0.0"}))
+      .with_text_file(".npmrc", npmrc_text)
+      .with_registry_failure("react", MockFailure::Status(500));
+
+    assert_eq!(
+      lines(builder).await,
+      vec![format!("react: 500 from corp.example:8443 (auth from {})", npmrc())]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_request_sent_without_credentials_says_no_auth_was_sent() {
+    let builder = project(json!({"@acme/ui": "^1.0.0"}))
+      .with_text_file(".npmrc", "@acme:registry=https://npm.pkg.github.com/\n")
+      .with_registry_failure("@acme/ui", MockFailure::Status(401));
+
+    assert_eq!(
+      lines(builder).await,
+      vec!["@acme/ui: 401 from npm.pkg.github.com (no auth sent)".to_string()]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_request_which_fails_before_a_status_arrives_names_the_kind_of_failure_and_the_host() {
+    let builder =
+      project(json!({"a-connect": "^1.0.0", "b-timeout": "^1.0.0", "c-redirect": "^1.0.0", "d-body": "^1.0.0", "e-other": "^1.0.0"}))
+        .with_text_file(".npmrc", ACME_NPMRC)
+        .with_registry_failure("a-connect", MockFailure::Transport(TransportKind::Connect))
+        .with_registry_failure("b-timeout", MockFailure::Transport(TransportKind::Timeout))
+        .with_registry_failure("c-redirect", MockFailure::Transport(TransportKind::RedirectRefused))
+        .with_registry_failure("d-body", MockFailure::Transport(TransportKind::BadResponse))
+        .with_registry_failure("e-other", MockFailure::Transport(TransportKind::Other));
+    let auth = format!("(auth from {})", npmrc());
+
+    assert_eq!(
+      lines(builder).await,
+      vec![
+        format!("a-connect: could not connect to npm.acme.com {auth}"),
+        format!("b-timeout: timed out waiting for npm.acme.com {auth}"),
+        format!("c-redirect: refused a redirect from npm.acme.com {auth}"),
+        format!("d-body: bad response from npm.acme.com {auth}"),
+        format!("e-other: request failed for npm.acme.com {auth}"),
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_package_which_was_never_requested_names_the_key_and_file_or_the_cause_and_never_the_host_or_token() {
+    let npmrc_text = "@invalid:registry=ftp://host-must-not-print.example/npm\n\
+                      @insecure:registry=http://insecure-host.example/npm/\n//insecure-host.example/npm/:_authToken=T-secret-5a1\n";
+    let builder =
+      project(json!({"@invalid/pkg": "^1.0.0", "@insecure/pkg": "^1.0.0", "node_modules": "^1.0.0"})).with_text_file(".npmrc", npmrc_text);
+
+    let lines = lines(builder).await;
+
+    let npmrc = npmrc();
+    assert_eq!(
+      lines,
+      vec![
+        format!("@insecure/pkg: not requested, auth from {npmrc} is never sent over http"),
+        format!("@invalid/pkg: not requested, @invalid:registry in {npmrc} is not a valid registry url"),
+        "node_modules: not requested, the name cannot be made into a safe registry url".to_string(),
+      ]
+    );
+    let text = lines.join("\n");
+    for hidden in ["host-must-not-print", "insecure-host", "T-secret-5a1"] {
+      assert!(!text.contains(hidden), "{hidden} was printed:\n{text}");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_default_registry_which_is_not_valid_names_the_variable_which_set_it_and_not_its_host() {
+    let env = Env::from_pairs("linux", [("NPM_CONFIG_REGISTRY", "ftp://env-host-must-not-print.example/")]);
+    let builder = project(json!({"react": "^1.0.0"})).with_env(env);
+
+    let lines = lines(builder).await;
+
+    assert_eq!(
+      lines,
+      vec!["react: not requested, registry in NPM_CONFIG_REGISTRY is not a valid registry url".to_string()]
+    );
+  }
+
+  #[tokio::test]
+  async fn an_alias_shows_its_own_name_then_the_package_it_was_requested_as() {
+    let builder = project(json!({"@std/fmt": "npm:@jsr/std__fmt@^1.0.3", "react": "^1.0.0"}))
+      .with_registry_failure("@std/fmt", MockFailure::Status(404))
+      .with_registry_failure("react", MockFailure::Status(404));
+
+    assert_eq!(
+      lines(builder).await,
+      vec![
+        "@std/fmt (@jsr/std__fmt): 404 from npm.jsr.io (no auth sent)".to_string(),
+        "react: 404 from registry.npmjs.org (no auth sent)".to_string(),
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_dependency_used_in_many_packages_gets_one_line() {
+    let package = |name: &str| json!({"name": name, "version": "1.0.0", "dependencies": {"react": "^1.0.0"}});
+    let builder = TestBuilder::new()
+      .with_packages(vec![package("a"), package("b"), package("c")])
+      .with_registry_updates(json!({}))
+      .with_registry_failure("react", MockFailure::Status(500));
+
+    assert_eq!(
+      lines(builder).await,
+      vec!["react: 500 from registry.npmjs.org (no auth sent)".to_string()]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_package_whose_credentials_cannot_be_a_header_value_names_where_they_came_from_and_never_the_host_or_token() {
+    let npmrc_text = |token: &str| format!("@acme:registry=https://corp.example/npm/\n//corp.example/npm/:_authToken={token}\n");
+    let rows = [
+      (
+        "an .npmrc token from a variable which ends in a newline",
+        // Named as the user file, so that the project file may hold a variable
+        project(json!({"@acme/ui": "^1.0.0"}))
+          .with_env(Env::from_pairs(
+            "linux",
+            [("NPM_TOKEN", "tok-secret-5b3\n"), ("NPM_CONFIG_USERCONFIG", ".npmrc")],
+          ))
+          .with_text_file(".npmrc", &npmrc_text("${NPM_TOKEN}")),
+        npmrc(),
+      ),
+      (
+        "an .npmrc token holding a delete character",
+        project(json!({"@acme/ui": "^1.0.0"})).with_text_file(".npmrc", &npmrc_text("tok-secret-5b3\u{7f}")),
+        npmrc(),
+      ),
+    ];
+    for (label, builder, source) in rows {
+      let lines = lines(builder).await;
+
+      assert_eq!(
+        lines,
+        vec![format!("@acme/ui: not requested, auth from {source} is not a valid header value")],
+        "{label}"
+      );
+      let text = lines.join("\n");
+      for hidden in ["corp.example", "mirror.example", "tok-secret-5b3"] {
+        assert!(!text.contains(hidden), "{label}: {hidden} was printed:\n{text}");
+      }
+    }
+  }
+
+  #[test]
+  fn failures_for_one_name_requested_as_different_packages_are_in_internal_then_package_name_order_whatever_the_input_order() {
+    let failure = |internal_name: &str, package_name: &str, host: &str| Failure {
+      internal_name: internal_name.to_string(),
+      package_name: package_name.to_string(),
+      reason: FailureReason::Sent {
+        host: host.to_string(),
+        outcome: Outcome::Status(StatusCode::NOT_FOUND),
+        auth_source: None,
+      },
+    };
+    // `@std/fmt` is an alias of `@jsr/std__fmt` in one version group and itself in another
+    let alias = || failure("@std/fmt", "@jsr/std__fmt", "npm.jsr.io");
+    let plain = || failure("@std/fmt", "@std/fmt", "registry.npmjs.org");
+    let earlier_name_later_package = || failure("@std/abc", "@zzz/abc", "registry.npmjs.org");
+    let expected = vec![
+      "@std/abc (@zzz/abc): 404 from registry.npmjs.org (no auth sent)".to_string(),
+      "@std/fmt (@jsr/std__fmt): 404 from npm.jsr.io (no auth sent)".to_string(),
+      "@std/fmt: 404 from registry.npmjs.org (no auth sent)".to_string(),
+    ];
+    let inputs = [
+      vec![alias(), plain(), earlier_name_later_package()],
+      vec![plain(), alias(), earlier_name_later_package()],
+      vec![earlier_name_later_package(), plain(), alias()],
+      vec![plain(), earlier_name_later_package(), alias()],
+    ];
+    for failed in inputs {
+      let lines: Vec<String> = render_failures(&failed, &RegistryConfig::default())
+        .into_iter()
+        .map(|(_, line)| line)
+        .collect();
+
+      assert_eq!(lines, expected, "{failed:?}");
+    }
+  }
+
+  // The project file never expands `${}` in credentials, so a refused package is told how to get them sent
+  #[tokio::test]
+  async fn an_unauthorised_package_whose_credentials_were_withheld_from_the_project_npmrc_names_the_user_file_fix() {
+    type WithManager = fn(TestBuilder) -> TestBuilder;
+    let managers: [(&str, WithManager); 3] = [
+      ("npm", TestBuilder::with_npm_package_manager),
+      ("unknown", TestBuilder::with_unknown_package_manager),
+      ("yarn classic", TestBuilder::with_yarn_package_manager),
+    ];
+    let private = "registry=https://private.example/npm/\n";
+    let placeholder = |key: &str| format!("{private}{key}:_authToken=${{TOK}}\n");
+    // Label, status, project `.npmrc`, whether the user file path names it, the user `.npmrc`, whether credentials were sent, and
+    // whether the line has the hint
+    type Row = (&'static str, u16, String, bool, &'static str, bool, bool);
+    #[rustfmt::skip]
+    let rows: Vec<Row> = vec![
+      ("401", 401, placeholder("//private.example/npm/"), false, "", false, true),
+      ("403", 403, placeholder("//private.example/npm/"), false, "", false, true),
+      ("404", 404, placeholder("//private.example/npm/"), false, "", false, false),
+      ("a placeholder credential for another host", 401, placeholder("//other.example/"), false, "", false, false),
+      ("no placeholder and no credentials", 401, private.to_string(), false, "", false, false),
+      ("a literal token, which was sent", 401, format!("{private}//private.example/npm/:_authToken=tok-4c8e\n"), false, "", true, false),
+      ("a project file the user file path names, so expanded and sent", 401, placeholder("//private.example/npm/"), true, "", true, false),
+      ("credentials sent from ~/.npmrc, though the project file withheld its own", 401, placeholder("//private.example/npm/"), false, "//private.example/npm/:_authToken=tok-4c8e\n", true, false),
+    ];
+    for (manager, with_manager) in managers {
+      // Every manager gets the hint once; which rows get one does not depend on the manager, so npm alone runs them all
+      let rows = if manager == "npm" { &rows[..] } else { &rows[..1] };
+      for (label, status, npmrc_text, trusted, user_npmrc, sent, hinted) in rows {
+        let mut pairs = vec![("TOK", "tok-4c8e"), ("HOME", "/home/u")];
+        if *trusted {
+          pairs.push(("NPM_CONFIG_USERCONFIG", ".npmrc"));
+        }
+        let builder = with_manager(project(json!({"react": "^1.0.0"})))
+          .with_env(Env::from_pairs("linux", pairs))
+          .with_text_file(".npmrc", npmrc_text)
+          .with_text_file("/home/u/.npmrc", user_npmrc)
+          .with_registry_failure("react", MockFailure::Status(*status));
+
+        let lines = lines(builder).await;
+
+        assert_eq!(lines.len(), 1, "{manager}, {label}: {lines:?}");
+        let auth = match (sent, user_npmrc.is_empty()) {
+          (true, false) => "(auth from /home/u/.npmrc)".to_string(),
+          (true, true) => format!("(auth from {})", npmrc()),
+          (false, _) => "(no auth sent)".to_string(),
+        };
+        let start = format!("react: {status} from private.example {auth}");
+        match hinted {
+          true => {
+            assert!(lines[0].starts_with(&format!("{start} - ")), "{manager}, {label}: {}", lines[0]);
+            assert!(
+              lines[0].contains("NPM_CONFIG_USERCONFIG") && lines[0].contains(&npmrc()) && !lines[0].contains("PNPM_CONFIG"),
+              "{manager}, {label}: {}",
+              lines[0]
+            );
+          }
+          false => assert_eq!(lines, vec![start], "{manager}, {label}"),
+        }
+        assert!(!lines[0].contains("tok-4c8e"), "{manager}, {label}: {}", lines[0]);
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn no_line_holds_a_token_whatever_kind_of_credentials_were_sent() {
+    let npmrc_text = "registry=https://npm.acme.com/\n//npm.acme.com/:_authToken=tok-bearer-9f2\n\
+                      @basic:registry=https://basic.example/\n//basic.example/:_auth=Ym9iOnMzY3IzdC1wdw==\n\
+                      @userinfo:registry=https://carol:pw-userinfo-77@userinfo.example/\n";
+    let builder = project(json!({"react": "^1.0.0", "@basic/pkg": "^1.0.0", "@userinfo/pkg": "^1.0.0"}))
+      .with_text_file(".npmrc", npmrc_text)
+      .with_registry_failure("react", MockFailure::Status(401))
+      .with_registry_failure("@basic/pkg", MockFailure::Status(403))
+      .with_registry_failure("@userinfo/pkg", MockFailure::Status(401));
+
+    let lines = lines(builder).await;
+
+    let auth = format!("(auth from {})", npmrc());
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[0], format!("@basic/pkg: 403 from basic.example {auth}"));
+    assert_eq!(lines[2], format!("react: 401 from npm.acme.com {auth}"));
+    let text = lines.join("\n");
+    let secrets = [
+      "tok-bearer-9f2",
+      "Ym9iOnMzY3IzdC1wdw==",
+      "s3cr3t-pw",
+      "carol",
+      "pw-userinfo-77",
+      "Y2Fyb2w6cHctdXNlcmluZm8tNzc=",
+      "Bearer",
+      "Basic",
+    ];
+    for secret in secrets {
+      assert!(!text.contains(secret), "{secret} was printed:\n{text}");
+    }
+  }
+
+  #[tokio::test]
+  async fn control_characters_in_names_and_sources_are_replaced_so_each_failure_is_one_printable_line() {
+    let user_config = "/home/u/\u{1b}[31mrc";
+    let builder = project(json!({"evil\u{1b}[2J\r\nname": "^1.0.0", "react": "^1.0.0"}))
+      .with_env(Env::from_pairs("linux", [("NPM_CONFIG_USERCONFIG", user_config)]))
+      .with_text_file(
+        user_config,
+        "registry=https://corp.example/npm/\n//corp.example/npm/:_authToken=T\n",
+      )
+      .with_registry_failure("react", MockFailure::Status(401));
+
+    let lines = lines(builder).await;
+
+    assert_eq!(
+      lines,
+      vec![
+        "evil?[2J??name: not requested, the name cannot be made into a safe registry url".to_string(),
+        "react: 401 from corp.example (auth from /home/u/?[31mrc)".to_string(),
+      ]
+    );
+    assert!(lines.iter().all(|line| !line.chars().any(char::is_control)), "{lines:?}");
+  }
+}
+
 /// The line `update` prints for each config warning
 mod warning_lines {
   use {
@@ -789,5 +1166,306 @@ mod warning_lines {
         (Level::Warn, "C:\\Users\\u\\.npmrc: _authToken is never sent".to_string()),
       ]
     );
+  }
+}
+
+/// What `update::run` prints and when, and which failures make it return an error
+mod failure_output {
+  use {
+    crate::{
+      commands::update::{self, render_failures, render_warnings},
+      context::Context,
+      errors::SyncpackError,
+      registry::client::TransportKind,
+      test::{builder::TestBuilder, log_capture::capture, mock_disk::MockDiskIo, mock_tui::MockTui, registry_client::MockFailure},
+    },
+    log::Level,
+    serde_json::json,
+    std::path::PathBuf,
+  };
+
+  const INSECURE_NPMRC: &str = "@acme:registry=http://insecure.example/npm/\n//insecure.example/npm/:_authToken=T\n";
+  const INVALID_NPMRC: &str = "@acme:registry=ftp://host.example/npm\n";
+  const UNUSABLE_NPMRC: &str = "@acme:registry=https://corp.example/npm/\n//corp.example/npm/:_authToken=T\u{7f}\n";
+
+  #[derive(Clone, Copy)]
+  enum Failing {
+    Status(u16),
+    Transport(TransportKind),
+    InsecureAuth,
+    UnusableAuth,
+    InvalidRoute,
+    UnsafeName,
+    Nothing,
+  }
+
+  /// `react` is outdated when asked, and a second dependency fails the way `failing` says
+  fn project(failing: Failing, outdated: bool) -> TestBuilder {
+    let failing_name = if matches!(failing, Failing::UnsafeName) {
+      "node_modules"
+    } else {
+      "@acme/ui"
+    };
+    let mut dependencies = json!({"react": "^1.0.0"});
+    dependencies[failing_name] = json!("^1.0.0");
+    let react_versions = if outdated { vec!["1.0.0", "1.0.1"] } else { vec!["1.0.0"] };
+    let mut registry = json!({"react": react_versions});
+    registry[failing_name] = json!(["1.0.0"]);
+    let builder = TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": dependencies}))
+      .with_registry_updates(registry);
+    match failing {
+      Failing::Status(code) => builder.with_registry_failure(failing_name, MockFailure::Status(code)),
+      Failing::Transport(kind) => builder.with_registry_failure(failing_name, MockFailure::Transport(kind)),
+      Failing::InsecureAuth => builder.with_text_file(".npmrc", INSECURE_NPMRC),
+      Failing::UnusableAuth => builder.with_text_file(".npmrc", UNUSABLE_NPMRC),
+      Failing::InvalidRoute => builder.with_text_file(".npmrc", INVALID_NPMRC),
+      Failing::UnsafeName | Failing::Nothing => builder,
+    }
+  }
+
+  #[derive(Clone, Copy)]
+  struct Mode {
+    check: bool,
+    interactive: bool,
+    dry_run: bool,
+  }
+
+  const APPLY: Mode = Mode {
+    check: false,
+    interactive: false,
+    dry_run: true,
+  };
+  const APPLY_AND_WRITE: Mode = Mode {
+    check: false,
+    interactive: false,
+    dry_run: false,
+  };
+  const CHECK: Mode = Mode {
+    check: true,
+    interactive: false,
+    dry_run: true,
+  };
+  const PICK: Mode = Mode {
+    check: false,
+    interactive: true,
+    dry_run: true,
+  };
+  /// `syncpack update --check`, which can write unless the run itself holds it back
+  const CHECK_AND_WRITE: Mode = Mode {
+    check: true,
+    interactive: false,
+    dry_run: false,
+  };
+
+  struct Output {
+    result: Result<Context, SyncpackError>,
+    /// Everything `update::run` logged, in order
+    log: Vec<(Level, String)>,
+    /// What the render functions give for the same warnings and failures
+    warnings: Vec<(Level, String)>,
+    failures: Vec<(Level, String)>,
+    disk: MockDiskIo,
+    package_json: PathBuf,
+  }
+
+  async fn run(builder: TestBuilder, tui: MockTui, mode: Mode) -> Output {
+    run_with(builder, tui, mode, |_| {}).await
+  }
+
+  /// `run`, after `prepare` has changed the context
+  async fn run_with(builder: TestBuilder, tui: MockTui, mode: Mode, prepare: impl FnOnce(&mut Context)) -> Output {
+    let (mut ctx, updates) = builder.run_with_updates().await;
+    let updates = updates.expect("update fetches updates");
+    prepare(&mut ctx);
+    ctx.config.cli.check = mode.check;
+    ctx.config.cli.interactive = mode.interactive;
+    ctx.config.cli.dry_run = mode.dry_run;
+    let warnings = render_warnings(&ctx.config_warnings);
+    let failures = render_failures(&updates.failed, &ctx.registry_config);
+    let package_json = ctx.disk.package_json_files[0].filepath.clone();
+    let disk = MockDiskIo::new();
+    let (result, log) = capture(|| update::run(ctx, updates, &disk, &tui));
+    Output {
+      result,
+      log,
+      warnings,
+      failures,
+      disk,
+      package_json,
+    }
+  }
+
+  fn verdict(result: &Result<Context, SyncpackError>) -> &'static str {
+    match result {
+      Ok(_) => "ok",
+      Err(SyncpackError::RegistryAuthFailed) => "auth failed",
+      Err(SyncpackError::IssuesFound) => "issues found",
+      Err(SyncpackError::Cancelled) => "cancelled",
+      Err(_) => "another error",
+    }
+  }
+
+  #[tokio::test]
+  async fn only_a_401_a_403_or_credentials_which_were_not_sent_make_update_return_an_error() {
+    use {Failing::*, TransportKind::*};
+    #[rustfmt::skip]
+    let rows: &[(&str, Failing, Mode, bool, &str)] = &[
+      ("401", Status(401), APPLY, true, "auth failed"),
+      ("403", Status(403), APPLY, true, "auth failed"),
+      ("http refusal", InsecureAuth, APPLY, true, "auth failed"),
+      ("credentials which cannot be a header value", UnusableAuth, APPLY, true, "auth failed"),
+      ("credentials which cannot be a header value, nothing outdated", UnusableAuth, APPLY, false, "auth failed"),
+      ("401, nothing outdated", Status(401), APPLY, false, "auth failed"),
+      ("404", Status(404), APPLY, true, "ok"),
+      ("429", Status(429), APPLY, true, "ok"),
+      ("500", Status(500), APPLY, true, "ok"),
+      ("503", Status(503), APPLY, true, "ok"),
+      ("connect failure", Transport(Connect), APPLY, true, "ok"),
+      ("timeout", Transport(Timeout), APPLY, true, "ok"),
+      ("invalid route", InvalidRoute, APPLY, true, "ok"),
+      ("unsafe name", UnsafeName, APPLY, true, "ok"),
+      ("no failure", Nothing, APPLY, true, "ok"),
+      ("check, 401, outdated", Status(401), CHECK, true, "auth failed"),
+      ("check, http refusal, outdated", InsecureAuth, CHECK, true, "auth failed"),
+      ("check, unusable credentials, nothing outdated", UnusableAuth, CHECK, false, "auth failed"),
+      ("check, 401, nothing outdated", Status(401), CHECK, false, "auth failed"),
+      ("check, http refusal, nothing outdated", InsecureAuth, CHECK, false, "auth failed"),
+      ("check, 404, outdated", Status(404), CHECK, true, "issues found"),
+      ("check, invalid route, outdated", InvalidRoute, CHECK, true, "issues found"),
+      ("check, no failure, outdated", Nothing, CHECK, true, "issues found"),
+      ("check, 404, nothing outdated", Status(404), CHECK, false, "ok"),
+      ("check, no failure, nothing outdated", Nothing, CHECK, false, "ok"),
+    ];
+    for (label, failing, mode, outdated, expected) in rows {
+      let output = run(project(*failing, *outdated), MockTui::select_all(), *mode).await;
+
+      assert_eq!(verdict(&output.result), *expected, "{label}");
+    }
+  }
+
+  #[test]
+  fn the_error_for_an_auth_failure_is_a_short_single_line() {
+    let message = SyncpackError::RegistryAuthFailed.to_string();
+
+    assert!(!message.is_empty(), "main prints no error when its message is empty");
+    assert!(!message.contains('\n') && message.len() <= 80, "{message:?}");
+  }
+
+  #[tokio::test]
+  async fn the_other_updates_are_written_before_an_auth_failure_is_returned() {
+    for (failing, expected) in [
+      (Failing::Status(401), "auth failed"),
+      (Failing::UnusableAuth, "auth failed"),
+      (Failing::Status(404), "ok"),
+    ] {
+      let output = run(project(failing, true), MockTui::select_all(), APPLY_AND_WRITE).await;
+
+      assert_eq!(verdict(&output.result), expected);
+      let written = output.disk.written_text(&output.package_json).expect("package.json was written");
+      assert!(written.contains("\"react\": \"^1.0.1\""), "{written}");
+    }
+  }
+
+  #[tokio::test]
+  async fn nothing_is_written_when_check_or_dry_run_is_on_even_to_a_file_already_changed() {
+    use Failing::*;
+    // (label, failing, outdated, mode, whether package.json is written)
+    #[rustfmt::skip]
+    let rows: &[(&str, Failing, bool, Mode, bool)] = &[
+      ("check, no failure, outdated", Nothing, true, CHECK_AND_WRITE, false),
+      ("check, no failure, nothing outdated", Nothing, false, CHECK_AND_WRITE, false),
+      ("check, 401, outdated", Status(401), true, CHECK_AND_WRITE, false),
+      ("check, 401, nothing outdated", Status(401), false, CHECK_AND_WRITE, false),
+      ("check, 404, outdated", Status(404), true, CHECK_AND_WRITE, false),
+      ("check, http refusal, outdated", InsecureAuth, true, CHECK_AND_WRITE, false),
+      ("check, unusable credentials, outdated", UnusableAuth, true, CHECK_AND_WRITE, false),
+      ("dry run, no failure, outdated", Nothing, true, APPLY, false),
+      ("dry run, 401, outdated", Status(401), true, APPLY, false),
+      ("write, no failure, nothing outdated", Nothing, false, APPLY_AND_WRITE, true),
+      ("write, 401, nothing outdated", Status(401), false, APPLY_AND_WRITE, true),
+    ];
+    for (label, failing, outdated, mode, written) in rows {
+      let output = run_with(project(*failing, *outdated), MockTui::select_all(), *mode, |ctx| {
+        ctx.disk.package_json_files[0].dirty = true
+      })
+      .await;
+
+      assert_eq!(output.disk.written_text(&output.package_json).is_some(), *written, "{label}");
+    }
+  }
+
+  #[tokio::test]
+  async fn no_issues_found_is_printed_only_when_nothing_is_outdated_and_nothing_failed() {
+    use Failing::*;
+    let rows = [
+      ("nothing outdated, no failure", Nothing, false, true),
+      ("outdated, no failure", Nothing, true, false),
+      ("nothing outdated, a 500", Status(500), false, false),
+      ("nothing outdated, a 401", Status(401), false, false),
+      ("nothing outdated, an unsafe name", UnsafeName, false, false),
+      ("outdated, a 500", Status(500), true, false),
+    ];
+    for (label, failing, outdated, printed) in rows {
+      let output = run(project(failing, outdated), MockTui::select_all(), APPLY).await;
+
+      let found = output.log.iter().any(|(_, line)| line.contains("No issues found"));
+      assert_eq!(found, printed, "{label}: {:?}", output.log);
+    }
+  }
+
+  #[tokio::test]
+  async fn config_warnings_are_printed_once_before_anything_else() {
+    let builder = project(Failing::Status(404), true).with_text_file(".npmrc", "_authToken=bare-token-4c8e\n");
+
+    let output = run(builder, MockTui::select_all(), APPLY).await;
+
+    assert_eq!(output.warnings.len(), 1, "{:?}", output.warnings);
+    assert_eq!(output.log[..1], output.warnings[..]);
+    let printed = output.log.iter().filter(|line| **line == output.warnings[0]).count();
+    assert_eq!(printed, 1, "{:?}", output.log);
+  }
+
+  #[tokio::test]
+  async fn failures_are_printed_as_error_lines_after_the_table() {
+    let builder = project(Failing::Status(404), true);
+
+    let output = run(builder, MockTui::select_all(), APPLY).await;
+
+    assert_eq!(output.failures.len(), 1, "{:?}", output.failures);
+    let at = output
+      .log
+      .iter()
+      .position(|line| *line == output.failures[0])
+      .unwrap_or_else(|| panic!("the failure was not printed: {:?}", output.log));
+    assert!(
+      output.log[..at]
+        .iter()
+        .any(|(level, line)| *level == Level::Info && line.contains("react")),
+      "the table should come first: {:?}",
+      output.log
+    );
+    assert_eq!(output.log.iter().filter(|line| **line == output.failures[0]).count(), 1);
+  }
+
+  #[tokio::test]
+  async fn failures_are_printed_when_nothing_is_outdated() {
+    let output = run(project(Failing::Status(500), false), MockTui::select_all(), APPLY).await;
+
+    assert_eq!(output.failures.len(), 1, "{:?}", output.failures);
+    assert!(output.log.contains(&output.failures[0]), "{:?}", output.log);
+  }
+
+  #[tokio::test]
+  async fn a_cancelled_pick_prints_the_warnings_and_failures_before_returning() {
+    let builder = project(Failing::Status(404), true).with_text_file(".npmrc", "_authToken=bare-token-4c8e\n");
+
+    let output = run(builder, MockTui::cancel(), PICK).await;
+
+    assert_eq!(verdict(&output.result), "cancelled");
+    assert_eq!(output.warnings.len(), 1, "{:?}", output.warnings);
+    assert_eq!(output.failures.len(), 1, "{:?}", output.failures);
+    assert_eq!(output.log[..1], output.warnings[..]);
+    assert!(output.log.contains(&output.failures[0]), "{:?}", output.log);
   }
 }

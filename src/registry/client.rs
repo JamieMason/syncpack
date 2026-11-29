@@ -25,12 +25,24 @@ pub enum RegistryError {
   #[error("Failed to fetch package '{url}': {source}")]
   FetchError {
     url: String,
+    kind: TransportKind,
     #[source]
     source: Box<dyn std::error::Error + Send + Sync>,
   },
 
   #[error("HTTP error for package '{url}': {status}")]
   HttpError { url: String, status: StatusCode },
+}
+
+/// Why a request got no status to act on
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportKind {
+  Connect,
+  Timeout,
+  RedirectRefused,
+  /// A 200 whose body is not a package
+  BadResponse,
+  Other,
 }
 
 /// Registry responses such as https://registry.npmjs.org/colors
@@ -78,12 +90,14 @@ impl RegistryClient for LiveRegistryClient {
   async fn fetch(&self, update_url: &UpdateUrl) -> Result<Arc<AllPackageVersions>, RegistryError> {
     let client = self.client().await.as_ref().map_err(|err| RegistryError::FetchError {
       url: update_url.url.to_string(),
+      kind: TransportKind::Other,
       source: Box::new(Arc::clone(err)),
     })?;
     let mut request = client.get(update_url.url.clone()).header(ACCEPT, "application/json");
     if let Some(auth) = &update_url.auth {
       let value = auth.header_value().map_err(|err| RegistryError::FetchError {
         url: update_url.url.to_string(),
+        kind: TransportKind::Other,
         source: Box::new(err),
       })?;
       request = request.header(AUTHORIZATION, value);
@@ -115,6 +129,7 @@ impl RegistryClient for LiveRegistryClient {
           }
           Err(err) => Err(RegistryError::FetchError {
             url: update_url.url.to_string(),
+            kind: transport_kind(&err),
             source: Box::new(err),
           }),
         },
@@ -125,6 +140,7 @@ impl RegistryClient for LiveRegistryClient {
       },
       Err(err) => Err(RegistryError::FetchError {
         url: update_url.url.to_string(),
+        kind: transport_kind(&err),
         source: Box::new(err),
       }),
     }
@@ -174,4 +190,15 @@ fn configure(builder: ClientBuilder) -> ClientBuilder {
     .read_timeout(Duration::from_secs(30))
     // Overall cap, so a server sending a byte at a time cannot hang `update`.
     .timeout(Duration::from_secs(300))
+}
+
+/// A timeout is checked first, as one while connecting or reading the body is also a connect or body error
+fn transport_kind(err: &reqwest::Error) -> TransportKind {
+  match err {
+    err if err.is_redirect() => TransportKind::RedirectRefused,
+    err if err.is_timeout() => TransportKind::Timeout,
+    err if err.is_connect() => TransportKind::Connect,
+    err if err.is_body() || err.is_decode() => TransportKind::BadResponse,
+    _ => TransportKind::Other,
+  }
 }

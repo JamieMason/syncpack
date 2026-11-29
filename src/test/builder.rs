@@ -27,7 +27,11 @@ use {
     errors::SyncpackError,
     registry::updates::RegistryUpdates,
     sources::Sources,
-    test::{mock_disk::MockDiskIo, mock_tui::MockTui, registry_client::RequestLog},
+    test::{
+      mock_disk::MockDiskIo,
+      mock_tui::MockTui,
+      registry_client::{MockFailure, RequestLog},
+    },
     visit_formatting::visit_formatting,
     visit_packages::visit_packages,
   },
@@ -53,6 +57,7 @@ pub struct TestBuilder {
   bun_root: Option<Value>,
   registry_updates: Option<Value>,
   registry_times: BTreeMap<String, HashMap<String, String>>,
+  registry_failures: Vec<(String, MockFailure)>,
   subcommand: Option<String>,
   semver_groups: Vec<Value>,
   strict: Option<bool>,
@@ -80,6 +85,7 @@ impl TestBuilder {
       bun_root: None,
       registry_updates: None,
       registry_times: BTreeMap::new(),
+      registry_failures: vec![],
       subcommand: None,
       semver_groups: vec![],
       strict: None,
@@ -230,6 +236,13 @@ impl TestBuilder {
   /// through `RegistryUpdates::times_by_internal_name`.
   pub fn with_registry_times(mut self, internal_name: &str, times: HashMap<String, String>) -> Self {
     self.registry_times.insert(internal_name.to_string(), times);
+    self
+  }
+
+  /// Make the mock registry fail requests for the dependency `internal_name`: with an HTTP status, or
+  /// before any status arrives.
+  pub fn with_registry_failure(mut self, internal_name: &str, failure: MockFailure) -> Self {
+    self.registry_failures.push((internal_name.to_string(), failure));
     self
   }
 
@@ -406,6 +419,9 @@ impl TestBuilder {
     .with_request_log(self.request_log.clone());
     for (name, times) in &self.registry_times {
       mock = mock.with_times(name, times.clone());
+    }
+    for (name, failure) in &self.registry_failures {
+      mock = mock.with_failure(name, *failure);
     }
     let registry_client: Option<Arc<dyn RegistryClient>> =
       (!self.without_registry_client).then(|| Arc::new(mock) as Arc<dyn RegistryClient>);

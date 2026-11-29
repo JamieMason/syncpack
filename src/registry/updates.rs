@@ -3,8 +3,8 @@ use {
     dependency::{UpdateName, UpdateUrl},
     instance::Instance,
     registry::{
-      client::{AllPackageVersions, RegistryClient, RegistryError},
-      config::RegistryConfig,
+      client::{AllPackageVersions, RegistryClient, RegistryError, TransportKind},
+      config::{RegistryConfig, RequestError, host_port},
     },
     specifier::Specifier,
     version_group::VersionGroup,
@@ -12,6 +12,7 @@ use {
   indicatif::{MultiProgress, ProgressBar, ProgressStyle},
   itertools::Itertools,
   log::debug,
+  reqwest::StatusCode,
   std::{
     collections::{HashMap, HashSet},
     rc::Rc,
@@ -38,8 +39,43 @@ pub struct RegistryUpdates {
   /// dependency name. Used by the `update` UI to render a `~Nd` /
   /// `~Nmo` / `~N.Ny` "how stale" hint next to each version.
   pub times_by_internal_name: HashMap<String, HashMap<String, String>>,
-  /// The internal names of all failed updates
-  pub failed: Vec<String>,
+  /// Every dependency which could not be looked up, once per name it is requested as
+  pub failed: Vec<Failure>,
+}
+
+#[derive(Debug)]
+pub struct Failure {
+  pub internal_name: String,
+  /// The name requested from the registry, which differs from `internal_name` for an alias
+  pub package_name: String,
+  pub reason: FailureReason,
+}
+
+#[derive(Debug)]
+pub enum FailureReason {
+  /// No request was made
+  NotSent(RequestError),
+  Sent {
+    /// `host[:port]` of the url requested, before any redirect
+    host: String,
+    outcome: Outcome,
+    /// Where the credentials sent came from, if any were
+    auth_source: Option<String>,
+  },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outcome {
+  Status(StatusCode),
+  Transport(TransportKind),
+}
+
+/// What a failed request is reported with, kept before its `UpdateUrl` moves into the task sending it
+struct Pending {
+  internal_name: String,
+  package_name: String,
+  host: String,
+  auth_source: Option<String>,
 }
 
 impl RegistryUpdates {
@@ -57,19 +93,19 @@ impl RegistryUpdates {
     let client = Arc::clone(client);
     let semaphore = Arc::new(Semaphore::new(max_concurrent_requests));
     let progress_bars = Arc::new(MultiProgress::new());
-    let mut handles: Vec<(String, FetchHandle)> = vec![];
+    let mut handles: Vec<(Pending, FetchHandle)> = vec![];
     let mut updates_by_internal_name: HashMap<String, Vec<Rc<Specifier>>> = HashMap::new();
     let mut times_by_internal_name: HashMap<String, HashMap<String, String>> = HashMap::new();
     let (update_urls, mut failed) = get_unique_update_urls(version_groups, arena, registry_config);
     let cutoff_unix_seconds = age_cutoff_unix_seconds(minimum_release_age_minutes);
 
-    for update_url in update_urls {
+    for (pending, update_url) in update_urls {
       let permit = Arc::clone(&semaphore).acquire_owned().await;
       let client = Arc::clone(&client);
       let progress_bars = Arc::clone(&progress_bars);
 
       handles.push((
-        update_url.internal_name.clone(),
+        pending,
         spawn(async move {
           let _permit = permit;
           let progress_bar = progress_bars.add(ProgressBar::new_spinner());
@@ -84,28 +120,39 @@ impl RegistryUpdates {
       ));
     }
 
-    for (internal_name, handle) in handles {
-      match handle.await {
-        Ok(result) => match result {
-          Ok(package_meta) => {
-            let all_updates = updates_by_internal_name.entry(internal_name.clone()).or_default();
-            for version in package_meta.versions.iter() {
-              if !is_too_recent(version, &package_meta.times, cutoff_unix_seconds) {
-                all_updates.push(Specifier::new(version));
-              }
+    for (pending, handle) in handles {
+      let outcome = match handle.await {
+        Ok(Ok(package_meta)) => {
+          let all_updates = updates_by_internal_name.entry(pending.internal_name.clone()).or_default();
+          for version in package_meta.versions.iter() {
+            if !is_too_recent(version, &package_meta.times, cutoff_unix_seconds) {
+              all_updates.push(Specifier::new(version));
             }
-            times_by_internal_name.insert(internal_name.clone(), package_meta.times.clone());
           }
-          Err(err) => {
-            debug!("{err}");
-            failed.push(internal_name);
+          times_by_internal_name.insert(pending.internal_name.clone(), package_meta.times.clone());
+          continue;
+        }
+        Ok(Err(err)) => {
+          debug!("{err}");
+          match err {
+            RegistryError::HttpError { status, .. } => Outcome::Status(status),
+            RegistryError::FetchError { kind, .. } => Outcome::Transport(kind),
           }
-        },
+        }
         Err(err) => {
           debug!("{err}");
-          failed.push(internal_name);
+          Outcome::Transport(TransportKind::Other)
         }
-      }
+      };
+      failed.push(Failure {
+        internal_name: pending.internal_name,
+        package_name: pending.package_name,
+        reason: FailureReason::Sent {
+          host: pending.host,
+          outcome,
+          auth_source: pending.auth_source,
+        },
+      });
     }
 
     Self {
@@ -186,14 +233,14 @@ pub(crate) fn parse_rfc3339_to_unix_seconds(s: &str) -> Option<i64> {
 }
 
 /// Return a request for every dependency we should query the registry for
-/// updates, and the internal names of those no request may be sent for. We use
+/// updates, and a failure for each no request may be sent for. We use
 /// internal names in order to support dependency groups, where many
 /// dependencies can be aliased as one.
 fn get_unique_update_urls(
   version_groups: &[VersionGroup],
   arena: &[Instance],
   registry_config: &RegistryConfig,
-) -> (Vec<UpdateUrl>, Vec<String>) {
+) -> (Vec<(Pending, UpdateUrl)>, Vec<Failure>) {
   version_groups
     .iter()
     .filter_map(|group| group.get_update_urls(arena))
@@ -205,14 +252,26 @@ fn get_unique_update_urls(
          internal_name,
          package_name,
        }| match registry_config.request(&package_name) {
-        Ok((url, auth)) => Ok(UpdateUrl {
-          internal_name,
-          url,
-          auth: auth.map(|(auth, _)| auth.clone()),
-        }),
+        Ok((url, auth)) => Ok((
+          Pending {
+            internal_name: internal_name.clone(),
+            package_name,
+            host: host_port(&url),
+            auth_source: auth.map(|(_, source)| source.to_string()),
+          },
+          UpdateUrl {
+            internal_name,
+            url,
+            auth: auth.map(|(auth, _)| auth.clone()),
+          },
+        )),
         Err(err) => {
           debug!("'{internal_name}' is not requested: {err:?}");
-          Err(internal_name)
+          Err(Failure {
+            internal_name,
+            package_name,
+            reason: FailureReason::NotSent(err),
+          })
         }
       },
     )
