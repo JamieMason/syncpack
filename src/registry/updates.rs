@@ -14,7 +14,7 @@ use {
   log::debug,
   reqwest::StatusCode,
   std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -41,6 +41,8 @@ pub struct RegistryUpdates {
   pub times_by_internal_name: HashMap<String, HashMap<String, String>>,
   /// Every dependency which could not be looked up, once per name it is requested as
   pub failed: Vec<Failure>,
+  /// `host[:port]` of each registry which sent versions without a publish time for any of them, while a release age is set
+  pub untimed_hosts: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -96,6 +98,7 @@ impl RegistryUpdates {
     let mut handles: Vec<(Pending, FetchHandle)> = vec![];
     let mut updates_by_internal_name: HashMap<String, Vec<Rc<Specifier>>> = HashMap::new();
     let mut times_by_internal_name: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut untimed_hosts: BTreeSet<String> = BTreeSet::new();
     let (update_urls, mut failed) = get_unique_update_urls(version_groups, arena, registry_config);
     let cutoff_unix_seconds = age_cutoff_unix_seconds(minimum_release_age_minutes);
 
@@ -129,6 +132,11 @@ impl RegistryUpdates {
               all_updates.push(Specifier::new(version));
             }
           }
+          let is_untimed =
+            !package_meta.versions.is_empty() && !package_meta.versions.iter().any(|version| package_meta.times.contains_key(version));
+          if minimum_release_age_minutes > 0 && is_untimed {
+            untimed_hosts.insert(pending.host.clone());
+          }
           times_by_internal_name.insert(pending.internal_name.clone(), package_meta.times.clone());
           continue;
         }
@@ -159,6 +167,7 @@ impl RegistryUpdates {
       updates_by_internal_name,
       times_by_internal_name,
       failed,
+      untimed_hosts,
     }
   }
 }

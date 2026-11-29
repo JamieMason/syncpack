@@ -88,3 +88,90 @@ fn malformed_timestamp_keeps_version() {
   times.insert("1.0.0".to_string(), "not-a-date".to_string());
   assert!(!is_too_recent("1.0.0", &times, Some(0)));
 }
+
+/// Hosts whose responses carry no publish times, so `minimumReleaseAge` cannot be applied to them
+mod untimed_hosts {
+  use {
+    crate::test::{builder::TestBuilder, registry_client::MockFailure},
+    serde_json::json,
+    std::collections::{BTreeSet, HashMap},
+  };
+
+  const NPMRC: &str = "@acme:registry=https://acme.example:8443/npm/\n@corp:registry=https://corp.example/npm/\n";
+  const PUBLISHED: &str = "2020-01-01T00:00:00Z";
+
+  fn hosts(hosts: &[&str]) -> BTreeSet<String> {
+    hosts.iter().map(|host| host.to_string()).collect()
+  }
+
+  fn times(versions: &[&str]) -> HashMap<String, String> {
+    versions
+      .iter()
+      .map(|version| (version.to_string(), PUBLISHED.to_string()))
+      .collect()
+  }
+
+  /// `react` from the default registry, `@acme/ui` and `@acme/icons` from `acme.example:8443`, and
+  /// `@corp/ui` from `corp.example`, each with the versions 1.0.0 and 1.0.1 and no publish times
+  fn project(minimum_release_age: u64) -> TestBuilder {
+    let versions = json!(["1.0.0", "1.0.1"]);
+    TestBuilder::new()
+      .with_config(json!({"minimumReleaseAge": minimum_release_age}))
+      .with_package(json!({
+        "name": "a",
+        "version": "1.0.0",
+        "dependencies": {"react": "^1.0.0", "@acme/ui": "^1.0.0", "@acme/icons": "^1.0.0", "@corp/ui": "^1.0.0"}
+      }))
+      .with_registry_updates(json!({"react": versions, "@acme/ui": versions, "@acme/icons": versions, "@corp/ui": versions}))
+      .with_text_file(".npmrc", NPMRC)
+  }
+
+  async fn untimed_hosts(builder: TestBuilder) -> BTreeSet<String> {
+    builder.run_with_updates().await.1.expect("update fetches updates").untimed_hosts
+  }
+
+  #[tokio::test]
+  async fn every_host_whose_responses_have_no_times_is_recorded_once_and_a_host_with_times_is_not() {
+    let builder = project(60).with_registry_times("@corp/ui", times(&["1.0.0", "1.0.1"]));
+
+    // `@acme/ui` and `@acme/icons` share a host, which keeps its port
+    assert_eq!(untimed_hosts(builder).await, hosts(&["acme.example:8443", "registry.npmjs.org"]));
+  }
+
+  #[tokio::test]
+  async fn times_for_no_version_the_response_lists_are_no_times() {
+    let builder = project(60)
+      .with_registry_times("react", times(&["created", "modified", "9.9.9"]))
+      .with_registry_times("@acme/ui", times(&["1.0.0"]))
+      .with_registry_times("@acme/icons", times(&["1.0.0"]))
+      .with_registry_times("@corp/ui", times(&["1.0.0"]));
+
+    assert_eq!(untimed_hosts(builder).await, hosts(&["registry.npmjs.org"]));
+  }
+
+  #[tokio::test]
+  async fn a_response_with_no_versions_has_nothing_to_enforce_so_its_host_is_not_recorded() {
+    let builder = TestBuilder::new()
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"react": "^1.0.0"}}))
+      .with_registry_updates(json!({"react": []}));
+
+    assert_eq!(untimed_hosts(builder).await, hosts(&[]));
+  }
+
+  #[tokio::test]
+  async fn no_host_is_recorded_when_the_release_age_is_zero() {
+    assert_eq!(untimed_hosts(project(0)).await, hosts(&[]));
+  }
+
+  #[tokio::test]
+  async fn a_request_which_failed_records_no_host() {
+    let builder = project(60)
+      .with_registry_times("react", times(&["1.0.0"]))
+      .with_registry_times("@corp/ui", times(&["1.0.0"]))
+      .with_registry_failure("@acme/ui", MockFailure::Status(404))
+      .with_registry_failure("@acme/icons", MockFailure::Status(404));
+
+    assert_eq!(untimed_hosts(builder).await, hosts(&[]));
+  }
+}

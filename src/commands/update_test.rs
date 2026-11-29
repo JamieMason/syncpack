@@ -317,6 +317,7 @@ mod apply {
       updates_by_internal_name: Default::default(),
       times_by_internal_name: Default::default(),
       failed: vec![],
+      untimed_hosts: Default::default(),
     });
     update::run(ctx, updates, &disk, &tui)
   }
@@ -1530,5 +1531,98 @@ mod failure_output {
     assert_eq!(output.failures.len(), 1, "{:?}", output.failures);
     assert_eq!(output.log[..1], output.warnings[..]);
     assert!(output.log.contains(&output.failures[0]), "{:?}", output.log);
+  }
+}
+
+/// What `update` says about registries which send no publish times, so `minimumReleaseAge` cannot be applied
+mod untimed_host_lines {
+  use {
+    crate::{
+      commands::update::{self, render_untimed_hosts},
+      context::Context,
+      errors::SyncpackError,
+      test::{builder::TestBuilder, log_capture::capture, mock_disk::MockDiskIo, mock_tui::MockTui},
+    },
+    log::Level,
+    serde_json::json,
+    std::collections::BTreeSet,
+  };
+
+  /// The bare token is a config warning, which the lines must follow
+  const ACME_NPMRC: &str = "@acme:registry=https://acme.example:8443/npm/\n_authToken=bare-token-4c8e\n";
+  const ACME_HOST: &str = "acme.example:8443";
+  const NPM_HOST: &str = "registry.npmjs.org";
+
+  fn warning(host: &str) -> (Level, String) {
+    (
+      Level::Warn,
+      format!("minimumReleaseAge is not enforced for packages from {host}: it sends no publish times"),
+    )
+  }
+
+  #[test]
+  fn control_characters_in_a_host_are_replaced() {
+    let hosts = BTreeSet::from(["evil\u{1b}[31m.example\r\n\u{9b}".to_string()]);
+
+    assert_eq!(render_untimed_hosts(&hosts), vec![warning("evil?[31m.example???")]);
+  }
+
+  /// `react` is outdated when `react_versions` has a newer one, and `@acme/ui` comes from `ACME_HOST`
+  fn project(react_versions: &[&str]) -> TestBuilder {
+    TestBuilder::new()
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_package(json!({
+        "name": "a",
+        "version": "1.0.0",
+        "dependencies": {"react": "^1.0.0", "@acme/ui": "^1.0.0"}
+      }))
+      .with_registry_updates(json!({"react": react_versions, "@acme/ui": ["1.0.0"]}))
+      .with_text_file(".npmrc", ACME_NPMRC)
+  }
+
+  /// What `update::run` returns and logs, in order
+  async fn run(
+    builder: TestBuilder,
+    tui: MockTui,
+    check: bool,
+    interactive: bool,
+  ) -> (Result<Context, SyncpackError>, Vec<(Level, String)>) {
+    let (mut ctx, updates) = builder.run_with_updates().await;
+    ctx.config.cli.check = check;
+    ctx.config.cli.interactive = interactive;
+    ctx.config.cli.dry_run = true;
+    let updates = updates.expect("update fetches updates");
+    capture(|| update::run(ctx, updates, &MockDiskIo::new(), &tui))
+  }
+
+  #[tokio::test]
+  async fn the_lines_are_printed_once_straight_after_the_config_warning_whatever_the_mode() {
+    // (label, tui, check, interactive, expected outcome)
+    let rows = [
+      ("apply", MockTui::select_all(), false, false, "ok"),
+      ("check", MockTui::select_all(), true, false, "issues found"),
+      ("cancelled pick", MockTui::cancel(), false, true, "cancelled"),
+    ];
+    for (label, tui, check, interactive, expected) in rows {
+      let (result, log) = run(project(&["1.0.0", "1.0.1"]), tui, check, interactive).await;
+
+      let outcome = match &result {
+        Ok(_) => "ok",
+        Err(SyncpackError::IssuesFound) => "issues found",
+        Err(SyncpackError::Cancelled) => "cancelled",
+        Err(_) => "another error",
+      };
+      assert_eq!(outcome, expected, "{label}");
+      assert_eq!(log[1..3], [warning(ACME_HOST), warning(NPM_HOST)], "{label}: {log:?}");
+      assert_eq!(log.iter().filter(|(level, _)| *level == Level::Warn).count(), 3, "{label}: {log:?}");
+    }
+  }
+
+  #[tokio::test]
+  async fn the_lines_are_not_an_issue_so_check_passes_when_nothing_is_outdated() {
+    let (result, log) = run(project(&["1.0.0"]), MockTui::select_all(), true, false).await;
+
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert!(log.contains(&warning(NPM_HOST)), "{log:?}");
   }
 }

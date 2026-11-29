@@ -17,6 +17,7 @@ use {
   itertools::Itertools,
   log::{Level, info, log, warn},
   reqwest::StatusCode,
+  std::collections::BTreeSet,
 };
 
 #[cfg(test)]
@@ -154,6 +155,15 @@ pub fn render_warnings(warnings: &[ConfigWarning]) -> Vec<(Level, String)> {
     .collect()
 }
 
+/// One line per registry host `minimumReleaseAge` could not be applied to
+pub fn render_untimed_hosts(hosts: &BTreeSet<String>) -> Vec<(Level, String)> {
+  hosts
+    .iter()
+    .map(|host| format!("minimumReleaseAge is not enforced for packages from {host}: it sends no publish times"))
+    .map(|line| (Level::Warn, printable(&line)))
+    .collect()
+}
+
 /// One line per package which could not be looked up, by name
 pub fn render_failures(failures: &[Failure], registry_config: &RegistryConfig) -> Vec<(Level, String)> {
   failures
@@ -242,6 +252,7 @@ fn print(lines: Vec<(Level, String)>) {
 
 pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &D, tui: &dyn Tui) -> Result<Context, SyncpackError> {
   print(render_warnings(&ctx.config_warnings));
+  print(render_untimed_hosts(&registry_updates.untimed_hosts));
   let failures = render_failures(&registry_updates.failed, &ctx.registry_config);
   let auth_failed = registry_updates.failed.iter().any(|failure| is_auth_failure(&failure.reason));
   let now = update_row::unix_now();
