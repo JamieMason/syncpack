@@ -2,6 +2,7 @@
 #[path = "config_test.rs"]
 mod config_test;
 mod npmrc;
+mod yarnrc;
 
 use {
   crate::{
@@ -89,11 +90,13 @@ pub struct ConfigWarning {
   pub message: String,
 }
 
-/// An rc file exists but cannot be read
+/// An rc file exists but cannot be read or parsed
 #[derive(Debug, Error)]
 pub enum LoadError {
   #[error("Failed to read {}\n\n{source}", .path.display())]
   Read { path: PathBuf, source: DiskIoError },
+  #[error("Failed to parse {path}\n\n{reason}")]
+  Parse { path: String, reason: String },
 }
 
 #[derive(Debug)]
@@ -200,7 +203,7 @@ impl ScopeRoute {
 }
 
 impl RegistryConfig {
-  /// Reads the npm config, which Yarn also follows; Bun and pnpm get the default config
+  /// Reads the npm config, which Yarn classic also follows, or Yarn Berry's `.yarnrc.yml` files; Bun and pnpm get the default config
   pub fn load(
     io: &impl DiskIo,
     env: &Env,
@@ -208,7 +211,10 @@ impl RegistryConfig {
     cwd: &Path,
   ) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
     match package_manager {
-      PackageManager::Npm | PackageManager::Yarn | PackageManager::Unknown => load_npm(io, env, cwd, package_manager),
+      PackageManager::Npm | PackageManager::Unknown => load_npm(io, env, cwd, package_manager),
+      // Only Yarn Berry reads `.yarnrc.yml`, so without one this is Yarn classic
+      PackageManager::Yarn if !io.path_exists(&cwd.join(".yarnrc.yml")) => load_npm(io, env, cwd, package_manager),
+      PackageManager::Yarn => load_yarn(io, env, cwd),
       PackageManager::Bun | PackageManager::Pnpm => Ok((RegistryConfig::default(), vec![])),
     }
   }
@@ -337,6 +343,28 @@ fn load_npm(
       warnings.extend(npm_warnings);
       config.withheld_keys = withheld;
       (config, warnings)
+    })
+}
+
+/// Yarn Berry's layers, nearer winning per key: the home file, each ancestor of `cwd` from the root down, then `cwd`'s own
+fn load_yarn(io: &impl DiskIo, env: &Env, cwd: &Path) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
+  let nearest_first: Vec<PathBuf> = cwd.ancestors().map(|dir| dir.join(".yarnrc.yml")).collect();
+  let home_rc = env.home().map(|home| Path::new(home).join(".yarnrc.yml"));
+  // Only the home file is the user's own, wherever else it is also reached
+  let trusted = |path: &Path| home_rc.as_deref().is_some_and(|home_rc| same_path(path, home_rc));
+  home_rc
+    .iter()
+    .cloned()
+    .chain(nearest_first.into_iter().rev())
+    .map(|path| read_rc(io, &path).map(|file| file.map(|(source, text)| (source, text, trusted(&path)))))
+    .collect::<Result<Vec<_>, _>>()
+    .and_then(|files| {
+      let layers: Vec<(&str, &str, bool)> = files
+        .iter()
+        .flatten()
+        .map(|(source, text, trusted)| (source.as_str(), text.as_str(), *trusted))
+        .collect();
+      yarnrc::derive(&layers, env).map_err(|(path, reason)| LoadError::Parse { path, reason })
     })
 }
 

@@ -74,6 +74,47 @@ fn get_ignore_case_skips_empty_values_before_choosing() {
 }
 
 #[test]
+fn get_any_case_matches_any_case_on_every_os() {
+  for os in ["linux", "macos", "windows"] {
+    let env = Env::from_pairs(os, [("yarn_npm_auth_token", "t")]);
+    for query in ["YARN_NPM_AUTH_TOKEN", "yarn_npm_auth_token", "Yarn_Npm_Auth_Token"] {
+      assert_eq!(env.get_any_case(query), Some("t"), "{os} {query}");
+    }
+    assert_eq!(env.get_any_case("YARN_NPM_AUTH_IDENT"), None, "{os}");
+  }
+}
+
+#[test]
+fn get_any_case_keeps_an_empty_value() {
+  for os in ["linux", "macos", "windows"] {
+    let env = Env::from_pairs(os, [("yarn_npm_auth_token", "")]);
+    assert_eq!(env.get_any_case("YARN_NPM_AUTH_TOKEN"), Some(""), "{os}");
+  }
+}
+
+#[test]
+fn get_any_case_prefers_the_exact_name_even_when_it_is_empty() {
+  let rows = [
+    (
+      "exact beats other spellings",
+      vec![("yarn_npm_auth_token", "lower"), ("YARN_NPM_AUTH_TOKEN", "exact")],
+      Some("exact"),
+    ),
+    (
+      "empty exact beats a set spelling",
+      vec![("yarn_npm_auth_token", "lower"), ("YARN_NPM_AUTH_TOKEN", "")],
+      Some(""),
+    ),
+  ];
+  for os in ["linux", "macos", "windows"] {
+    for (label, pairs, expected) in &rows {
+      let env = Env::from_pairs(os, pairs.clone());
+      assert_eq!(env.get_any_case("YARN_NPM_AUTH_TOKEN"), *expected, "{os} {label}");
+    }
+  }
+}
+
+#[test]
 fn home_is_home_then_userprofile_and_never_empty() {
   let rows = [
     ("HOME only", vec![("HOME", "/h")], Some("/h")),

@@ -36,14 +36,21 @@ impl Env {
   /// Exact name, except on Windows where names ignore case; an empty value is still a value
   pub fn get(&self, name: &str) -> Option<&str> {
     match self.os == "windows" {
-      // Windows names are unique ignoring case, so the first match is the only one
-      true => self
+      // Windows names are unique ignoring case, so any-case lookup finds the only one
+      true => self.get_any_case(name),
+      false => self.vars.get(name).map(String::as_str),
+    }
+  }
+
+  /// Yarn's `YARN_*` lookup on every OS: the exact name, else the first name matching ignoring case; an empty value is still a value
+  pub fn get_any_case(&self, name: &str) -> Option<&str> {
+    self.vars.get(name).map(String::as_str).or_else(|| {
+      self
         .vars
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.as_str()),
-      false => self.vars.get(name).map(String::as_str),
-    }
+        .map(|(_, value)| value.as_str())
+    })
   }
 
   /// npm's `npm_config_*` lookup: any case, empty values skipped, and the all-lowercase name wins when several match

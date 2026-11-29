@@ -1520,6 +1520,148 @@ fn yarn_classic_treats_its_exported_default_registry_as_unset() {
 }
 
 #[test]
+fn yarn_berry_routes_by_yarnrc_yml_and_never_reads_npmrc_or_npm_config_registry() {
+  let mut disk = MockDiskIo::new();
+  let rc = "registry=https://rc.example/\n@s:registry=https://scope.example/\n//rc.example/:_authToken=tok\n";
+  disk.add_file("project/.yarnrc.yml", "npmRegistryServer: \"https://berry.example\"\n".to_string());
+  disk.add_file("project/.npmrc", rc.to_string());
+  disk.add_file("home/.npmrc", rc.to_string());
+  disk.fail_read_at("project/.npmrc");
+  disk.fail_read_at("home/.npmrc");
+  let home = dir_text(&disk, "home");
+  let pairs = [("HOME", home.as_str()), ("NPM_CONFIG_REGISTRY", "https://env.example/")];
+
+  let (config, warnings) = try_load(&disk, PackageManager::Yarn, &pairs).expect("an unreadable .npmrc must not be read");
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://berry.example/pkg"));
+  assert_eq!(sent(&config, "@s/pkg"), sent_without_auth("https://berry.example/@s%2fpkg"));
+  assert!(config.auth.is_empty());
+  assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+pub(crate) const BERRY_MARKER: &str = "nodeLinker: node-modules\n";
+
+fn yarnrc_server(registry: &str) -> String {
+  format!("npmRegistryServer: \"{registry}\"\n")
+}
+
+#[test]
+fn a_comment_only_yarnrc_still_marks_yarn_berry_and_loads_with_defaults() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("project/.yarnrc.yml", "# nothing\n".to_string());
+
+  let (config, warnings) = try_load(&disk, PackageManager::Yarn, &[]).expect("config should load");
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://registry.yarnpkg.com/pkg"));
+  assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn yarnrc_files_outside_the_working_directory_do_not_make_yarn_berry() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("home/.yarnrc.yml", yarnrc_server("https://home.example"));
+  disk.add_file(".yarnrc.yml", yarnrc_server("https://ancestor.example"));
+  disk.add_file("project/.npmrc", "registry=https://project.example/\n".to_string());
+  let home = dir_text(&disk, "home");
+
+  let (config, _) = try_load(&disk, PackageManager::Yarn, &[("HOME", home.as_str())]).expect("config should load");
+
+  assert_eq!(sent(&config, "pkg"), sent_without_auth("https://project.example/pkg"));
+}
+
+#[test]
+fn ancestor_yarnrc_files_sit_between_the_home_file_and_the_project_file_farthest_first() {
+  let parent = disk_parent_dir();
+  let mut disk = MockDiskIo::new();
+  let scoped = |scope: &str, registry: &str| format!("npmScopes:\n  {scope}:\n    npmRegistryServer: \"{registry}\"\n");
+  disk.add_file(
+    "home/.yarnrc.yml",
+    yarnrc_server("https://home.example") + &scoped("acme", "https://home-acme.example"),
+  );
+  disk.add_file(
+    &parent.join(".yarnrc.yml").display().to_string(),
+    yarnrc_server("https://parent.example") + &scoped("beta", "https://parent-beta.example"),
+  );
+  disk.add_file(
+    ".yarnrc.yml",
+    yarnrc_server("https://ancestor.example") + &scoped("beta", "https://ancestor-beta.example"),
+  );
+  disk.add_file("project/.yarnrc.yml", scoped("gamma", "https://project-gamma.example"));
+  let home = dir_text(&disk, "home");
+
+  let (config, _) = try_load(&disk, PackageManager::Yarn, &[("HOME", home.as_str())]).expect("config should load");
+
+  let rows = [
+    (
+      "nearer ancestor beats farther ancestor and home",
+      "react",
+      "https://ancestor.example/react",
+    ),
+    (
+      "nearer ancestor beats a farther one per key",
+      "@beta/ui",
+      "https://ancestor-beta.example/@beta%2fui",
+    ),
+    ("home key nobody overrides", "@acme/ui", "https://home-acme.example/@acme%2fui"),
+    ("project key", "@gamma/ui", "https://project-gamma.example/@gamma%2fui"),
+  ];
+  for (label, name, url) in rows {
+    assert_eq!(resolved_url(&config, name), Ok(url.to_string()), "{label}");
+  }
+}
+
+#[test]
+fn a_home_directory_in_the_ancestor_chain_keeps_its_ancestor_precedence() {
+  let parent = disk_parent_dir();
+  let mut disk = MockDiskIo::new();
+  disk.add_file(
+    &parent.join(".yarnrc.yml").display().to_string(),
+    yarnrc_server("https://parent.example"),
+  );
+  disk.add_file(".yarnrc.yml", yarnrc_server("https://home.example"));
+  disk.add_file("project/.yarnrc.yml", BERRY_MARKER.to_string());
+  let home = disk.root().display().to_string();
+
+  let (config, _) = try_load(&disk, PackageManager::Yarn, &[("HOME", home.as_str())]).expect("config should load");
+
+  assert_eq!(resolved_url(&config, "react"), Ok("https://home.example/react".to_string()));
+}
+
+/// The mock root's parent, which is an ancestor of the working directory but not under the root
+fn disk_parent_dir() -> std::path::PathBuf {
+  MockDiskIo::new().root().parent().expect("the mock root has a parent").to_path_buf()
+}
+
+#[test]
+fn a_yarnrc_that_cannot_be_read_or_parsed_stops_loading_with_an_error_naming_it() {
+  let locations = ["home/.yarnrc.yml", ".yarnrc.yml", "project/.yarnrc.yml"];
+  #[rustfmt::skip]
+  let broken = [
+    ("syntax error", Some("npmRegistryServer: [a")),
+    ("unreadable file", None),
+  ];
+  for location in locations {
+    for (label, text) in broken {
+      let mut disk = MockDiskIo::new();
+      for path in locations {
+        disk.add_file(path, BERRY_MARKER.to_string());
+      }
+      match text {
+        Some(text) => disk.add_file(location, text.to_string()),
+        None => disk.fail_read_at(location),
+      }
+      let home = dir_text(&disk, "home");
+
+      let error = try_load(&disk, PackageManager::Yarn, &[("HOME", home.as_str())]).expect_err(label);
+
+      let named = disk.root().join(location).display().to_string();
+      assert!(error.contains(&named), "{location}, {label}: {error}");
+      assert!(!error.contains("tok-corp"), "{location}, {label}: {error}");
+    }
+  }
+}
+
+#[test]
 fn env_vars_in_auth_keys_values_and_registries_are_expanded_in_the_user_file() {
   let rows = [
     (
