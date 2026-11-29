@@ -216,12 +216,17 @@ fn failure_line(
         .as_ref()
         .map_or_else(|| "(no auth sent)".to_string(), |source| format!("(auth from {source})"));
       let line = format!("{name}: {what} {host} {auth}");
-      let placeholder = (is_auth_failure(reason) && auth_source.is_none())
+      let auth_failed = is_auth_failure(reason);
+      let unscoped = auth_failed.then(|| registry_config.withheld_auth(package_name)).flatten();
+      let placeholder = (auth_failed && auth_source.is_none())
         .then(|| registry_config.withheld_placeholder(package_name))
         .flatten();
-      match placeholder {
-        Some(source) => format!("{line} - {}", placeholder_fix(source)),
-        None => line,
+      match (unscoped, placeholder) {
+        (Some(source), _) => {
+          format!("{line} - credentials from {source} are not sent to unscoped packages while npmAlwaysAuth is not true for this registry")
+        }
+        (None, Some(source)) => format!("{line} - {}", placeholder_fix(source)),
+        (None, None) => line,
       }
     }
   }
@@ -229,9 +234,14 @@ fn failure_line(
 
 /// Where credentials a project file names by placeholder must move to be sent
 fn placeholder_fix(source: &str) -> String {
-  format!(
-    "credentials in {source} hold ${{}}, which syncpack does not expand in a project file: move them to ~/.npmrc or point NPM_CONFIG_USERCONFIG at that file"
-  )
+  match source {
+    _ if source.ends_with(".yarnrc.yml") => format!(
+      "credentials in {source} hold ${{}}, which syncpack does not expand there: put them under npmRegistries in ~/.yarnrc.yml, or set YARN_NPM_REGISTRY_SERVER and YARN_NPM_AUTH_TOKEN"
+    ),
+    _ => format!(
+      "credentials in {source} hold ${{}}, which syncpack does not expand in a project file: move them to ~/.npmrc or point NPM_CONFIG_USERCONFIG at that file"
+    ),
+  }
 }
 
 /// The registry refused the request, or the credentials it needs would not be sent

@@ -36,6 +36,8 @@ pub struct RegistryConfig {
   /// Keyed by the scope with its `@`, such as `@acme`
   pub scopes: BTreeMap<String, ScopeRoute>,
   pub auth: Vec<AuthEntry>,
+  /// Whether unscoped names get credentials; Yarn Berry sends them only with `npmAlwaysAuth`
+  pub unscoped_auth: bool,
   /// Credential key prefixes, each with its file, kept from an untrusted project file because they held a placeholder
   pub withheld_keys: Vec<(String, String)>,
 }
@@ -152,6 +154,7 @@ impl Default for RegistryConfig {
       },
       scopes: BTreeMap::new(),
       auth: vec![],
+      unscoped_auth: true,
       withheld_keys: vec![],
     }
   }
@@ -233,18 +236,15 @@ impl RegistryConfig {
   }
 
   pub fn request(&self, name: &str) -> Result<(Url, Option<SourcedAuth<'_>>), RequestError> {
-    self.resolve(name).and_then(|url| {
-      let auth = self.auth_for(name, &url);
-      match auth {
-        Some((_, source)) if url.scheme() != "https" && !is_localhost(&url) => Err(RequestError::InsecureAuth {
-          source: source.to_string(),
-        }),
-        Some((auth, source)) if auth.header_value().is_err() => Err(RequestError::UnusableAuth {
-          source: source.to_string(),
-        }),
-        _ => Ok((url, auth)),
-      }
-    })
+    self.request_sending(name, self.unscoped_auth || name.starts_with('@'))
+  }
+
+  /// The source of the credentials `request` keeps from the unscoped `name`, as Yarn does without `npmAlwaysAuth`
+  pub fn withheld_auth(&self, name: &str) -> Option<&str> {
+    let withheld = !self.unscoped_auth && !name.starts_with('@');
+    withheld
+      .then(|| self.request_sending(name, true).ok()?.1.map(|(_, source)| source))
+      .flatten()
   }
 
   /// The untrusted project file whose credentials for the url `name` resolves to were withheld for holding a placeholder
@@ -256,6 +256,22 @@ impl RegistryConfig {
         .iter()
         .find(|(key, _)| walk.contains(key))
         .map(|(_, source)| source.as_str())
+    })
+  }
+
+  /// `request`, with the credentials of the route kept or dropped as `send_auth` says
+  fn request_sending(&self, name: &str, send_auth: bool) -> Result<(Url, Option<SourcedAuth<'_>>), RequestError> {
+    self.resolve(name).and_then(|url| {
+      let auth = self.auth_for(name, &url).filter(|_| send_auth);
+      match auth {
+        Some((_, source)) if url.scheme() != "https" && !is_localhost(&url) => Err(RequestError::InsecureAuth {
+          source: source.to_string(),
+        }),
+        Some((auth, source)) if auth.header_value().is_err() => Err(RequestError::UnusableAuth {
+          source: source.to_string(),
+        }),
+        _ => Ok((url, auth)),
+      }
     })
   }
 

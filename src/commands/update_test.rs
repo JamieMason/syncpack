@@ -629,6 +629,37 @@ mod registry_routing {
   }
 
   #[tokio::test]
+  async fn yarn_berry_routes_by_yarnrc_yml_with_scope_tokens_from_the_env_and_ignores_the_npmrc() {
+    // The home file is the user's own, so it can name variables to send; a project file cannot
+    let home_dir = TestBuilder::root().join("home");
+    let yarnrc = "npmRegistryServer: \"https://mirror.example\"\n\
+                  npmScopes:\n  acme:\n    npmRegistryServer: \"https://corp.example/npm\"\n    npmAuthToken: \"${CORP_TOKEN}\"\n";
+    let builder = project()
+      .with_yarn_package_manager()
+      .with_env(Env::from_pairs(
+        "linux",
+        [("CORP_TOKEN", "T".to_string()), ("HOME", home_dir.display().to_string())],
+      ))
+      .with_text_file(home_dir.join(".yarnrc.yml"), yarnrc)
+      .with_text_file(".yarnrc.yml", "nodeLinker: node-modules\n")
+      .with_text_file(
+        ".npmrc",
+        "registry=https://npmrc.example/\n//npmrc.example/:_authToken=NPMRC-TOKEN\n",
+      );
+
+    let (requests, failed) = run_update(builder).await;
+
+    assert_eq!(
+      requests,
+      vec![
+        request("https://corp.example/npm/@acme%2fui", Some("Bearer T")),
+        request("https://mirror.example/react", None),
+      ]
+    );
+    assert!(failed.is_empty(), "{failed:?}");
+  }
+
+  #[tokio::test]
   async fn the_env_given_to_syncpack_reaches_the_config_loader() {
     let env = Env::from_pairs("linux", [("NPM_CONFIG_REGISTRY", "https://env.example/")]);
 
@@ -772,6 +803,10 @@ mod failure_lines {
 
   fn npmrc() -> String {
     TestBuilder::root().join(".npmrc").display().to_string()
+  }
+
+  fn yarnrc() -> String {
+    TestBuilder::root().join(".yarnrc.yml").display().to_string()
   }
 
   fn project(dependencies: Value) -> TestBuilder {
@@ -932,6 +967,20 @@ mod failure_lines {
   #[tokio::test]
   async fn a_package_whose_credentials_cannot_be_a_header_value_names_where_they_came_from_and_never_the_host_or_token() {
     let npmrc_text = |token: &str| format!("@acme:registry=https://corp.example/npm/\n//corp.example/npm/:_authToken={token}\n");
+    let yarnrc_text = "npmRegistryServer: \"https://mirror.example\"\nnpmScopes:\n  acme:\n    \
+                       npmRegistryServer: \"https://corp.example/npm\"\n    npmAuthToken: \"${NPM_TOKEN}\"\n";
+    // The user's own file, as a project file cannot name a variable to send
+    let home_dir = TestBuilder::root().join("home");
+    let home_yarnrc = home_dir.join(".yarnrc.yml").display().to_string();
+    let newline = || {
+      Env::from_pairs(
+        "linux",
+        [
+          ("NPM_TOKEN", "tok-secret-5b3\n".to_string()),
+          ("HOME", home_dir.display().to_string()),
+        ],
+      )
+    };
     let rows = [
       (
         "an .npmrc token from a variable which ends in a newline",
@@ -948,6 +997,15 @@ mod failure_lines {
         "an .npmrc token holding a delete character",
         project(json!({"@acme/ui": "^1.0.0"})).with_text_file(".npmrc", &npmrc_text("tok-secret-5b3\u{7f}")),
         npmrc(),
+      ),
+      (
+        "a Yarn Berry scope token from a variable which ends in a newline",
+        project(json!({"@acme/ui": "^1.0.0"}))
+          .with_yarn_package_manager()
+          .with_env(newline())
+          .with_text_file(home_dir.join(".yarnrc.yml"), yarnrc_text)
+          .with_text_file(".yarnrc.yml", "nodeLinker: node-modules\n"),
+        home_yarnrc.clone(),
       ),
     ];
     for (label, builder, source) in rows {
@@ -998,6 +1056,171 @@ mod failure_lines {
         .collect();
 
       assert_eq!(lines, expected, "{failed:?}");
+    }
+  }
+
+  // Yarn sends the credentials of its default registry to unscoped names only with `npmAlwaysAuth`:
+  // https://github.com/yarnpkg/berry/blob/62edcb0e2f62c93b7b2ec2ef6a79edeaf2e06b3c/packages/plugin-npm/sources/npmHttpUtils.ts
+  #[tokio::test]
+  async fn an_unscoped_package_refused_without_the_credentials_yarn_keeps_from_it_names_where_they_are_set() {
+    let yarnrc = yarnrc();
+    let hint = format!("credentials from {yarnrc} are not sent to unscoped packages while npmAlwaysAuth is not true for this registry");
+    let auth = format!("(auth from {yarnrc})");
+    let https = |extra: &str| format!("npmRegistryServer: \"https://private.example/npm\"\nnpmAuthToken: tok-4c8e\n{extra}");
+    let rows = [
+      (
+        "unscoped 401",
+        "react",
+        MockFailure::Status(401),
+        https(""),
+        format!("react: 401 from private.example (no auth sent) - {hint}"),
+      ),
+      (
+        "unscoped 403",
+        "react",
+        MockFailure::Status(403),
+        https(""),
+        format!("react: 403 from private.example (no auth sent) - {hint}"),
+      ),
+      (
+        "unscoped 404",
+        "react",
+        MockFailure::Status(404),
+        https(""),
+        "react: 404 from private.example (no auth sent)".to_string(),
+      ),
+      (
+        "unscoped 500",
+        "react",
+        MockFailure::Status(500),
+        https(""),
+        "react: 500 from private.example (no auth sent)".to_string(),
+      ),
+      (
+        "unscoped connect failure",
+        "react",
+        MockFailure::Transport(TransportKind::Connect),
+        https(""),
+        "react: could not connect to private.example (no auth sent)".to_string(),
+      ),
+      (
+        "scoped 401, which got the credentials",
+        "@acme/ui",
+        MockFailure::Status(401),
+        https(""),
+        format!("@acme/ui: 401 from private.example {auth}"),
+      ),
+    ];
+    for (label, name, failure, yarnrc_text, expected) in rows {
+      let mut dependencies = json!({});
+      dependencies[name] = json!("^1.0.0");
+      let builder = project(dependencies)
+        .with_yarn_package_manager()
+        .with_text_file(".yarnrc.yml", &yarnrc_text)
+        .with_registry_failure(name, failure);
+
+      assert_eq!(lines(builder).await, vec![expected], "{label}");
+    }
+  }
+
+  // The flag can sit in another file or in the environment, so the hint names only where the credentials come from
+  #[tokio::test]
+  async fn the_hint_names_the_file_of_the_credentials_whatever_file_or_variable_turns_always_auth_off() {
+    let home_dir = TestBuilder::root().join("home");
+    let home_yarnrc = home_dir.join(".yarnrc.yml").display().to_string();
+    let home_env = || Env::from_pairs("linux", [("HOME", home_dir.display().to_string())]);
+    let with_always_auth = |url: &str| format!("npmRegistryServer: \"{url}\"\nnpmAuthToken: tok-4c8e\nnpmAlwaysAuth: true\n");
+    let hint = |source: &str| {
+      format!("credentials from {source} are not sent to unscoped packages while npmAlwaysAuth is not true for this registry")
+    };
+    let rows = [
+      (
+        "on in the home file and off in the project file, on localhost",
+        project(json!({"react": "^1.0.0"}))
+          .with_env(home_env())
+          .with_text_file(home_dir.join(".yarnrc.yml"), &with_always_auth("http://127.0.0.1:4873"))
+          .with_text_file(".yarnrc.yml", "npmAlwaysAuth: false\n"),
+        format!("react: 401 from 127.0.0.1:4873 (no auth sent) - {}", hint(&home_yarnrc)),
+      ),
+      (
+        "on in the home file and off in the project file, on https",
+        project(json!({"react": "^1.0.0"}))
+          .with_env(home_env())
+          .with_text_file(home_dir.join(".yarnrc.yml"), &with_always_auth("https://private.example/npm"))
+          .with_text_file(".yarnrc.yml", "npmAlwaysAuth: false\n"),
+        format!("react: 401 from private.example (no auth sent) - {}", hint(&home_yarnrc)),
+      ),
+      (
+        "on in the project file and off in the environment",
+        project(json!({"react": "^1.0.0"}))
+          .with_env(Env::from_pairs("linux", [("YARN_NPM_ALWAYS_AUTH", "false")]))
+          .with_text_file(".yarnrc.yml", &with_always_auth("https://private.example/npm")),
+        format!("react: 401 from private.example (no auth sent) - {}", hint(&yarnrc())),
+      ),
+    ];
+    for (label, builder, expected) in rows {
+      let builder = builder
+        .with_yarn_package_manager()
+        .with_registry_failure("react", MockFailure::Status(401));
+
+      assert_eq!(lines(builder).await, vec![expected], "{label}");
+    }
+  }
+
+  #[tokio::test]
+  async fn no_hint_is_given_when_the_credentials_could_not_be_sent_even_with_always_auth() {
+    let yarnrc_text = "npmRegistryServer: \"https://private.example/npm\"\nnpmAuthToken: \"tok-ctl\\x01-9\"\n";
+    let builder = project(json!({"react": "^1.0.0"}))
+      .with_yarn_package_manager()
+      .with_text_file(".yarnrc.yml", yarnrc_text)
+      .with_registry_failure("react", MockFailure::Status(401));
+
+    let lines = lines(builder).await;
+
+    assert_eq!(lines, vec!["react: 401 from private.example (no auth sent)".to_string()]);
+    assert!(!lines.join("\n").contains("tok-ctl"), "{lines:?}");
+  }
+
+  // The hint depends on the package which was requested, not on the name of the group its dependency is aliased as
+  #[tokio::test]
+  async fn the_hint_follows_the_package_name_not_the_dependency_group_alias_it_was_requested_for() {
+    let yarnrc = yarnrc();
+    let yarnrc_text = "npmRegistryServer: \"https://private.example/npm\"\nnpmAuthToken: tok-4c8e\n";
+    let rows = [
+      (
+        "a scoped alias of an unscoped package, whose credentials were withheld",
+        "@acme/stack",
+        "react",
+        "@acme/stack (react): 401 from private.example (no auth sent)".to_string(),
+        true,
+      ),
+      (
+        "an unscoped alias of a scoped package, which was sent the credentials",
+        "stack",
+        "@acme/ui",
+        format!("stack (@acme/ui): 401 from private.example (auth from {yarnrc})"),
+        false,
+      ),
+    ];
+    for (label, alias, package_name, line, hinted) in rows {
+      let mut dependencies = json!({});
+      dependencies[package_name] = json!("^1.0.0");
+      let builder = project(dependencies)
+        .with_config(json!({"dependencyGroups": [{"aliasName": alias, "dependencies": [package_name]}]}))
+        .with_yarn_package_manager()
+        .with_text_file(".yarnrc.yml", yarnrc_text)
+        .with_registry_failure(alias, MockFailure::Status(401));
+
+      let lines = lines(builder).await;
+
+      // Only whether there is a hint, and where the credentials are from, matter here; its wording is pinned elsewhere
+      match hinted {
+        true => assert!(
+          lines.len() == 1 && lines[0].starts_with(&format!("{line} - ")) && lines[0].contains(&yarnrc),
+          "{label}: {lines:?}"
+        ),
+        false => assert_eq!(lines, vec![line], "{label}"),
+      }
     }
   }
 
@@ -1065,6 +1288,62 @@ mod failure_lines {
     }
   }
 
+  // A project `.yarnrc.yml` never expands `${}` in credentials, so a refused package is told how to get them sent
+  #[tokio::test]
+  async fn an_unauthorised_package_whose_credentials_were_withheld_from_the_project_yarnrc_names_the_user_file_fix() {
+    let server = "npmRegistryServer: \"https://private.example/npm\"\n";
+    let top = format!("{server}npmAuthToken: \"${{TOK}}\"\n");
+    let top_always = format!("{top}npmAlwaysAuth: true\n");
+    let scope = format!("{server}npmScopes:\n  acme:\n    npmAuthToken: \"${{TOK}}\"\n");
+    let scope_server = "npmScopes:\n  acme:\n    npmRegistryServer: \"https://private.example/npm\"\n    npmAuthToken: \"${TOK}\"\n";
+    let entry = format!("{server}npmRegistries:\n  \"https://private.example/npm\":\n    npmAuthToken: \"${{TOK}}\"\n");
+    let literal = format!("{server}npmAuthToken: tok-4c8e\n");
+    // Name, status, project `.yarnrc.yml`, `~/.yarnrc.yml`, whether credentials were sent and from which file, and whether the line has the
+    // hint
+    type Row = (&'static str, u16, String, &'static str, Option<String>, bool);
+    let home_yarnrc = "/home/u/.yarnrc.yml".to_string();
+    let home_token = "npmRegistryServer: \"https://private.example/npm\"\nnpmAuthToken: \"${TOK}\"\n";
+    #[rustfmt::skip]
+    let rows: Vec<(&str, Row)> = vec![
+      ("a top-level token", ("@acme/ui", 401, top.clone(), "", None, true)),
+      ("a top-level token sent to unscoped names by npmAlwaysAuth", ("react", 401, top_always, "", None, true)),
+      ("a scope token", ("@acme/ui", 401, scope, "", None, true)),
+      ("a scope token and server", ("@acme/ui", 401, scope_server.to_string(), "", None, true)),
+      ("an entry token", ("@acme/ui", 401, entry, "", None, true)),
+      ("no placeholder and no credentials", ("@acme/ui", 401, server.to_string(), "", None, false)),
+      ("a literal token, which was sent", ("@acme/ui", 401, literal, "", Some(yarnrc()), false)),
+      ("a home file token, expanded and sent", ("@acme/ui", 401, "nodeLinker: node-modules\n".to_string(), home_token, Some(home_yarnrc), false)),
+    ];
+    for (label, (name, status, yarnrc_text, home_text, sent_from, hinted)) in rows {
+      let mut dependencies = json!({});
+      dependencies[name] = json!("^1.0.0");
+      let builder = project(dependencies)
+        .with_yarn_package_manager()
+        .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", "/home/u")]))
+        .with_text_file(".yarnrc.yml", &yarnrc_text)
+        .with_text_file("/home/u/.yarnrc.yml", home_text)
+        .with_registry_failure(name, MockFailure::Status(status));
+
+      let lines = lines(builder).await;
+
+      assert_eq!(lines.len(), 1, "{label}: {lines:?}");
+      let auth = sent_from.map_or_else(|| "(no auth sent)".to_string(), |file| format!("(auth from {file})"));
+      let start = format!("{name}: {status} from private.example {auth}");
+      match hinted {
+        true => {
+          assert!(lines[0].starts_with(&format!("{start} - ")), "{label}: {}", lines[0]);
+          // Only the file and where the credentials can go matter here, not the wording
+          for part in [yarnrc().as_str(), "npmRegistries", "YARN_NPM_REGISTRY_SERVER"] {
+            assert!(lines[0].contains(part), "{label}: {part} missing from {}", lines[0]);
+          }
+          assert!(!lines[0].contains("NPM_CONFIG_USERCONFIG"), "{label}: {}", lines[0]);
+        }
+        false => assert_eq!(lines, vec![start], "{label}"),
+      }
+      assert!(!lines[0].contains("tok-4c8e"), "{label}: {}", lines[0]);
+    }
+  }
+
   #[tokio::test]
   async fn no_line_holds_a_token_whatever_kind_of_credentials_were_sent() {
     let npmrc_text = "registry=https://npm.acme.com/\n//npm.acme.com/:_authToken=tok-bearer-9f2\n\
@@ -1125,9 +1404,31 @@ mod failure_lines {
 /// The line `update` prints for each config warning
 mod warning_lines {
   use {
-    crate::{commands::update::render_warnings, registry::config::ConfigWarning},
+    crate::{commands::update::render_warnings, env::Env, registry::config::ConfigWarning, test::builder::TestBuilder},
     log::Level,
+    serde_json::json,
   };
+
+  fn yarnrc() -> String {
+    TestBuilder::root().join(".yarnrc.yml").display().to_string()
+  }
+
+  /// The warning lines `update` prints for a Yarn Berry project with `builder`'s config files
+  async fn yarn_lines(builder: TestBuilder) -> Vec<String> {
+    let (ctx, _) = builder
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"react": "^1.0.0"}}))
+      .with_registry_updates(json!({}))
+      .with_yarn_package_manager()
+      .run_with_updates()
+      .await;
+    render_warnings(&ctx.config_warnings)
+      .into_iter()
+      .map(|(level, line)| {
+        assert_eq!(level, Level::Warn, "{line}");
+        line
+      })
+      .collect()
+  }
 
   fn warning(source: &str, key: &str, message: &str) -> ConfigWarning {
     ConfigWarning {
@@ -1166,6 +1467,69 @@ mod warning_lines {
         (Level::Warn, "/p/?[31m.npmrc: @a?b:registry is??broken?".to_string()),
         (Level::Warn, "C:\\Users\\u\\.npmrc: _authToken is never sent".to_string()),
       ]
+    );
+  }
+
+  // Yarn reads `npmAlwaysAuth` from the closest file or the environment:
+  // https://github.com/yarnpkg/berry/blob/62edcb0e2f62c93b7b2ec2ef6a79edeaf2e06b3c/packages/plugin-npm/sources/npmConfigUtils.ts
+  #[tokio::test]
+  async fn a_token_yarn_withholds_from_unscoped_packages_says_where_always_auth_is_false_or_how_to_turn_it_on() {
+    let home_dir = TestBuilder::root().join("home");
+    let home_yarnrc = home_dir.join(".yarnrc.yml").display().to_string();
+    let home_env = || Env::from_pairs("linux", [("HOME", home_dir.display().to_string())]);
+    let yarnrc = yarnrc();
+    let credentials =
+      |always_auth: &str| format!("npmRegistryServer: \"https://private.example/npm\"\nnpmAuthToken: tok-4c8e\n{always_auth}");
+    let advice = "npmAuthToken is sent only to scoped packages: set npmAlwaysAuth to true to send it to unscoped packages too";
+    let rows = [
+      (
+        "always auth not set",
+        TestBuilder::new().with_text_file(".yarnrc.yml", &credentials("")),
+        format!("{yarnrc}: {advice}"),
+      ),
+      (
+        "always auth off in the same file",
+        TestBuilder::new().with_text_file(".yarnrc.yml", &credentials("npmAlwaysAuth: false\n")),
+        format!("{yarnrc}: npmAuthToken is sent only to scoped packages, as npmAlwaysAuth is false in {yarnrc}"),
+      ),
+      (
+        "always auth on in the home file and off in the project file",
+        TestBuilder::new()
+          .with_env(home_env())
+          .with_text_file(home_dir.join(".yarnrc.yml"), &credentials("npmAlwaysAuth: true\n"))
+          .with_text_file(".yarnrc.yml", "npmAlwaysAuth: false\n"),
+        format!("{home_yarnrc}: npmAuthToken is sent only to scoped packages, as npmAlwaysAuth is false in {yarnrc}"),
+      ),
+      (
+        "always auth on in the project file and off in the environment",
+        TestBuilder::new()
+          .with_env(Env::from_pairs("linux", [("YARN_NPM_ALWAYS_AUTH", "false")]))
+          .with_text_file(".yarnrc.yml", &credentials("npmAlwaysAuth: true\n")),
+        format!("{yarnrc}: npmAuthToken is sent only to scoped packages, as npmAlwaysAuth is false in YARN_NPM_ALWAYS_AUTH"),
+      ),
+    ];
+    for (label, builder, expected) in rows {
+      let lines = yarn_lines(builder).await;
+
+      assert_eq!(lines, vec![expected], "{label}");
+      assert!(!lines.join("\n").contains("tok-4c8e"), "{label}: {lines:?}");
+    }
+  }
+
+  // https://github.com/yarnpkg/berry/blob/62edcb0e2f62c93b7b2ec2ef6a79edeaf2e06b3c/packages/plugin-npm/sources/npmHttpUtils.ts
+  #[tokio::test]
+  async fn always_auth_with_no_credentials_to_send_prints_its_key_once_then_what_is_wrong() {
+    let builder = TestBuilder::new().with_text_file(
+      ".yarnrc.yml",
+      "npmRegistryServer: \"https://private.example/npm\"\nnpmAlwaysAuth: true\n",
+    );
+
+    assert_eq!(
+      yarn_lines(builder).await,
+      vec![format!(
+        "{}: npmAlwaysAuth is true, but the default registry has no credentials for npmAlwaysAuth to send",
+        yarnrc()
+      )]
     );
   }
 }

@@ -28,10 +28,21 @@ impl Workspace {
   }
 
   fn with_npmrc(name: &str, npmrc: &str) -> Self {
+    Self::with_files(name, &[(".npmrc", npmrc)])
+  }
+
+  /// A Yarn Berry project: `yarn.lock` makes it Yarn, and a `.yarnrc.yml` in the working directory makes it Berry
+  fn with_yarnrc(name: &str, yarnrc: &str) -> Self {
+    Self::with_files(name, &[(".yarnrc.yml", yarnrc), ("yarn.lock", "")])
+  }
+
+  fn with_files(name: &str, files: &[(&str, &str)]) -> Self {
     let root = env::temp_dir().join(format!("syncpack-update-failures-{}-{name}", std::process::id()));
     fs::create_dir_all(root.join("syncpack")).expect("create workspace and cache dirs");
     fs::write(root.join("package.json"), PACKAGE_JSON).expect("write package.json");
-    fs::write(root.join(".npmrc"), npmrc).expect("write .npmrc");
+    for (path, text) in files {
+      fs::write(root.join(path), text).expect("write project file");
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let cache = format!(
       r#"{{ "entries": {{ "https://registry.npmjs.org/react": {{ "cached_at": {now}, "data": {{ "name": "react", "versions": ["99.0.0"] }} }} }} }}"#
@@ -61,7 +72,8 @@ impl Workspace {
       .env("NO_COLOR", "1")
       .env_remove("CLICOLOR_FORCE");
     for (name, _) in env::vars_os() {
-      if name.to_string_lossy().to_ascii_lowercase().starts_with("npm_config_") {
+      let lowercase = name.to_string_lossy().to_ascii_lowercase();
+      if lowercase.starts_with("npm_config_") || lowercase.starts_with("yarn_") {
         command.env_remove(name);
       }
     }
@@ -279,5 +291,34 @@ fn a_project_npmrc_cannot_send_an_environment_variable_to_the_registry_it_names(
     "{stderr}"
   );
   assert!(line.contains("NPM_CONFIG_USERCONFIG"), "{stderr}");
+  assert_eq!(code, Some(1), "{stderr}");
+}
+
+#[test]
+fn a_project_yarnrc_cannot_send_an_environment_variable_to_the_registry_it_names() {
+  let registry = Registry::answering("401 Unauthorized");
+  let port = registry.port;
+  let yarnrc = format!("npmRegistryServer: \"http://127.0.0.1:{port}\"\nnpmAuthToken: \"${{SECRET_VAR}}\"\n");
+  let workspace = Workspace::with_yarnrc("yarn-env-secret", &yarnrc);
+
+  let (code, stderr) = workspace.update_with(&[("SECRET_VAR", ENV_SECRET)]);
+
+  assert!(
+    registry.received().contains("get /@a%2fui"),
+    "the registry was never asked for the package, so this test proves nothing:\n{}",
+    registry.received()
+  );
+  assert!(
+    !registry.received().contains(ENV_SECRET),
+    "the variable reached the registry:\n{}",
+    registry.received()
+  );
+  assert!(!stderr.contains(ENV_SECRET), "the variable was printed:\n{stderr}");
+  let line = line_for(&stderr, "@a/ui");
+  assert!(
+    line.contains(&format!("@a/ui: 401 from 127.0.0.1:{port} (no auth sent) - ")),
+    "{stderr}"
+  );
+  assert!(line.contains("YARN_NPM_REGISTRY_SERVER"), "{stderr}");
   assert_eq!(code, Some(1), "{stderr}");
 }

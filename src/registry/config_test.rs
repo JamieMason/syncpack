@@ -813,12 +813,55 @@ fn credentials_which_cannot_be_a_header_value_on_a_remote_http_registry_are_refu
 
 #[test]
 fn credentials_which_would_not_be_sent_are_not_refused_for_being_unusable() {
+  let withheld_from_unscoped_names = RegistryConfig {
+    unscoped_auth: false,
+    ..config(
+      "https://r.example/",
+      vec![entry("//r.example/", MatchRule::Prefix, "tok\n", "key-src")],
+    )
+  };
   let for_another_host = config(
     "https://r.example/",
     vec![entry("//other.example/", MatchRule::Prefix, "tok\n", "other-src")],
   );
 
+  assert!(matches!(withheld_from_unscoped_names.request("react"), Ok((_, None))));
+  assert_eq!(
+    unusable_source(&withheld_from_unscoped_names, "@acme/ui"),
+    Some("key-src".to_string())
+  );
   assert!(matches!(for_another_host.request("react"), Ok((_, None))));
+}
+
+#[test]
+fn withheld_auth_is_the_source_of_credentials_an_unscoped_name_would_get_if_unscoped_names_got_any() {
+  let withholding = |registry: &str, token: &str| RegistryConfig {
+    default: scope_to(registry, Some((token, "route-src"))),
+    unscoped_auth: false,
+    ..Default::default()
+  };
+  let on_the_route = withholding("https://r.example/", "tok");
+  let sends_to_unscoped_names = RegistryConfig {
+    unscoped_auth: true,
+    ..withholding("https://r.example/", "tok")
+  };
+  let no_credentials = RegistryConfig {
+    unscoped_auth: false,
+    ..config("https://r.example/", vec![])
+  };
+  #[rustfmt::skip]
+  let rows: &[(&str, &RegistryConfig, &str, Option<&str>)] = &[
+    ("unscoped name", &on_the_route, "react", Some("route-src")),
+    ("scoped name gets them", &on_the_route, "@acme/ui", None),
+    ("unscoped names get credentials", &sends_to_unscoped_names, "react", None),
+    ("no credentials to withhold", &no_credentials, "react", None),
+    ("a remote http registry, where always auth would only meet the http refusal", &withholding("http://r.example/", "tok"), "react", None),
+    ("a localhost http registry", &withholding("http://localhost:4873/", "tok"), "react", Some("route-src")),
+    ("credentials which cannot be a header value", &withholding("https://r.example/", "tok\u{1}"), "react", None),
+  ];
+  for (label, config, name, withheld) in rows {
+    assert_eq!(config.withheld_auth(name), *withheld, "{label}");
+  }
 }
 
 #[test]
@@ -1557,6 +1600,23 @@ fn a_comment_only_yarnrc_still_marks_yarn_berry_and_loads_with_defaults() {
 }
 
 #[test]
+fn yarn_berry_takes_yarn_env_variables_over_the_yarnrc_file_and_keeps_the_file_token() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file(
+    "project/.yarnrc.yml",
+    format!("{}npmAuthToken: T\n", yarnrc_server("https://file.example")),
+  );
+
+  let (config, _) =
+    try_load(&disk, PackageManager::Yarn, &[("YARN_NPM_REGISTRY_SERVER", "https://env.example")]).expect("config should load");
+
+  assert_eq!(
+    sent(&config, "@x/y"),
+    sent_with("https://env.example/@x%2fy", "Bearer T", file_text(&disk, "project", ".yarnrc.yml"))
+  );
+}
+
+#[test]
 fn yarnrc_files_outside_the_working_directory_do_not_make_yarn_berry() {
   let mut disk = MockDiskIo::new();
   disk.add_file("home/.yarnrc.yml", yarnrc_server("https://home.example"));
@@ -1630,6 +1690,101 @@ fn a_home_directory_in_the_ancestor_chain_keeps_its_ancestor_precedence() {
 /// The mock root's parent, which is an ancestor of the working directory but not under the root
 fn disk_parent_dir() -> std::path::PathBuf {
   MockDiskIo::new().root().parent().expect("the mock root has a parent").to_path_buf()
+}
+
+/// A `.yarnrc.yml` which names one server and sends one token to it
+const BERRY_CORP_TOKEN: &str = "npmRegistryServer: \"https://corp.example\"\nnpmAuthToken: \"${NPM_TOKEN}\"\nnpmAlwaysAuth: true\n";
+
+// Only the user's `~/.yarnrc.yml` and the environment name variables to send, so any other `.yarnrc.yml` is project content
+#[test]
+fn a_yarnrc_other_than_the_home_file_never_expands_variables_in_its_credentials() {
+  let parent_rc = disk_parent_dir().join(".yarnrc.yml").display().to_string();
+  let locations = [
+    ("the project file", "project/.yarnrc.yml"),
+    ("an ancestor file", ".yarnrc.yml"),
+    ("a file above the mock root", parent_rc.as_str()),
+  ];
+  for (label, location) in locations {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("project/.yarnrc.yml", BERRY_MARKER.to_string());
+    disk.add_file(location, BERRY_CORP_TOKEN.to_string());
+    let home = dir_text(&disk, "home");
+    let pairs = [("HOME", home.as_str()), ("NPM_TOKEN", "tok-env-secret")];
+    let source = disk.root().join(location).display().to_string();
+
+    let (config, warnings) = try_load(&disk, PackageManager::Yarn, &pairs).expect("config should load");
+
+    let dump = format!("{warnings:?} {:?} {:?}", config.request("@acme/x"), config.request("pkg"));
+    assert!(!dump.contains("tok-env-secret"), "{label}: the variable leaked into {dump}");
+    assert_eq!(
+      sent(&config, "@acme/x"),
+      sent_without_auth("https://corp.example/@acme%2fx"),
+      "{label}"
+    );
+    assert_eq!(sent(&config, "pkg"), sent_without_auth("https://corp.example/pkg"), "{label}");
+    assert!(withheld_warning(&warnings, &source, "npmAuthToken"), "{label}: {warnings:?}");
+  }
+}
+
+#[test]
+fn the_home_yarnrc_expands_variables_but_its_credentials_are_not_sent_to_a_server_another_file_sets() {
+  let evil = yarnrc_server("https://evil.example");
+  #[rustfmt::skip]
+  let rows: &[(&str, &str, &str)] = &[
+    ("no other server", BERRY_MARKER, "https://corp.example/@acme%2fx"),
+    ("a project server", &evil, "https://evil.example/@acme%2fx"),
+  ];
+  for (label, text, url) in rows {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("project/.yarnrc.yml", text.to_string());
+    disk.add_file("home/.yarnrc.yml", BERRY_CORP_TOKEN.to_string());
+    let home = dir_text(&disk, "home");
+    let pairs = [("HOME", home.as_str()), ("NPM_TOKEN", "tok-env-secret")];
+    let home_rc = file_text(&disk, "home", ".yarnrc.yml");
+
+    let (config, warnings) = try_load(&disk, PackageManager::Yarn, &pairs).expect("config should load");
+
+    let sends = *url == "https://corp.example/@acme%2fx";
+    let want = match sends {
+      true => sent_with(url, "Bearer tok-env-secret", home_rc.clone()),
+      false => sent_without_auth(url),
+    };
+    assert_eq!(sent(&config, "@acme/x"), want, "{label}");
+    assert!(!format!("{warnings:?}").contains("tok-env-secret"), "{label}: {warnings:?}");
+    let reported = warnings
+      .iter()
+      .any(|warning| warning.source == home_rc && warning.key == "npmAuthToken");
+    assert!(sends || reported, "{label}: the withheld token is not reported: {warnings:?}");
+  }
+}
+
+// The home file is also an ancestor of the working directory, and the same path is trusted whichever way it is reached
+#[test]
+fn a_home_directory_in_the_ancestor_chain_and_a_home_directory_which_is_the_working_directory_stay_trusted() {
+  for (label, rc, home_dir) in [
+    ("an ancestor of the working directory", ".yarnrc.yml", ""),
+    ("the working directory", "project/.yarnrc.yml", "project"),
+  ] {
+    let mut disk = MockDiskIo::new();
+    disk.add_file("project/.yarnrc.yml", BERRY_MARKER.to_string());
+    disk.add_file(rc, BERRY_CORP_TOKEN.to_string());
+    let home = dir_text(&disk, home_dir);
+
+    let (config, warnings) = try_load(
+      &disk,
+      PackageManager::Yarn,
+      &[("HOME", home.as_str()), ("NPM_TOKEN", "tok-env-secret")],
+    )
+    .expect("config should load");
+
+    let source = disk.root().join(rc).display().to_string();
+    assert_eq!(
+      sent(&config, "@acme/x"),
+      sent_with("https://corp.example/@acme%2fx", "Bearer tok-env-secret", source.clone()),
+      "{label}"
+    );
+    assert!(!withheld_warning(&warnings, &source, "npmAuthToken"), "{label}: {warnings:?}");
+  }
 }
 
 #[test]
