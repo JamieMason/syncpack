@@ -34,6 +34,7 @@ reqwest = { version = "0.12", features = [
   "gzip",
   "json",
   "rustls-tls",
+  "rustls-tls-native-roots",
 ], default-features = false }
 detect-indent = "0.1.0"
 serde = { version = "1.0.229", features = ["derive", "rc"] }

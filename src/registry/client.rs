@@ -13,10 +13,11 @@ use {
   serde_json::Value,
   std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
   },
   thiserror::Error,
+  tokio::sync::OnceCell,
 };
 
 #[derive(Error, Debug)]
@@ -67,13 +68,19 @@ pub trait RegistryClient: std::fmt::Debug + Send + Sync {
 /// via `CachedRegistryClient`. Sends only the auth it is given.
 #[derive(Debug)]
 pub struct LiveRegistryClient {
-  pub client: Client,
+  /// Taken by the first request, so runs that never fetch skip loading the native cert store
+  builder: Mutex<Option<ClientBuilder>>,
+  client: OnceCell<Result<Client, Arc<reqwest::Error>>>,
 }
 
 #[async_trait::async_trait]
 impl RegistryClient for LiveRegistryClient {
   async fn fetch(&self, update_url: &UpdateUrl) -> Result<Arc<AllPackageVersions>, RegistryError> {
-    let mut request = self.client.get(update_url.url.clone()).header(ACCEPT, "application/json");
+    let client = self.client().await.as_ref().map_err(|err| RegistryError::FetchError {
+      url: update_url.url.to_string(),
+      source: Box::new(Arc::clone(err)),
+    })?;
+    let mut request = client.get(update_url.url.clone()).header(ACCEPT, "application/json");
     if let Some(auth) = &update_url.auth {
       let value = auth.header_value().map_err(|err| RegistryError::FetchError {
         url: update_url.url.to_string(),
@@ -131,14 +138,40 @@ impl LiveRegistryClient {
 
   pub fn with_builder(builder: ClientBuilder) -> Self {
     LiveRegistryClient {
-      client: builder
-        .connect_timeout(Duration::from_secs(5))
-        // Per read, so a large packument that is still arriving is not cut off.
-        .read_timeout(Duration::from_secs(30))
-        // Overall cap, so a server sending a byte at a time cannot hang `update`.
-        .timeout(Duration::from_secs(300))
-        .build()
-        .expect("Failed to build reqwest client"),
+      builder: Mutex::new(Some(builder)),
+      client: OnceCell::new(),
     }
   }
+
+  async fn client(&self) -> &Result<Client, Arc<reqwest::Error>> {
+    self
+      .client
+      .get_or_init(|| async {
+        let builder = self
+          .builder
+          .lock()
+          .ok()
+          .and_then(|mut builder| builder.take())
+          .unwrap_or_else(Client::builder);
+        configure(builder)
+          .build()
+          // Every native cert being invalid fails the build; the bundled roots alone still reach public registries
+          .or_else(|err| {
+            debug!("Using bundled root certificates only, the system ones failed to load: {err:?}");
+            configure(Client::builder()).tls_built_in_native_certs(false).build()
+          })
+          .map_err(Arc::new)
+      })
+      .await
+  }
+}
+
+/// Settings every client built here must have, the fallback included
+fn configure(builder: ClientBuilder) -> ClientBuilder {
+  builder
+    .connect_timeout(Duration::from_secs(5))
+    // Per read, so a large packument that is still arriving is not cut off.
+    .read_timeout(Duration::from_secs(30))
+    // Overall cap, so a server sending a byte at a time cannot hang `update`.
+    .timeout(Duration::from_secs(300))
 }
