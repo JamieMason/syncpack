@@ -215,8 +215,8 @@ impl RegistryConfig {
   ) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
     match package_manager {
       PackageManager::Npm | PackageManager::Unknown => load_npm(io, env, cwd, package_manager),
-      // Only Yarn Berry reads `.yarnrc.yml`, so without one this is Yarn classic
-      PackageManager::Yarn if !io.path_exists(&cwd.join(".yarnrc.yml")) => load_npm(io, env, cwd, package_manager),
+      // Only Yarn Berry reads `.yarnrc.yml` files, so without a sign of Berry in the project this is Yarn classic
+      PackageManager::Yarn if !is_yarn_berry(io, cwd) => load_npm(io, env, cwd, package_manager),
       PackageManager::Yarn => load_yarn(io, env, cwd),
       PackageManager::Bun | PackageManager::Pnpm => Ok((RegistryConfig::default(), vec![])),
     }
@@ -382,6 +382,35 @@ fn load_yarn(io: &impl DiskIo, env: &Env, cwd: &Path) -> Result<(RegistryConfig,
         .collect();
       yarnrc::derive(&layers, env).map_err(|(path, reason)| LoadError::Parse { path, reason })
     })
+}
+
+/// Whether the project has a `.yarnrc.yml`, or `packageManager` or `yarn.lock` shows Yarn Berry
+fn is_yarn_berry(io: &impl DiskIo, cwd: &Path) -> bool {
+  io.path_exists(&cwd.join(".yarnrc.yml")) || package_manager_is_berry(io, cwd) || lockfile_is_berry(io, cwd)
+}
+
+/// Whether `packageManager` in `package.json` names `yarn@2` or later
+fn package_manager_is_berry(io: &impl DiskIo, cwd: &Path) -> bool {
+  io.read_json_file::<serde_json::Value>(&cwd.join("package.json"))
+    .and_then(Result::ok)
+    .and_then(|file| {
+      let version = file.contents.get("packageManager")?.as_str()?.strip_prefix("yarn@")?;
+      version.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u64>().ok()
+    })
+    .is_some_and(|major| major >= 2)
+}
+
+/// Whether the first key of `yarn.lock` is `__metadata`, which Berry writes and classic does not
+fn lockfile_is_berry(io: &impl DiskIo, cwd: &Path) -> bool {
+  io.read_bytes(&cwd.join("yarn.lock")).and_then(Result::ok).is_some_and(|lockfile| {
+    lockfile
+      .strip_prefix("\u{feff}".as_bytes())
+      .unwrap_or(&lockfile)
+      .split(|byte| *byte == b'\n')
+      .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+      .find(|line| !line.is_empty() && !line.starts_with(b"#"))
+      .is_some_and(|line| line.starts_with(b"__metadata:"))
+  })
 }
 
 /// The user `.npmrc` to read and whether the project one is trusted; a user path naming the project file trusts it, so it is read once
