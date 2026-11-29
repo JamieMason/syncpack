@@ -1,0 +1,303 @@
+#![allow(dead_code)]
+
+#[cfg(test)]
+#[path = "config_test.rs"]
+mod config_test;
+
+use {
+  base64::{Engine, engine::general_purpose::STANDARD},
+  percent_encoding::percent_decode_str,
+  reqwest::{
+    Url,
+    header::{HeaderValue, InvalidHeaderValue},
+  },
+  std::{collections::BTreeMap, fmt, net::Ipv4Addr},
+};
+
+const NPM_REGISTRY: &str = "https://registry.npmjs.org/";
+const JSR_REGISTRY: &str = "https://npm.jsr.io/";
+
+/// Which registry each package is fetched from, and which credentials go with it
+#[derive(Debug)]
+pub struct RegistryConfig {
+  pub default: ScopeRoute,
+  /// Keyed by the scope with its `@`, such as `@acme`
+  pub scopes: BTreeMap<String, ScopeRoute>,
+  pub auth: Vec<AuthEntry>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Route {
+  Valid(Url),
+  Invalid { source: String, key: String },
+}
+
+#[derive(Debug)]
+pub struct ScopeRoute {
+  pub route: Route,
+  /// Auth tied to this route and its source, sent only to packages routed here
+  pub auth: Option<(Auth, String)>,
+}
+
+#[derive(Debug)]
+pub struct AuthEntry {
+  /// Such as `//host[:port]/path`
+  pub key: String,
+  pub rule: MatchRule,
+  pub auth: Auth,
+  /// Path of the file, or name of the env var, this entry came from
+  pub source: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum MatchRule {
+  /// npm: the longest key which is a path prefix of the request url
+  Prefix,
+  /// Yarn `npmRegistries`: the registry url itself
+  Exact,
+}
+
+#[derive(Clone)]
+pub enum Auth {
+  Bearer(String),
+  /// base64 of `username:password`
+  Basic(String),
+}
+
+/// The auth to send and where it came from
+pub type SourcedAuth<'a> = (&'a Auth, &'a str);
+
+#[derive(Debug)]
+pub enum RequestError {
+  InvalidRoute {
+    source: String,
+    key: String,
+  },
+  UnsafeName,
+  /// Names where the credentials came from, never the host they were for
+  InsecureAuth {
+    source: String,
+  },
+  /// The credentials hold a character an `Authorization` header cannot carry
+  UnusableAuth {
+    source: String,
+  },
+}
+
+impl fmt::Debug for Auth {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match self {
+      Auth::Bearer(_) => f.write_str("Bearer([redacted])"),
+      Auth::Basic(_) => f.write_str("Basic([redacted])"),
+    }
+  }
+}
+
+impl Auth {
+  /// The `Authorization` header value; never log it
+  pub fn header_text(&self) -> String {
+    match self {
+      Auth::Bearer(token) => format!("Bearer {token}"),
+      Auth::Basic(encoded) => format!("Basic {encoded}"),
+    }
+  }
+
+  /// Sensitive, so neither its Debug output nor HTTP/2 header compression exposes the credentials
+  pub fn header_value(&self) -> Result<HeaderValue, InvalidHeaderValue> {
+    HeaderValue::from_str(&self.header_text()).map(|mut value| {
+      value.set_sensitive(true);
+      value
+    })
+  }
+}
+
+impl Default for RegistryConfig {
+  fn default() -> Self {
+    RegistryConfig {
+      default: ScopeRoute {
+        route: Route::Valid(Url::parse(NPM_REGISTRY).expect("npm registry url is valid")),
+        auth: None,
+      },
+      scopes: BTreeMap::new(),
+      auth: vec![],
+    }
+  }
+}
+
+impl Route {
+  /// Credentials in the url move into the returned auth, so the stored url never holds them
+  pub fn from_url_text(text: &str, source: &str, key: &str) -> (Route, Option<Auth>) {
+    Url::parse(text)
+      .ok()
+      .filter(|url| matches!(url.scheme(), "http" | "https"))
+      // the url parser reads `https:///npm/` as host `npm`
+      .filter(|_| !text.contains(":///"))
+      .and_then(|mut url| {
+        let auth = basic(&url);
+        url
+          .set_password(None)
+          .and_then(|()| url.set_username(""))
+          .ok()
+          .map(|()| (Route::Valid(url), auth))
+      })
+      .unwrap_or_else(|| {
+        let route = Route::Invalid {
+          source: source.to_string(),
+          key: key.to_string(),
+        };
+        (route, None)
+      })
+  }
+
+  fn url(&self) -> Result<Url, RequestError> {
+    match self {
+      Route::Valid(url) => Ok(url.clone()),
+      Route::Invalid { source, key } => Err(RequestError::InvalidRoute {
+        source: source.clone(),
+        key: key.clone(),
+      }),
+    }
+  }
+}
+
+impl ScopeRoute {
+  fn registry(&self) -> Result<(Url, Option<SourcedAuth<'_>>), RequestError> {
+    self
+      .route
+      .url()
+      .map(|url| (url, self.auth.as_ref().map(|(auth, source)| (auth, source.as_str()))))
+  }
+}
+
+impl RegistryConfig {
+  fn resolve(&self, name: &str) -> Result<Url, RequestError> {
+    self.registry(name).map(|(registry, _)| package_url(&registry, name))
+  }
+
+  /// Only answers for the url `resolve` gives `name`, so no token reaches another host or path
+  fn auth_for(&self, name: &str, url: &Url) -> Option<SourcedAuth<'_>> {
+    self
+      .registry(name)
+      .ok()
+      .filter(|(registry, _)| package_url(registry, name) == *url)
+      .and_then(|(registry, route_auth)| route_auth.or_else(|| self.url_auth(&registry, url)))
+  }
+
+  pub fn request(&self, name: &str) -> Result<(Url, Option<SourcedAuth<'_>>), RequestError> {
+    self.resolve(name).and_then(|url| {
+      let auth = self.auth_for(name, &url);
+      match auth {
+        Some((_, source)) if url.scheme() != "https" && !is_localhost(&url) => Err(RequestError::InsecureAuth {
+          source: source.to_string(),
+        }),
+        Some((auth, source)) if auth.header_value().is_err() => Err(RequestError::UnusableAuth {
+          source: source.to_string(),
+        }),
+        _ => Ok((url, auth)),
+      }
+    })
+  }
+
+  /// The registry `name` routes to, and the auth tied to that route
+  fn registry(&self, name: &str) -> Result<(Url, Option<SourcedAuth<'_>>), RequestError> {
+    Some(name)
+      .filter(|name| is_safe_name(name))
+      .ok_or(RequestError::UnsafeName)
+      .and_then(|name| {
+        let scope = name.split_once('/').map(|(scope, _)| scope);
+        match scope.and_then(|scope| self.scopes.get(scope)) {
+          Some(scoped) => scoped.registry(),
+          // @jsr packages come from jsr whatever the default registry, unless a scope routes them
+          None if scope == Some("@jsr") => Ok((Url::parse(JSR_REGISTRY).expect("jsr registry url is valid"), None)),
+          None => self.default.registry(),
+        }
+      })
+  }
+
+  fn url_auth(&self, registry: &Url, url: &Url) -> Option<SourcedAuth<'_>> {
+    registry_keys(registry)
+      .find_map(|key| self.auth.iter().find(|entry| entry.rule == MatchRule::Exact && entry.key == key))
+      .or_else(|| {
+        self.key_walk(url).into_iter().find_map(|candidate| {
+          self
+            .auth
+            .iter()
+            .find(|entry| entry.rule == MatchRule::Prefix && entry.key == candidate)
+        })
+      })
+      .map(|entry| (&entry.auth, entry.source.as_str()))
+  }
+
+  /// npm's walk up the path of `url`
+  fn key_walk(&self, url: &Url) -> Vec<String> {
+    parent_keys(&format!("//{}{}", host_port(url), url.path()))
+      .map(str::to_string)
+      .collect()
+  }
+}
+
+/// Url keeps userinfo percent-encoded; decode it as reqwest does, which drops any part that is not UTF-8
+fn basic(url: &Url) -> Option<Auth> {
+  let decode = |text: &str| percent_decode_str(text).decode_utf8().ok().map(String::from);
+  decode(url.username())
+    .map(|username| (username, url.password().and_then(decode)))
+    .filter(|(username, password)| !username.is_empty() || password.is_some())
+    .map(|(username, password)| {
+      let password = password.unwrap_or_default();
+      Auth::Basic(STANDARD.encode(format!("{username}:{password}")))
+    })
+}
+
+/// Yarn's `npmRegistries` keys for a registry, in lookup order: its url without one trailing slash, then that without its protocol
+fn registry_keys(registry: &Url) -> impl Iterator<Item = &str> {
+  let registry_key = trim_slash(registry.as_str());
+  let without_protocol = registry_key.strip_prefix(registry.scheme()).and_then(|rest| rest.strip_prefix(':'));
+  std::iter::once(registry_key).chain(without_protocol)
+}
+
+/// Yarn's registry keys drop one trailing slash
+fn trim_slash(text: &str) -> &str {
+  text.strip_suffix('/').unwrap_or(text)
+}
+
+/// Appended as path text, never with `Url::join`, which would let a name replace the host or leave the registry path
+/// a scope's `/` is sent as `%2f`, as npm does
+fn package_url(registry: &Url, name: &str) -> Url {
+  let mut url = registry.clone();
+  let base = trim_slash(registry.path());
+  url.set_path(&format!("{base}/{}", name.replace('/', "%2f")));
+  url
+}
+
+/// npm's walk: drop the last path segment or a trailing slash until only `//` is left
+fn parent_keys(key: &str) -> impl Iterator<Item = &str> {
+  std::iter::successors(Some(key), |&key| {
+    let parent = key.strip_suffix('/').unwrap_or_else(|| key.rfind('/').map_or("", |at| &key[..=at]));
+    (parent.len() > 2).then_some(parent)
+  })
+}
+
+/// npm's "valid for old packages" rules, which also rule out `.` and `..` path segments
+fn is_safe_name(name: &str) -> bool {
+  let url_friendly = |part: &str| !part.is_empty() && part.chars().all(|char| char.is_ascii_alphanumeric() || "-_.!~*'()".contains(char));
+  let reserved = ["node_modules", "favicon.ico"]
+    .iter()
+    .any(|reserved| name.eq_ignore_ascii_case(reserved));
+  let well_formed = match name.strip_prefix('@').and_then(|rest| rest.split_once('/')) {
+    Some((scope, package)) => url_friendly(scope) && url_friendly(package) && !package.starts_with('.'),
+    None => url_friendly(name),
+  };
+  !name.starts_with(['.', '_']) && !reserved && well_formed
+}
+
+/// `host[:port]`, so it never shows the url's userinfo, path or query
+pub(crate) fn host_port(url: &Url) -> String {
+  let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
+  format!("{}{port}", url.host_str().unwrap_or_default())
+}
+
+fn is_localhost(url: &Url) -> bool {
+  url
+    .host_str()
+    .is_some_and(|host| host == "localhost" || host == "[::1]" || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()))
+}

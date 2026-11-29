@@ -1822,6 +1822,7 @@ name = "syncpack"
 version = "15.3.5"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "clap",
  "color-print",
  "colored",
@@ -1834,6 +1835,7 @@ dependencies = [
  "itertools 0.15.0",
  "log",
  "node-semver",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",
