@@ -1,5 +1,8 @@
 use {
-  crate::registry::config::{Auth, AuthEntry, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
+  crate::{
+    env::Env,
+    registry::config::{Auth, AuthEntry, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
+  },
   base64::{Engine, engine::general_purpose::STANDARD},
   reqwest::Url,
 };
@@ -860,6 +863,10 @@ fn debug_output_hides_tokens_and_shows_sources() {
   ] {
     assert!(dump.contains(shown), "{shown} missing from {dump}");
   }
+}
+
+pub(crate) fn env(pairs: &[(&str, &str)]) -> Env {
+  Env::from_pairs("linux", pairs.iter().copied())
 }
 
 /// Url and `(auth, source)` that `request` gives for `name`

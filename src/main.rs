@@ -24,6 +24,7 @@ mod commands;
 mod context;
 mod dependency;
 mod disk;
+mod env;
 mod errors;
 mod group_selector;
 mod instance;

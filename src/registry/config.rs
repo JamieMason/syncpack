@@ -3,6 +3,7 @@
 #[cfg(test)]
 #[path = "config_test.rs"]
 mod config_test;
+mod npmrc;
 
 use {
   base64::{Engine, engine::general_purpose::STANDARD},
@@ -66,6 +67,15 @@ pub enum Auth {
 
 /// The auth to send and where it came from
 pub type SourcedAuth<'a> = (&'a Auth, &'a str);
+
+/// A config line that is read but never acted on; never holds a value
+#[derive(Debug)]
+pub struct ConfigWarning {
+  /// Path of the file, or name of the env var, the key came from
+  pub source: String,
+  pub key: String,
+  pub message: String,
+}
 
 #[derive(Debug)]
 pub enum RequestError {
