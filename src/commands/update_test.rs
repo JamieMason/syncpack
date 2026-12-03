@@ -11,6 +11,16 @@ use {
 /// reference across tests in this file.
 const FROZEN_NOW: i64 = 1_705_276_800;
 
+/// An absolute home directory on every OS; `/home/u` has no drive so is not absolute on Windows
+fn home_dir() -> &'static str {
+  static HOME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+  HOME.get_or_init(|| TestBuilder::root().join("home").join("u").display().to_string())
+}
+
+fn home_file(name: &str) -> String {
+  std::path::Path::new(home_dir()).join(name).display().to_string()
+}
+
 fn times(pairs: &[(&str, &str)]) -> HashMap<String, String> {
   pairs.iter().map(|(v, t)| (v.to_string(), t.to_string())).collect()
 }
@@ -566,6 +576,7 @@ mod registry_requests {
 /// registry config files are read.
 mod registry_routing {
   use {
+    super::{home_dir, home_file},
     crate::{
       env::Env,
       errors::SyncpackError,
@@ -672,14 +683,14 @@ mod registry_routing {
       ("env token", vec![("NPM_CONFIG_TOKEN", "E")], "Bearer E"),
     ];
     for (label, extra, react_authorization) in rows {
-      let mut pairs = vec![("BUN_T", "B"), ("ACME_T", "A"), ("HOME", "/home/u")];
+      let mut pairs = vec![("BUN_T", "B"), ("ACME_T", "A"), ("HOME", home_dir())];
       pairs.extend(extra);
       // The global bunfig is the user's own, so it can name variables to send; a project bunfig cannot
       let builder = project()
         .with_bun_package_manager()
         .with_env(Env::from_pairs("linux", pairs))
         .with_text_file(".npmrc", npmrc)
-        .with_text_file("/home/u/.bunfig.toml", bunfig);
+        .with_text_file(home_file(".bunfig.toml"), bunfig);
 
       let (requests, failed) = run_update(builder).await;
 
@@ -851,6 +862,7 @@ mod registry_routing {
 /// The line `update` prints for each package it could not look up
 mod failure_lines {
   use {
+    super::{home_dir, home_file},
     crate::{
       commands::update::render_failures,
       env::Env,
@@ -1344,20 +1356,20 @@ mod failure_lines {
       dependencies[name] = json!("^1.0.0");
       let env = match trusted {
         true => Env::from_pairs("linux", [("PNPM_CONFIG_NPMRC_AUTH_FILE", ".npmrc"), ("TOK", "tok-4c8e")]),
-        false => Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", "/home/u")]),
+        false => Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", home_dir())]),
       };
       let builder = project(dependencies)
         .with_pnpm_package_manager()
         .with_env(env)
         .with_text_file(".npmrc", &npmrc_text)
-        .with_text_file("/home/u/.npmrc", user_npmrc)
+        .with_text_file(home_file(".npmrc"), user_npmrc)
         .with_registry_failure(name, MockFailure::Status(status));
 
       let lines = lines(builder).await;
 
       assert_eq!(lines.len(), 1, "{label}: {lines:?}");
       let auth = match sent {
-        true if !user_npmrc.is_empty() => "(auth from /home/u/.npmrc)".to_string(),
+        true if !user_npmrc.is_empty() => format!("(auth from {})", home_file(".npmrc")),
         true => format!("(auth from {})", npmrc()),
         false => "(no auth sent)".to_string(),
       };
@@ -1407,21 +1419,21 @@ mod failure_lines {
       // Every manager gets the hint once; which rows get one does not depend on the manager, so npm alone runs them all
       let rows = if manager == "npm" { &rows[..] } else { &rows[..1] };
       for (label, status, npmrc_text, trusted, user_npmrc, sent, hinted) in rows {
-        let mut pairs = vec![("TOK", "tok-4c8e"), ("HOME", "/home/u")];
+        let mut pairs = vec![("TOK", "tok-4c8e"), ("HOME", home_dir())];
         if *trusted {
           pairs.push(("NPM_CONFIG_USERCONFIG", ".npmrc"));
         }
         let builder = with_manager(project(json!({"react": "^1.0.0"})))
           .with_env(Env::from_pairs("linux", pairs))
           .with_text_file(".npmrc", npmrc_text)
-          .with_text_file("/home/u/.npmrc", user_npmrc)
+          .with_text_file(home_file(".npmrc"), user_npmrc)
           .with_registry_failure("react", MockFailure::Status(*status));
 
         let lines = lines(builder).await;
 
         assert_eq!(lines.len(), 1, "{manager}, {label}: {lines:?}");
         let auth = match (sent, user_npmrc.is_empty()) {
-          (true, false) => "(auth from /home/u/.npmrc)".to_string(),
+          (true, false) => format!("(auth from {})", home_file(".npmrc")),
           (true, true) => format!("(auth from {})", npmrc()),
           (false, _) => "(no auth sent)".to_string(),
         };
@@ -1448,7 +1460,7 @@ mod failure_lines {
     let bunfig_path = TestBuilder::root().join("bunfig.toml").display().to_string();
     let builder = project(json!({"react": "^1.0.0"}))
       .with_bun_package_manager()
-      .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", "/home/u")]))
+      .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", home_dir())]))
       .with_text_file("bunfig.toml", bunfig)
       .with_registry_failure("react", MockFailure::Status(401));
 
@@ -1470,7 +1482,7 @@ mod failure_lines {
   async fn the_pnpm_hint_for_withheld_project_credentials_keeps_its_wording() {
     let builder = project(json!({"react": "^1.0.0"}))
       .with_pnpm_package_manager()
-      .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", "/home/u")]))
+      .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", home_dir())]))
       .with_text_file(
         ".npmrc",
         "registry=https://private.example/npm/\n//private.example/npm/:_authToken=${TOK}\n",
@@ -1500,7 +1512,7 @@ mod failure_lines {
     // Name, status, project `.yarnrc.yml`, `~/.yarnrc.yml`, whether credentials were sent and from which file, and whether the line has the
     // hint
     type Row = (&'static str, u16, String, &'static str, Option<String>, bool);
-    let home_yarnrc = "/home/u/.yarnrc.yml".to_string();
+    let home_yarnrc = home_file(".yarnrc.yml");
     let home_token = "npmRegistryServer: \"https://private.example/npm\"\nnpmAuthToken: \"${TOK}\"\n";
     #[rustfmt::skip]
     let rows: Vec<(&str, Row)> = vec![
@@ -1518,9 +1530,9 @@ mod failure_lines {
       dependencies[name] = json!("^1.0.0");
       let builder = project(dependencies)
         .with_yarn_package_manager()
-        .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", "/home/u")]))
+        .with_env(Env::from_pairs("linux", [("TOK", "tok-4c8e"), ("HOME", home_dir())]))
         .with_text_file(".yarnrc.yml", &yarnrc_text)
-        .with_text_file("/home/u/.yarnrc.yml", home_text)
+        .with_text_file(home_file(".yarnrc.yml"), home_text)
         .with_registry_failure(name, MockFailure::Status(status));
 
       let lines = lines(builder).await;
@@ -1578,11 +1590,11 @@ mod failure_lines {
 
   #[tokio::test]
   async fn control_characters_in_names_and_sources_are_replaced_so_each_failure_is_one_printable_line() {
-    let user_config = "/home/u/\u{1b}[31mrc";
+    let user_config = home_file("\u{1b}[31mrc");
     let builder = project(json!({"evil\u{1b}[2J\r\nname": "^1.0.0", "react": "^1.0.0"}))
-      .with_env(Env::from_pairs("linux", [("NPM_CONFIG_USERCONFIG", user_config)]))
+      .with_env(Env::from_pairs("linux", [("NPM_CONFIG_USERCONFIG", user_config.as_str())]))
       .with_text_file(
-        user_config,
+        &user_config,
         "registry=https://corp.example/npm/\n//corp.example/npm/:_authToken=T\n",
       )
       .with_registry_failure("react", MockFailure::Status(401));
@@ -1593,7 +1605,7 @@ mod failure_lines {
       lines,
       vec![
         "evil?[2J??name: not requested, the name cannot be made into a safe registry url".to_string(),
-        "react: 401 from corp.example (auth from /home/u/?[31mrc)".to_string(),
+        format!("react: 401 from corp.example (auth from {})", home_file("?[31mrc")),
       ]
     );
     assert!(lines.iter().all(|line| !line.chars().any(char::is_control)), "{lines:?}");

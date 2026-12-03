@@ -913,12 +913,17 @@ fn debug_output_hides_tokens_and_shows_sources() {
 
 /// Directory under the mock disk root, as text for use as an env value
 fn dir_text(disk: &MockDiskIo, name: &str) -> String {
-  disk.root().join(name).display().to_string()
+  joined_text(&disk.root().join(name))
+}
+
+/// Re-joined component by component, so a `/` in a fixture name becomes the OS separator as the loader's own joins give
+fn joined_text(path: &std::path::Path) -> String {
+  path.components().collect::<std::path::PathBuf>().display().to_string()
 }
 
 /// A file's path as the loader reports it, built by joining so separators match
 fn file_text(disk: &MockDiskIo, dir: &str, name: &str) -> String {
-  disk.root().join(dir).join(name).display().to_string()
+  joined_text(&disk.root().join(dir).join(name))
 }
 
 pub(crate) fn env(pairs: &[(&str, &str)]) -> Env {
@@ -2203,7 +2208,7 @@ fn a_yarnrc_other_than_the_home_file_never_expands_variables_in_its_credentials(
     disk.add_file(location, BERRY_CORP_TOKEN.to_string());
     let home = dir_text(&disk, "home");
     let pairs = [("HOME", home.as_str()), ("NPM_TOKEN", "tok-env-secret")];
-    let source = disk.root().join(location).display().to_string();
+    let source = joined_text(&disk.root().join(location));
 
     let (config, warnings) = try_load(&disk, PackageManager::Yarn, &pairs).expect("config should load");
 
@@ -2270,7 +2275,7 @@ fn a_home_directory_in_the_ancestor_chain_and_a_home_directory_which_is_the_work
     )
     .expect("config should load");
 
-    let source = disk.root().join(rc).display().to_string();
+    let source = joined_text(&disk.root().join(rc));
     assert_eq!(
       sent(&config, "@acme/x"),
       sent_with("https://corp.example/@acme%2fx", "Bearer tok-env-secret", source.clone()),
@@ -2302,7 +2307,7 @@ fn a_yarnrc_that_cannot_be_read_or_parsed_stops_loading_with_an_error_naming_it(
 
       let error = try_load(&disk, PackageManager::Yarn, &[("HOME", home.as_str())]).expect_err(label);
 
-      let named = disk.root().join(location).display().to_string();
+      let named = joined_text(&disk.root().join(location));
       assert!(error.contains(&named), "{location}, {label}: {error}");
       assert!(!error.contains("tok-corp"), "{location}, {label}: {error}");
     }
@@ -3026,7 +3031,7 @@ fn bun_stops_loading_with_an_error_naming_a_config_file_it_cannot_read_or_parse(
 
       let error = try_load(&disk, PackageManager::Bun, &[("HOME", home.as_str())]).expect_err(label);
 
-      let named = disk.root().join(location).display().to_string();
+      let named = joined_text(&disk.root().join(location));
       assert!(error.contains(&named), "{location}, {label}: {error}");
       assert!(!error.contains("tok-corp"), "{location}, {label}: {error}");
     }
