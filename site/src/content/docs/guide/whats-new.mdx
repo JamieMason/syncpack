@@ -7,35 +7,47 @@ sidebar:
 
 import { Badge } from "@astrojs/starlight/components";
 
-## `formatRepository` shortens bare `github.com/` URLs <Badge text="Unreleased" variant="note" />
+## `update` uses the registries your package manager is configured to use <Badge text="15.4.0" variant="note" />
+
+[`update`](COMMAND_UPDATE#registries) looks each package up on the registry your npm, Yarn, Bun or pnpm config names for it, and sends the credentials that config holds for it. It reads the same files and environment variables as your package manager: `.npmrc`, `.yarnrc.yml`, `bunfig.toml`, and for pnpm also `auth.ini`, `config.yaml` and `pnpm-workspace.yaml`. Before, every package came from `registry.npmjs.org`, or `npm.jsr.io` for `@jsr`, with no credentials.
+
+A project `.npmrc` or `bunfig.toml`, and under Yarn Berry every `.yarnrc.yml` except `~/.yarnrc.yml`, is not trusted with your environment: `${VAR}` and a whole-value `$NAME` are not expanded in it, and a credential holding one is not sent, with a warning. A token from your environment cannot be sent to a host a project file names. Yarn Berry itself would send it, so a committed `npmAuthToken: "${NPM_TOKEN}"` in the project `.yarnrc.yml`, or CI which sets only `YARN_NPM_AUTH_TOKEN` against a committed `npmRegistryServer`, gets a `401` from `update`. Put the token under `npmRegistries` in `~/.yarnrc.yml`, or set `YARN_NPM_REGISTRY_SERVER` next to `YARN_NPM_AUTH_TOKEN`. See [Project files](COMMAND_UPDATE#project-files).
+
+A package whose registry cannot be resolved, such as a `registry` which is not a URL or holds an unset `${VAR}`, now fails instead of being looked up on the public registry. When a registry sends no publish times, `update` warns that [`minimumReleaseAge`](CONFIG_MINIMUM_RELEASE_AGE#registries-that-send-no-publish-times) is not enforced for its packages. A registry which answers `401` or `403` makes `update` exit 1, as described below.
+
+## `update` lists failed registry requests <Badge text="15.4.0" variant="note" />
+
+[`update`](COMMAND_UPDATE#failed-requests) lists each package it could not look up after the update table, with the status and host, such as `@a/ui: 401 from registry.example.com (auth from /repo/.npmrc)`. It exits 1, after applying the other updates, when a registry answers `401` or `403`, or when credentials were not sent because they would go over `http` to a registry which is not `localhost` or are not a valid header value. With `--check` that exit applies even when nothing is outdated, and `--check` also exits 1 when every lookup failed, so a registry which is down cannot pass a CI gate. Before, it printed `Failed to fetch <name>` with a warning that custom registries are not supported, and did not change the exit code.
+
+## `formatRepository` shortens bare `github.com/` URLs <Badge text="15.3.4" variant="note" />
 
 [`formatRepository`](CONFIG_FORMAT_REPOSITORY) now shortens a `repository.url` which starts with `github.com/`, such as `github.com/foo/bar`, to `foo/bar`, as it already did for `https://github.com/foo/bar`.
 
-## Invalid custom types are an error <Badge text="Unreleased" variant="note" />
+## Invalid custom types are an error <Badge text="15.3.4" variant="note" />
 
 A [`customTypes`](CONFIG_CUSTOM_TYPES) entry with an unrecognised `strategy`, or with `strategy: "name~version"` and no `namePath`, now exits 1 with a message naming the entry, such as `customTypes.x.namePath is required when strategy is 'name~version'.`, instead of crashing.
 
-## Complex ranges with prerelease versions <Badge text="Unreleased" variant="note" />
+## Complex ranges with prerelease versions <Badge text="15.3.4" variant="note" />
 
 Specifiers such as `>=1.0.0-rc.1 <2.0.0` are parsed as [`range-complex`](REF_SPECIFIER_TYPES) instead of being marked `unsupported`.
 
-## `update` skips local packages and fully ignored dependencies <Badge text="Unreleased" variant="note" />
+## `update` skips local packages and fully ignored dependencies <Badge text="15.3.4" variant="note" />
 
 [`update`](COMMAND_UPDATE) no longer sends a dependency named like a package in your monorepo to the npm registry, nor one which an [ignored](UPDATE_GROUP_IGNORED) update group matches in every instance. Before, a public package with the same name could have its version written into a [`semverRangeOnly`](VERSION_GROUP_RANGE_ONLY) group or a pnpm or bun catalog definition. See [`update`](COMMAND_UPDATE) for the full rules.
 
-## Registry cache moves to a per-user directory <Badge text="Unreleased" variant="note" />
+## Registry cache moves to a per-user directory <Badge text="15.3.4" variant="note" />
 
-Responses are cached in `$XDG_CACHE_HOME/syncpack`, else `$HOME/.cache/syncpack`, else the system temp directory. Only [`update`](COMMAND_UPDATE) reads or writes the cache, and it writes the file only when it fetched a response.
+Responses are cached in `$XDG_CACHE_HOME/syncpack/cache.json`, else `<home>/.cache/syncpack/cache.json` where home is `$HOME`, else `$USERPROFILE`. With neither, nothing is cached on disk. Only [`update`](COMMAND_UPDATE) reads or writes the cache, and it writes the file only when it fetched a response.
 
-## Failed writes are listed and exit 1 <Badge text="Unreleased" variant="note" />
+## Failed writes are listed and exit 1 <Badge text="15.3.4" variant="note" />
 
 When [`fix`](COMMAND_FIX), [`format`](COMMAND_FORMAT) or [`update`](COMMAND_UPDATE) cannot write a file, syncpack still writes the others, lists every file it failed to write with its path, such as `Failed to write /repo/packages/a/package.json: Permission denied (os error 13)`, and exits 1. Before, the first failure stopped the run and the files after it were not written.
 
-## `fix` removes banned pnpm overrides <Badge text="Unreleased" variant="note" />
+## `fix` removes banned pnpm overrides <Badge text="15.3.4" variant="note" />
 
 [`fix`](COMMAND_FIX) now deletes a dependency matched by a [Banned](VERSION_GROUP_BANNED) version group from `overrides` in `pnpm-workspace.yaml`, as it already did for package.json files and catalogs. Before, the `IsBanned` status was reported as fixed but the override stayed in the file.
 
-## Line endings are preserved <Badge text="Unreleased" variant="note" />
+## Line endings are preserved <Badge text="15.3.4" variant="note" />
 
 Files syncpack rewrites keep their line endings on every line. A CRLF package.json or `pnpm-workspace.yaml` used to come out with a mix of LF and CRLF. A file which mixes them is rewritten with the most common ending, and LF wins a tie.
 

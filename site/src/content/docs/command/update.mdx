@@ -1,6 +1,6 @@
 ---
 title: update
-description: Update dependency versions to latest releases from the npm registry
+description: Update dependency versions to latest releases from the registries your package manager is configured to use
 sidebar:
   badge: Updated
 ---
@@ -24,12 +24,345 @@ import SourceModeOption from "@partials/option/source-mode.mdx";
 import SpecifierTypesOption from "@partials/option/specifier-types.mdx";
 import TargetOption from "@partials/option/target.mdx";
 
-Update dependencies in your monorepo to newer versions from the npm registry. Checks for available updates and modifies package.json files (and `pnpm-workspace.yaml` catalog entries when present) to use them. Unlike `fix` which synchronises versions across packages, `update` fetches the latest published versions. Use `--target` to control update strategy (latest, minor, patch), or define [updateGroups](CONFIG_UPDATE_GROUPS) for per-dependency control. Versions newer than [minimumReleaseAge](CONFIG_MINIMUM_RELEASE_AGE) are excluded by default to reduce supply chain attack risk.
+Update dependencies in your monorepo to newer versions from the registries your package manager is configured to use (see [Registries](#registries)). Checks for available updates and modifies package.json files (and `pnpm-workspace.yaml` catalog entries when present) to use them. Unlike `fix` which synchronises versions across packages, `update` fetches the latest published versions. Use `--target` to control update strategy (latest, minor, patch), or define [updateGroups](CONFIG_UPDATE_GROUPS) for per-dependency control. Versions newer than [minimumReleaseAge](CONFIG_MINIMUM_RELEASE_AGE) are excluded by default to reduce supply chain attack risk.
 
 `update` makes no registry request for:
 
-- A dependency named like a package in your monorepo, even when it is a third-party package which shares that name. A [dependency group](CONFIG_DEPENDENCY_GROUPS) alias is skipped when any package it groups is local. Packages excluded by [`--source`](COMMAND_UPDATE#--source) are not loaded, so they are not known to be local. The root package.json is always loaded.
+- A dependency named like a package in your monorepo, even when it is a third-party package which shares that name. A [dependency group](CONFIG_DEPENDENCY_GROUPS) alias is skipped when any package it groups is local. Packages excluded by [`--source`](COMMAND_UPDATE#--source-) are not loaded, so they are not known to be local. The root package.json is always loaded.
 - A dependency whose every instance is matched by an [ignored](UPDATE_GROUP_IGNORED) update group. It is still looked up when only some of its instances are ignored.
+
+## Registries
+
+`update` asks the registry your package manager would ask, with the credentials it would send. It reads your package manager's own config files and environment variables and has no registry settings of its own. No other command reads them.
+
+Syncpack follows the rules of the first package manager it finds in the project root, which is the directory `update` runs in:
+
+| Order | Found in the project root | Rules followed |
+| ----- | ------------------------- | -------------- |
+| 1 | `pnpm-lock.yaml` or `pnpm-workspace.yaml` | [pnpm](#pnpm) |
+| 2 | `yarn.lock` | [Yarn Berry](#yarn-berry) when the project shows it is Berry, otherwise Yarn classic, which follows [npm](#npm) |
+| 3 | `package-lock.json` | [npm](#npm) |
+| 4 | `bun.lock` or `bun.lockb` | [Bun](#bun) |
+| 5 | none of these | [npm](#npm) |
+
+A lockfile left over from a tool you stopped using decides which config is read.
+
+### npm
+
+Used for npm, Yarn classic and projects with no lockfile. For each key, the later source wins:
+
+1. `~/.npmrc`, or the file named by `NPM_CONFIG_USERCONFIG` in any case. A leading `~/` is `$HOME`, else `$USERPROFILE`, and a relative path starts from the project root.
+2. `.npmrc` in the project root. Parent directories and individual packages are not searched.
+3. `NPM_CONFIG_REGISTRY` in any case, which sets the default registry. When several cases are set, the lowercase name wins. Under Yarn classic, the `registry.yarnpkg.com` value Yarn exports to scripts is ignored, so `.npmrc` still applies.
+
+`.npmrc` is parsed as npm parses it: spaces around `=`, `;` and `#` comments and quoted values work, lines it cannot read are skipped, and everything from the first `[section]` line is ignored. An empty `registry=` leaves an earlier file's registry in place, and an empty credential hides an earlier file's credential for the same key. In `~/.npmrc` and the file named by `NPM_CONFIG_USERCONFIG`, `${VAR}` is expanded in keys and values. `${VAR?}` is empty when unset, and an unset `${VAR}` stays as written, which makes a registry URL holding one invalid, with a [warning](#project-files). A credential holding one is not sent, with a warning, and another kind of credential on the same key, else a shorter key which matches, applies instead. The project `.npmrc` is not expanded, see [Project files](#project-files). Global and built-in npmrc files are not read.
+
+`registry=` sets the default registry and `@scope:registry=` the registry for one scope. [Credentials](#credentials) are set per registry.
+
+### Yarn Berry
+
+Used when `yarn.lock` is in the project root and any of these shows the project is Berry:
+
+- a `.yarnrc.yml` in the project root
+- `packageManager` in the root `package.json` naming `yarn@2` or later
+- `__metadata` as the first key of `yarn.lock`, which Berry writes and classic does not
+
+A `.yarnrc.yml` only in your home directory or a parent directory does not make a project Berry, as Yarn classic ignores those files. A `yarn.lock` or `package.json` which cannot be read or parsed counts as no sign, with no error.
+
+`.npmrc` and the `NPM_CONFIG_*` variables are not read. For each key, the nearer source wins:
+
+1. `~/.yarnrc.yml`
+2. `.yarnrc.yml` in every directory from the filesystem root down to the project root
+3. `YARN_NPM_REGISTRY_SERVER`, `YARN_NPM_AUTH_TOKEN`, `YARN_NPM_AUTH_IDENT` and `YARN_NPM_ALWAYS_AUTH` in any case, which set the top-level key of the same name. One which is set but empty still counts, so an empty `YARN_NPM_REGISTRY_SERVER` is an invalid default registry
+
+Only `~/.yarnrc.yml` and these variables are trusted with your environment. Every other `.yarnrc.yml` is a project file, including those in parent directories, see [Project files](#project-files).
+
+```yaml title="~/.yarnrc.yml"
+npmRegistryServer: "https://npm.example.com"
+npmAuthToken: "${NPM_TOKEN}"
+npmAlwaysAuth: true
+npmScopes:
+  acme:
+    npmRegistryServer: "https://npm.pkg.github.com"
+    npmAuthToken: "${GITHUB_TOKEN}"
+```
+
+- The default registry is `https://registry.yarnpkg.com`. A scope with no `npmRegistryServer` uses the top-level one.
+- `npmRegistries` entries, keyed by registry URL with or without its scheme, hold credentials for one registry. Write the host in lowercase. An entry for a registry replaces the top-level credentials and `npmAlwaysAuth` there, even when it sets neither.
+- Where both are set, `npmAuthToken` wins over `npmAuthIdent`, and an empty token counts as unset. Credentials in an `npmRegistryServer` URL are used only when neither is set.
+- `npmAlwaysAuth` is `true`, `false`, `1` or `0`. Anything else counts as `false`, with a warning.
+- Scoped packages get credentials whenever any resolve. Unscoped packages get them only when `npmAlwaysAuth` is `true` where the credentials are set. Otherwise none are sent, and a warning says so.
+- A top-level `npmAuthToken` or `npmAuthIdent` goes only to the top-level `npmRegistryServer`. A scope on another registry gets credentials only from `npmScopes` or a matching `npmRegistries` entry, and a warning names the key to set.
+- A credential from `~/.yarnrc.yml`, `YARN_NPM_AUTH_TOKEN` or `YARN_NPM_AUTH_IDENT` is not sent, with a warning, to a server a project file sets, unless `~/.yarnrc.yml`, `YARN_NPM_REGISTRY_SERVER` or the built-in `https://registry.yarnpkg.com` names the same URL.
+- A credential written out in a project file is sent only to a URL those sources name, or to a server that same file sets, so a project's own token and server work together. A symlink to `~/.yarnrc.yml` is a project file too, so it cannot send its credentials to a server another file sets.
+- `npmRegistries` entries are sent only to their own URL, so they work whichever file sets the server.
+- `npmAuthIdent` is `user:password`, or its base64 encoding.
+- In `~/.yarnrc.yml` and the `YARN_*` variables, `${VAR}`, `${VAR:-fallback}` (unset or empty) and `${VAR-fallback}` (unset) are expanded in values. An unset `${VAR}` makes a registry URL invalid, and stops a credential being sent, with a warning for the credential. A project file is not expanded, see [Project files](#project-files).
+- Invalid YAML, a repeated key, a null value such as `npmRegistryServer:` or `~` for a key syncpack reads, or a list or map where text is expected stops `update`, naming the file. That includes a `.yarnrc.yml` in a parent directory.
+
+### Bun
+
+For each key, the later source wins:
+
+1. The user `.npmrc`: `NPM_CONFIG_USERCONFIG` or `npm_config_userconfig` (the first set), else `$XDG_CONFIG_HOME/.npmrc` when it exists, else `~/.npmrc`
+2. `.npmrc` in the project root
+3. The global bunfig: `$XDG_CONFIG_HOME/.bunfig.toml` when `XDG_CONFIG_HOME` is set, whether or not that file exists, else `~/.bunfig.toml`
+4. `bunfig.toml` in the project root
+5. `BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY` or `npm_config_registry` (the first set) for the default registry, and `BUN_CONFIG_TOKEN`, `NPM_CONFIG_TOKEN` or `npm_config_token` for the default registry's token
+
+Here `~` is `$HOME`, or `%USERPROFILE%` on Windows, and neither stands in for the other. A relative home or `XDG_CONFIG_HOME` is ignored, as Bun ignores it, and an empty variable counts as unset. A userconfig path starting `~` is under the home directory, any other is joined to the project root, and a missing file is not replaced by `~/.npmrc`. Only the `bunfig.toml` in the project root is read, not those of parent directories or individual packages. The project `.npmrc` and `bunfig.toml` are not trusted with your environment, see [Project files](#project-files).
+
+```toml title="bunfig.toml"
+[install]
+registry = { url = "https://npm.example.com/", token = "$NPM_TOKEN" }
+
+[install.scopes]
+acme = { url = "https://npm.pkg.github.com/", token = "$GITHUB_TOKEN" }
+```
+
+- A registry or scope is a URL (which may hold `user:pass@`, or `:token@` for a token) or a table with a `url` and either a `token` or a `username` and plain-text `password`. A `token` wins over a `username` and `password`, and any of them replaces the credentials in the `url`. Scope names work with or without `@`.
+- In the global `bunfig.toml`, `$NAME` as a whole value reads the environment. Syncpack does not read `.env` files, so an unset one in a credential is empty, with a warning, and `.npmrc` credentials still apply. An unset one in a `url` is an invalid route, with no warning. In the project `bunfig.toml` it is not read: a credential holding one is not sent, with a warning, and a `url` holding one is an invalid route. `${NAME}`, and `$NAME` inside longer text, are not expanded in any bunfig and are sent as written.
+- A scope entry with no `url` keeps the route already set for it and attaches its credentials to it, or to the default registry the files set when none is set. In any bunfig, it is not sent, with a warning, to a registry a project file set, unless a user `.npmrc`, the global bunfig or npmjs names the same URL.
+- An `[install.registry]` entry with credentials and no `url` makes `https://registry.npmjs.org/` the default registry, with those credentials. An entry with no credentials, or whose credentials come to nothing, such as an unset `$NAME`, keeps the route and credentials already set.
+- `BUN_CONFIG_TOKEN`, `NPM_CONFIG_TOKEN` and `npm_config_token` are not sent to a default registry a project file set, with a warning naming the variable and the file, unless a user `.npmrc`, the global bunfig or npmjs names the same URL. To send one, set `BUN_CONFIG_REGISTRY` next to it, or put the registry in a user file.
+- `BUN_CONFIG_REGISTRY`, `NPM_CONFIG_REGISTRY` and `npm_config_registry` are used as written, with no `${VAR}` expansion, and may hold credentials. Credentials the files set for the default registry are kept only when the variable names the same host and port, at or below the same path.
+- Invalid TOML, a repeated key, or a `registry`, scope, `url`, `token`, `username` or `password` of the wrong type stops `update`, naming the file, line and column.
+
+### pnpm
+
+pnpm has the most sources. For each key, the later source in this list wins:
+
+1. The user `.npmrc`: `pnpm_config_npmrc_auth_file`, `PNPM_CONFIG_NPMRC_AUTH_FILE` or `PNPM_CONFIG_USERCONFIG` (the first set), else `npmrcAuthFile` in `config.yaml`, else `npm_config_userconfig` or `NPM_CONFIG_USERCONFIG` (the first set), else `~/.npmrc`
+2. `auth.ini` in the pnpm config directory
+3. `.npmrc` in the project root
+4. Credential variables named like the key they set, with the prefix in any case, such as `npm_config_//npm.example.com/:_authToken` and, winning over it, `pnpm_config_//npm.example.com/:_authToken`
+5. `registries` and `registry` in `config.yaml` in the pnpm config directory
+6. `registries` and `registry` in `pnpm-workspace.yaml`
+7. `_auth` in `config.yaml`, then the JSON in `pnpm_config__auth` or `PNPM_CONFIG__AUTH` (the first set)
+8. `PNPM_CONFIG_REGISTRY` or `pnpm_config_registry` (the first set)
+
+A path for the user `.npmrc` is used as written, as pnpm does: `~` is not the home directory, so `~/x.npmrc` is `<project>/~/x.npmrc`, and a relative path starts from the project root, so use an absolute path.
+
+The pnpm config directory is the first of `$PNPM_CONFIG_HOME`, `$XDG_CONFIG_HOME/pnpm`, then `~/.config/pnpm` on Linux, `~/Library/Preferences/pnpm` on macOS and `%LOCALAPPDATA%\pnpm\config` on Windows, or `%USERPROFILE%\.config\pnpm` there when `LOCALAPPDATA` is unset. Under pnpm `~` is `$HOME`, or `%USERPROFILE%` on Windows, and neither stands in for the other. `NPM_CONFIG_REGISTRY` is ignored.
+
+`registries` takes either shape, but not both in one file. A `registry` in the same file wins over its `default`:
+
+```yaml title="pnpm-workspace.yaml"
+registries:
+  default: https://npm.example.com/
+  "@acme": https://npm.pkg.github.com/
+```
+
+```yaml title="pnpm-workspace.yaml"
+registries:
+  https://npm.example.com/:
+    scopes: ["@"]
+  https://npm.pkg.github.com/:
+    scopes: ["@acme"]
+```
+
+`_auth` maps each registry URL to its scopes, where `"@"` is the registry itself and `"@acme"` is the packages of that scope. `pnpm_config__auth` is the same map as JSON. An `_auth` entry in `config.yaml` also routes its scope when nothing else does, and one in `pnpm_config__auth` overrides other routes.
+
+```yaml title="config.yaml"
+_auth:
+  https://npm.pkg.github.com/:
+    "@acme":
+      authToken: ${GITHUB_TOKEN}
+```
+
+In `config.yaml` and `pnpm_config__auth`, `${VAR}`, `${VAR?}`, `${VAR-default}` and `${VAR:-default}` are expanded in registry URLs and tokens, but not in the URL keys of `_auth`. A `${VAR}` which is unset or empty in a registry URL stops `update`, whether or not a package needs that registry, and in a token it leaves the token empty, with a warning. `pnpm-workspace.yaml` is a project file, so any `${` in its `registry` or `registries` stops `update`. The user `.npmrc`, `auth.ini` and `PNPM_CONFIG_REGISTRY` are expanded the same way, but an unset variable in a registry URL, including `@scope:registry`, makes only that route invalid, with the warning set out in [Project files](#project-files).
+
+The project `.npmrc` is not trusted with your environment, whatever the pnpm version, see [Project files](#project-files). To supply a token instead, put it in `~/.npmrc` or `auth.ini`, set it in `config.yaml` `_auth` or `pnpm_config__auth`, set a `pnpm_config_//host/:_authToken` variable, or point `PNPM_CONFIG_NPMRC_AUTH_FILE` at the project `.npmrc`, which then counts as a user file and is expanded.
+
+More pnpm rules:
+
+- A credential with no `//host/` prefix is sent only to the registry set by `registry=` in the same file, else `https://registry.npmjs.org/`, and a warning names that URL. When that `registry=` is invalid, it is not sent, with a warning.
+- A scoped key, `//host/:@acme:_authToken` or `//host/@acme/:_authToken`, or an `_auth` entry for `"@acme"`, is for the packages of `@acme`. For those packages it is tried before the general keys, in each directory of the registry URL up to the host root, with the port and then without it.
+- Entries for an `ecosystem` other than `npm` are skipped. `serverType: pnpr` entries are routed like npm.
+- `include:` in `pnpm-workspace.yaml` is not followed, so registries set in included files are not used. A warning says so.
+- Config pnpm itself rejects stops `update`, naming the file: both `registries` shapes mixed, a scope routed to two registries, an unknown field, a scope without `@`, credentials in a registry URL which is a `registries` key, or a malformed `_auth`. An error in `pnpm_config__auth` names the variable.
+
+```text
+✗ Failed to parse /repo/pnpm-workspace.yaml
+
+registries mixes scope keys with registry url keys
+```
+
+### Project files
+
+A project file cannot make `update` send a token from your environment to a host the file names. These are not trusted with your environment: the project `.npmrc` under npm, Yarn classic, Bun and pnpm, the project `bunfig.toml` under Bun, and under Yarn Berry every `.yarnrc.yml` except `~/.yarnrc.yml`, including those in parent directories. `~/.npmrc`, the global bunfig, `~/.yarnrc.yml`, the `YARN_*` variables and the other user files are.
+
+- `${VAR}` is not expanded in a project `.npmrc` or a `.yarnrc.yml` which is not `~/.yarnrc.yml`, and a whole-value `$NAME` is not expanded in a project `bunfig.toml`.
+- A credential which holds a placeholder is not sent, and the warning reads `is not sent: syncpack does not expand ${} in the credentials of a project file`. For a project `bunfig.toml` it names the variable, such as `does not expand $NPM_TOKEN`. Under Yarn Berry it names the file and key and reads `is not sent: syncpack does not expand ${} in this file`. A token written out in the file is still sent.
+- A registry URL which holds one is an invalid route. The packages which need it fail, naming the file and key, and are never looked up elsewhere. A `.yarnrc.yml` or `bunfig.toml` URL gets no warning. For a `.npmrc`, a warning before the update table names the file and key and reads `holds ${}, which syncpack expands only in a user file or an environment variable, and only when the variable is set`. A user `.npmrc` registry, or a registry variable, whose `${VAR}` is unset gets the same warning.
+- An escaped `\${X}` is read as the text `${X}`, as npm reads it. A registry URL holding one is still an invalid route.
+- A `401` or `403` for a request sent without credentials for this reason gets a failure line naming the cause and the fix, see [Failed requests](#failed-requests).
+
+To keep `${VAR}` in a project `.npmrc`, set `NPM_CONFIG_USERCONFIG` to its path, relative or absolute, or run `update` from your home directory. The file is then the user file and is read once, as such. `.` and `..` in the path are resolved as written, and a symlink to the file does not count. Under pnpm, use `PNPM_CONFIG_NPMRC_AUTH_FILE`. A project `bunfig.toml` has no equivalent: put its tokens in the global `.bunfig.toml` or a user `.npmrc`.
+
+Under Yarn Berry, put the token under `npmRegistries` in `~/.yarnrc.yml`, or set `YARN_NPM_REGISTRY_SERVER` and `YARN_NPM_AUTH_TOKEN`.
+
+A user `.npmrc` which is a symlink to the project `.npmrc` still sends the token, and a warning says the project copy is not sent.
+
+`~/.yarnrc.yml` is trusted by its path as written in `HOME`, else `USERPROFILE`, with `.` and `..` resolved. The file is also read as the `.yarnrc.yml` of a parent directory of the project, and if that path differs, it is a project file: a symlinked or differently-cased `HOME` does this. Its `${}` tokens are then not expanded, with a warning, so set `HOME` to the physical path.
+
+### Credentials
+
+In `.npmrc` files, which npm, Yarn classic, Bun and pnpm read, a credential is set per registry with a key starting `//host[:port]/path/:`. If a key has several, a token wins over `_auth`, which wins over `username` with `_password`:
+
+| Key ending | Sends |
+| ---------- | ----- |
+| `:_authToken` | `Authorization: Bearer` with the token |
+| `:_auth` | `Authorization: Basic` with the value as written, the base64 of `user:password` |
+| `:username` and `:_password` | `Authorization: Basic`, where `_password` is the base64 of the password |
+
+A key applies to every URL below its path. When several match, the longest wins. The host must match exactly, so a key for `npmjs.org` gives nothing to `registry.npmjs.org` or to `evil-npmjs.org`. Under pnpm, a key with no port also applies to a registry on a port, after every key which names the port. Under npm, Yarn classic and pnpm keys are compared as written, so use a lowercase host and no default port such as `:443`. Bun lowercases the host and drops `:443`, or the default port of a scheme written in the key, such as `//http://localhost:80/:_authToken`. Under npm, Yarn classic and Bun, a key for a scope's path, such as `//host/path/@acme/:_authToken`, never applies, as the name is requested as `@acme%2fui`: key the registry's path or shorter.
+
+Credentials in a registry URL, such as `https://user:pass@npm.example.com/`, are moved out of the URL and sent only to packages routed to that registry. Under npm, Yarn classic and pnpm they win over a `//host/:` key for that registry. Under Bun the key wins. For Yarn Berry, see [Yarn Berry](#yarn-berry).
+
+A `_password` which is not base64 sends no credentials for its registry, with a warning. A `username` with no `_password`, or the reverse, sends none and does not warn.
+
+Examples for registries which need credentials, as `.npmrc` lines. A project `.npmrc` does not expand `${...}`, so move the lines which hold one into `~/.npmrc` or the file `NPM_CONFIG_USERCONFIG` names, and keep the `registry` lines in the project. See [Project files](#project-files).
+
+```ini title="GitHub Packages"
+@my-org:registry=https://npm.pkg.github.com/
+//npm.pkg.github.com/:_authToken=${GITHUB_TOKEN}
+```
+
+```ini title="GitLab"
+@my-group:registry=https://gitlab.example.com/api/v4/packages/npm/
+//gitlab.example.com/api/v4/packages/npm/:_authToken=${GITLAB_TOKEN}
+```
+
+```ini title="Azure Artifacts"
+registry=https://pkgs.dev.azure.com/my-org/_packaging/my-feed/npm/registry/
+//pkgs.dev.azure.com/my-org/_packaging/my-feed/npm/registry/:username=my-org
+//pkgs.dev.azure.com/my-org/_packaging/my-feed/npm/registry/:_password=${AZURE_PAT_BASE64}
+```
+
+```ini title="AWS CodeArtifact"
+registry=https://my-domain-123456789012.d.codeartifact.eu-west-1.amazonaws.com/npm/my-repo/
+//my-domain-123456789012.d.codeartifact.eu-west-1.amazonaws.com/npm/my-repo/:_authToken=${CODEARTIFACT_AUTH_TOKEN}
+```
+
+- GitHub Packages needs a token even for public packages and serves scoped packages only. The key is the registry's root, so it applies to every `@my-org` package.
+- GitLab project registries live at `/api/v4/projects/ID/packages/npm/`. Use the same path in the key.
+- Azure Artifacts accepts Basic credentials only. `_password` is the base64 of a personal access token.
+- CodeArtifact tokens come from `aws codeartifact get-authorization-token` and expire, after 12 hours by default. The registry URL must end in `/`.
+
+### Rules for every package manager
+
+- **Credentials follow their registry.** A credential is sent only to the registry URLs its key, scope or route names. Under npm, Yarn classic and Bun, a credential with no registry, such as an `_authToken` key with no `//host/:` prefix, is never sent, and a warning says so. A token from `YARN_NPM_AUTH_TOKEN` under Yarn Berry, or from `BUN_CONFIG_TOKEN`, `NPM_CONFIG_TOKEN` or `npm_config_token` under Bun, goes to the default registry only, and under Bun and Yarn Berry not to one a project file set (see [Bun](#bun) and [Yarn Berry](#yarn-berry)).
+- **No credentials over `http`.** Credentials are sent over `http` only to `localhost`, `127.0.0.0/8` and `[::1]`. For any other `http` registry which has credentials, the request is not sent, the package fails and `update` exits 1.
+- **Unusable credentials are not sent.** A token which cannot be an HTTP header value, such as a CI secret with a trailing newline, is not sent. The package fails and `update` exits 1.
+- **A bad registry never falls back to the public one.** A registry which is not a valid `http` or `https` URL, or which has no host, such as `https://${HOST?}/npm/` with `HOST` unset, is an invalid route. Only the packages which need it fail, and they are never looked up on `registry.npmjs.org`. An invalid default registry fails every package whose scope has no registry of its own. An invalid entry no package needs, such as a stale scope in `~/.npmrc`, does not stop `update`.
+- **`@jsr` packages come from `https://npm.jsr.io/`** unless you configure a registry for `@jsr`, whatever the default registry is. A mirror which proxies JSR needs the `@jsr` registry set, such as `@jsr:registry=https://mirror.example/` in `.npmrc`. Default registry credentials are never sent to `npm.jsr.io`. A credential keyed for it, such as `//npm.jsr.io/:_authToken` in `.npmrc` or an `npmRegistries` entry for `https://npm.jsr.io` in `.yarnrc.yml`, is.
+- **The package name is appended to the registry's path,** so `https://host/api/npm/repo` keeps its path. The `/` in a scoped name is sent as `%2f`, as npm does, so `@acme/ui` is requested as `@acme%2fui`. A name which cannot be made into a safe URL is not requested.
+- **A file which cannot be read stops `update`.** A `.npmrc`, `.yarnrc.yml`, `bunfig.toml` or pnpm file which exists but cannot be read (permissions, a directory) or parsed stops `update` with an error naming it. A missing file is fine. Invalid UTF-8 is decoded lossily, as npm does. A file in a folder syncpack cannot search or behind a symlink loop counts as missing, and so do the files under `~` when `HOME` is not valid UTF-8 and `USERPROFILE` is unset.
+
+### Network and TLS
+
+- `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` are honoured, in upper or lower case. Proxy keys in config files are not. With `HTTP_PROXY` set and no `NO_PROXY`, a token for an `http://localhost` registry goes to the proxy in cleartext, as it does with npm.
+- Up to 10 redirects are followed. Credentials are dropped when a redirect changes host or port, so the new host answers `401` unless it needs none. They are kept when a redirect moves from `https` to `http` on the same host and port. A registry which redirects to a second host, which then redirects again within its own host, sends the credentials on that second hop. A `Referer` header holding the previous URL is sent, except on a redirect from `https` to `http`.
+- Syncpack trusts your operating system's certificate store as well as its bundled root certificates, so a corporate CA installed there works. Every certificate in that store becomes an unrestricted root, whatever limits the system places on it: on Linux any file in `/etc/ssl/certs`, on macOS certificates trusted only for certain hosts or apps. If the store cannot be loaded, only the bundled roots are used. When `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, the certificates they name are used in place of the operating system's store. A certificate which is not trusted is reported as `could not connect to`. The store is loaded on the first request the cache does not answer. On macOS, every command starts about 5 ms slower.
+
+### Differences from the package managers
+
+- npm aborts on a credential with no registry. Syncpack warns.
+- npm falls back to `registry.npmjs.org` for an invalid `registry`. Syncpack fails that registry's packages.
+- Yarn accepts a repeated key in `.yarnrc.yml` and takes the last. Syncpack stops `update`.
+- Yarn sends a top-level token to any registry. Syncpack sends it to the top-level `npmRegistryServer` only.
+- Yarn Berry sends a credential to whichever server the nearest file sets, so a committed `npmAuthToken: "${NPM_TOKEN}"` in the project `.yarnrc.yml`, or CI which sets only `YARN_NPM_AUTH_TOKEN` against a committed `npmRegistryServer`, works. Syncpack gets a `401` for both, as set out in [Yarn Berry](#yarn-berry) and [Project files](#project-files).
+- Under Yarn classic, syncpack follows npm's credential rules, so it can send a token where Yarn classic would not. Yarn classic matches the registry key exactly and sends credentials to unscoped packages only with `always-auth`. The token still goes only to the host its key names.
+- npm and Bun send credentials over `http`. Syncpack applies the [`http` rule](#rules-for-every-package-manager).
+- In Bun, a scope credential with no `url`, and the token from `BUN_CONFIG_TOKEN` or `NPM_CONFIG_TOKEN`, attach to whichever route they end up with, including one a project file sets. Syncpack withholds them from that route unless a user `.npmrc`, the global bunfig or npmjs names the same URL, and warns.
+- npm and Bun send a credential holding an unset `${VAR}` in `~/.npmrc` as written, and Yarn classic stops. Syncpack sends none and warns.
+- npm expands `${VAR}` in a project `.npmrc`, Bun a whole-value `$NAME` in a project `bunfig.toml`, and Yarn Berry `${VAR}` in every `.yarnrc.yml`. Syncpack expands none of them in a project file, see [Project files](#project-files).
+- A non-string `registry:` in a pnpm YAML file is ignored.
+
+### Not supported
+
+- `tokenHelper`, which is never run, including one in a project `.npmrc`. Under pnpm, syncpack warns and sends no static token from a helper's key or the keys after it. A general helper, such as `//host/:tokenHelper`, stops only the general keys at that key and shorter, as scoped keys are tried first. A scoped helper, such as `//host/:@acme:tokenHelper`, stops every key after it for `@acme` packages, general ones included.
+- `always-auth` in `.npmrc`, and `cafile`, `strict-ssl`, `proxy` and `https-proxy` in config files, and `NODE_EXTRA_CA_CERTS`
+- Per-package `.npmrc` files, Yarn classic's `.yarnrc`, and global and built-in npmrc files
+- `npm_config_@scope:registry` and `pnpm_config_@scope:registry` variables, and `npm_config_//host/:_authToken` variables outside pnpm
+- `.env`, `.env.yarn` and Bun `.env*` files, `YARN_RC_FILENAME`, `onConflict`, `unsafeHttpWhitelist`, Yarn plugin auth hooks and pnpm `include:`
+
+### Secrets and untrusted repositories
+
+- Credentials in a registry URL are removed from it, and credentials are shown as `[redacted]` in debug output.
+- Debug output shows registry URLs and auth keys after `${VAR}` expansion, and the [cache](COMMAND_UPDATE#--no-cache) is keyed by request URL. Never put a secret in a registry URL path or query, such as `https://npm.fury.io/TOKEN/`, in an auth key, or in a Yarn `npmRegistries` key. A secret in a registry URL reaches debug output, cache keys and, on a redirect, the `Referer` header. One in an auth key reaches debug output. Yarn `npmRegistries` keys and pnpm's "sent only to" warning also show such a secret in normal output.
+- Responses to authenticated requests are cached like any other, with the default file permissions.
+- A project file cannot send a token from your environment to a host it names, as `${VAR}` and `$NAME` are not expanded there (see [Project files](#project-files)). Under Yarn Berry that includes a `.yarnrc.yml` in a parent directory, such as a shared `/tmp`, and a token from `~/.yarnrc.yml` or `YARN_NPM_AUTH_TOKEN` is not sent to a server a project file sets unless your own files or variables name it. A token from your own files, such as `~/.npmrc`, can still go to any registry URL your own files or environment name, including `registry.npmjs.org`, and under Yarn Berry `registry.yarnpkg.com`.
+- A small hostile `.yarnrc.yml`, such as a YAML alias bomb or deep nesting, can hang `update` or exhaust its memory, as `pnpm-workspace.yaml` and `.syncpackrc.yaml` can.
+
+### See what was resolved
+
+Debug logging prints the registry config with credentials redacted, where each one came from, and every request URL. `error,warn,debug` also shows errors and warnings:
+
+```bash frame="none"
+syncpack update --dry-run --log-levels error,warn,debug
+```
+
+Look for the `registry config:` block, such as this excerpt:
+
+```text
+    auth: [
+        AuthEntry {
+            key: "//npm.example.com/",
+            rule: Prefix,
+            auth: Bearer([redacted]),
+            source: "/repo/.npmrc",
+        },
+    ],
+```
+
+## Failed requests
+
+When a package cannot be looked up, `update` still applies the other updates, then lists each failure after the update table. There is one line per package, sorted by name, and an aliased package is shown as `alias (package)`:
+
+```text
+✗ @a/ui: 401 from registry.example.com (auth from /repo/.npmrc)
+✗ @b/ui: 500 from registry.example.com (no auth sent)
+✗ @c/ui: could not connect to localhost:4873 (no auth sent)
+✗ @d/ui: not requested, @d:registry in /repo/.npmrc is not a valid registry url
+```
+
+A line names the host which was asked, or the config entry which stopped the request being sent, and where any credentials came from, which is a file path or the name of an environment variable. The token is never printed. When a request was never sent, the line does not name a host. A request can also be `not requested` because `the name cannot be made into a safe registry url`, or because its auth `is never sent over http` or `is not a valid header value`. Other failures read `timed out waiting for`, `refused a redirect from` (too many redirects), `bad response from` and `request failed for`. Control characters in these lines are shown as `?`. The lines are errors, so [`--log-levels`](COMMAND_UPDATE#--log-levels-) without `error` hides them, and the exit code is unchanged.
+
+When credentials were withheld from a project file and the registry then answers `401` or `403`, the line ends with the cause and the fix:
+
+```text
+✗ left-pad: 401 from npm.example.com (no auth sent) - credentials in /repo/.npmrc hold ${}, which syncpack does not expand in a project file: move them to ~/.npmrc or point NPM_CONFIG_USERCONFIG at that file
+```
+
+Under pnpm the line says `the project .npmrc` in place of the path, and the fix names `PNPM_CONFIG_NPMRC_AUTH_FILE`. For a project `bunfig.toml` it says the credentials `name a $variable`, and the fix is to move them to the global `.bunfig.toml`. For a `.yarnrc.yml` it names the file and the fix is to put the credentials under `npmRegistries` in `~/.yarnrc.yml`, or set `YARN_NPM_REGISTRY_SERVER` and `YARN_NPM_AUTH_TOKEN`:
+
+```text
+✗ left-pad: 401 from npm.example.com (no auth sent) - credentials in /repo/.yarnrc.yml hold ${}, which syncpack does not expand there: put them under npmRegistries in ~/.yarnrc.yml, or set YARN_NPM_REGISTRY_SERVER and YARN_NPM_AUTH_TOKEN
+```
+
+Under Yarn Berry the cause is the `npmAlwaysAuth` rule, naming where the credentials are set:
+
+```text
+✗ react: 401 from npm.example.com (no auth sent) - credentials from /repo/.yarnrc.yml are not sent to unscoped packages while npmAlwaysAuth is not true for this registry
+```
+
+A credential withheld only because a project file sets the server, such as `YARN_NPM_AUTH_TOKEN` against a committed `npmRegistryServer`, gets a warning naming it and no cause on the line.
+
+Warnings about the registry config are printed once, before the update table, as the file or variable, the key and what is wrong:
+
+```text
+! /repo/.npmrc: _authToken is never sent: it must be prefixed with its registry, such as //registry.npmjs.org/:_authToken
+```
+
+`update` exits 1 when:
+
+- a registry answers `401` or `403`
+- credentials were not sent, because they would go over `http` to a registry which is not `localhost`, `127.0.0.0/8` or `[::1]`, or because they are not a valid header value
+- with [`--check`](COMMAND_UPDATE#--check), every lookup failed, such as when a registry is down or the default registry is not a valid URL, so nothing was checked
+
+For the first two the error is `A registry refused the credentials, or they were not sent`. It is reported after the other updates are applied, and with [`--check`](COMMAND_UPDATE#--check) it applies even when nothing is outdated. Any other failure is listed, such as a `404`, a `5xx` response, a network error, an invalid registry URL or a package name which cannot be made into a safe URL, but does not change the exit code unless it is the last case above.
 
 ## Examples
 
@@ -76,7 +409,7 @@ syncpack update -h
 
 <CheckOption
   command="update"
-  summary="List outdated dependencies instead of updating them and exit with a status code of 1 if updates are found."
+  summary="List outdated dependencies instead of updating them and exit with a status code of 1 if updates are found, if a registry refuses the credentials or they are not sent, or if every lookup failed."
 />
 
 ### --config <Badge text="<file-path>" />

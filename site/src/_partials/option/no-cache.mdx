@@ -1,5 +1,5 @@
 import { Code } from "astro:components";
 
-Bypass the on-disk cache of npm registry responses. By default Syncpack stores responses for 30 minutes in `$XDG_CACHE_HOME/syncpack`, else `$HOME/.cache/syncpack`, else the system temp directory, to avoid repeat network calls; this flag skips both reading and writing the cache for the current run.
+Bypass the on-disk cache of registry responses. By default Syncpack stores responses for 30 minutes in `$XDG_CACHE_HOME/syncpack/cache.json`, else `<home>/.cache/syncpack/cache.json` where home is `$HOME`, else `$USERPROFILE`, to avoid repeat network calls. An unset or empty variable counts as unset, and when neither location is available nothing is cached on disk. This flag skips both reading and writing the cache for the current run.
 
 <Code code={`syncpack ${props.command} --no-cache`} lang="bash" />

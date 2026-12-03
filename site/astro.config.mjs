@@ -1,4 +1,4 @@
-import { rehypeHeadingIds } from '@astrojs/markdown-remark';
+import { rehypeHeadingIds, unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
 import { defineConfig } from 'astro/config';
 import astroBrokenLinksChecker from 'astro-broken-links-checker';
@@ -13,9 +13,11 @@ export default defineConfig({
   base: '/',
   output: 'static',
   markdown: {
-    smartypants: false,
-    rehypePlugins: [rehypeHeadingIds, headingAnchorLinks, [rehypeExternalLinks, { rel: ['nofollow', 'noopener'] }]],
-    remarkPlugins: [sectionWrapper, linkAliases],
+    processor: unified({
+      smartypants: false,
+      rehypePlugins: [rehypeHeadingIds, headingAnchorLinks, [rehypeExternalLinks, { rel: ['nofollow', 'noopener'] }]],
+      remarkPlugins: [sectionWrapper, linkAliases],
+    }),
   },
   integrations: [
     astroBrokenLinksChecker({
