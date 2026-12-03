@@ -1896,7 +1896,7 @@ dependencies = [
 
 [[package]]
 name = "syncpack"
-version = "15.3.5"
+version = "15.4.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1929,7 +1929,7 @@ dependencies = [
 
 [[package]]
 name = "syncpack-specifier"
-version = "15.3.5"
+version = "15.4.0"
 dependencies = [
  "criterion",
  "node-semver",

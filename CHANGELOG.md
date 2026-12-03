@@ -1,5 +1,11 @@
 # Changelog
 
+## [15.4.0](https://github.com/JamieMason/syncpack/compare/15.3.5...15.4.0) (2026-12-03)
+
+### Features
+
+* **update:** support custom npm registries ([45c3af2](https://github.com/JamieMason/syncpack/commit/45c3af2b8c3eedf21e0fe1dd0e5a18f6b1fff551)), closes [#220](https://github.com/JamieMason/syncpack/issues/220)
+
 ## [15.3.5](https://github.com/JamieMason/syncpack/compare/15.3.4...15.3.5) (2026-11-28)
 
 ### Bug Fixes
