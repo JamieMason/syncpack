@@ -19,6 +19,9 @@ use {
   },
 };
 
+#[cfg(test)]
+#[path = "logger_test.rs"]
+mod logger_test;
 mod worker_lines;
 
 pub use worker_lines::{discard_worker_lines, print_worker_lines};
@@ -124,4 +127,23 @@ pub fn configure(cli: &Cli) {
   if cli.disable_ansi {
     colored::control::set_override(false);
   }
+  // Tell the `log` crate the most verbose level which is printed, so that
+  // lines above it are skipped before their arguments are formatted. The
+  // unit tests capture every level whatever the CLI asked for.
+  #[cfg(not(test))]
+  log::set_max_level(most_verbose_level(LOG_LEVELS.load(Ordering::Relaxed)));
+}
+
+/// The most verbose level set in a bitmask of levels
+fn most_verbose_level(mask: u8) -> LevelFilter {
+  [
+    (TRACE_BIT, LevelFilter::Trace),
+    (DEBUG_BIT, LevelFilter::Debug),
+    (INFO_BIT, LevelFilter::Info),
+    (WARN_BIT, LevelFilter::Warn),
+    (ERROR_BIT, LevelFilter::Error),
+  ]
+  .into_iter()
+  .find(|(bit, _)| mask & bit != 0)
+  .map_or(LevelFilter::Off, |(_, level)| level)
 }
