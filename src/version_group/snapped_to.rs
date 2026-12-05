@@ -1,31 +1,21 @@
 use {
   super::{
-    DependencyCore, L1, L2, L4, L5, L6, L7,
+    Dependencies, DependencyCore, L1, L2, L4, L5, L6, L7,
     preferred_range::{Wanted, its_own_specifier, mark_by_preferred_range},
   },
   crate::{
     context::Context,
-    group_selector::GroupSelector,
-    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance, severity::SeverityMap},
-    registry::updates::RegistryUpdates,
+    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance},
     sources::SourceIdx,
     specifier::Specifier,
   },
   log::debug,
-  std::{collections::BTreeMap, rc::Rc},
+  std::rc::Rc,
 };
 
 #[cfg(test)]
 #[path = "snapped_to_test.rs"]
 mod snapped_to_test;
-
-#[derive(Debug)]
-pub struct SnappedToGroup {
-  pub selector: GroupSelector,
-  pub dependencies: BTreeMap<String, DependencyCore>,
-  pub snap_to: Vec<SourceIdx>,
-  pub severity: SeverityMap,
-}
 
 const THE_TARGET_VERSION: Wanted = Wanted {
   name: "the target version",
@@ -35,77 +25,75 @@ const THE_TARGET_VERSION: Wanted = Wanted {
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithSnapTarget,
 };
 
-impl SnappedToGroup {
-  pub fn get_snapped_to_specifier(&self, dep: &DependencyCore, all_instances: &[Instance]) -> Option<Rc<Specifier>> {
-    for instance in all_instances {
-      if *instance.descriptor.internal_name == *dep.internal_name {
-        let instance_idx = instance.source_idx();
-        for &snapped_to_idx in &self.snap_to {
-          if instance_idx == snapped_to_idx {
-            return Some(Rc::clone(&instance.descriptor.specifier));
-          }
+fn get_snapped_to_specifier(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &[Instance]) -> Option<Rc<Specifier>> {
+  for instance in all_instances {
+    if *instance.descriptor.internal_name == *dep.internal_name {
+      let instance_idx = instance.source_idx();
+      for &snapped_to_idx in snap_to {
+        if instance_idx == snapped_to_idx {
+          return Some(Rc::clone(&instance.descriptor.specifier));
         }
       }
     }
-    None
   }
+  None
+}
 
-  pub fn visit(&self, ctx: &Context, _registry_updates: &Option<RegistryUpdates>) {
-    let arena = &ctx.instances;
-    for dep in self.dependencies.values() {
-      debug!("visit snapped to version group");
-      debug!("{L1}visit dependency '{}'", dep.internal_name);
-      if let Some(snapped_to_specifier) = self.get_snapped_to_specifier(dep, arena) {
-        debug!("{L2}a target version was found ({snapped_to_specifier:?})");
-        dep.set_expected_specifier(&snapped_to_specifier);
-        for instance in dep.visit_instances(arena, 3) {
-          if instance.is_local_instance && !instance.already_equals(&snapped_to_specifier) {
-            debug!("{L4}it is the local instance of a package developed locally in this monorepo");
-            debug!("{L5}refuse to change it");
-            debug!("{L6}mark as error, user should change their config");
-            instance.mark_suspect_with_expected(SuspectInstance::RefuseToSnapLocal, &snapped_to_specifier);
-            continue;
-          }
-          debug!("{L4}it is not a local instance of a package developed locally in this monorepo");
-          debug!("{L5}its version number (without a range):");
-          if !instance.descriptor.specifier.has_same_version_number_as(&snapped_to_specifier) {
-            debug!("{L6}differs to the target version");
-            debug!("{L7}mark as error");
-            let fix_target = instance
-              .preferred_semver_range
-              .as_ref()
-              .and_then(|range| snapped_to_specifier.with_range(range))
-              .unwrap_or_else(|| Rc::clone(&snapped_to_specifier));
-            instance.mark_fixable(FixableInstance::DiffersToSnapTarget, &fix_target);
-            continue;
-          }
-          debug!("{L6}is the same as the target version");
-          let range_of_snapped_to_specifier = snapped_to_specifier.get_semver_range().unwrap();
-          if instance.must_match_preferred_semver_range_which_is_not(&range_of_snapped_to_specifier) {
-            debug!(
-              "{L7}it is in a semver group which prefers a different semver range to the target version ({:?})",
-              instance.preferred_semver_range.as_ref().unwrap()
-            );
-            mark_by_preferred_range(instance, &snapped_to_specifier, &THE_TARGET_VERSION, 8);
+pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Context) {
+  let arena = &ctx.instances;
+  for dep in dependencies.values() {
+    debug!("visit snapped to version group");
+    debug!("{L1}visit dependency '{}'", dep.internal_name);
+    if let Some(snapped_to_specifier) = get_snapped_to_specifier(snap_to, dep, arena) {
+      debug!("{L2}a target version was found ({snapped_to_specifier:?})");
+      dep.set_expected_specifier(&snapped_to_specifier);
+      for instance in dep.visit_instances(arena, 3) {
+        if instance.is_local_instance && !instance.already_equals(&snapped_to_specifier) {
+          debug!("{L4}it is the local instance of a package developed locally in this monorepo");
+          debug!("{L5}refuse to change it");
+          debug!("{L6}mark as error, user should change their config");
+          instance.mark_suspect_with_expected(SuspectInstance::RefuseToSnapLocal, &snapped_to_specifier);
+          continue;
+        }
+        debug!("{L4}it is not a local instance of a package developed locally in this monorepo");
+        debug!("{L5}its version number (without a range):");
+        if !instance.descriptor.specifier.has_same_version_number_as(&snapped_to_specifier) {
+          debug!("{L6}differs to the target version");
+          debug!("{L7}mark as error");
+          let fix_target = instance
+            .preferred_semver_range
+            .as_ref()
+            .and_then(|range| snapped_to_specifier.with_range(range))
+            .unwrap_or_else(|| Rc::clone(&snapped_to_specifier));
+          instance.mark_fixable(FixableInstance::DiffersToSnapTarget, &fix_target);
+          continue;
+        }
+        debug!("{L6}is the same as the target version");
+        let range_of_snapped_to_specifier = snapped_to_specifier.get_semver_range().unwrap();
+        if instance.must_match_preferred_semver_range_which_is_not(&range_of_snapped_to_specifier) {
+          debug!(
+            "{L7}it is in a semver group which prefers a different semver range to the target version ({:?})",
+            instance.preferred_semver_range.as_ref().unwrap()
+          );
+          mark_by_preferred_range(instance, &snapped_to_specifier, &THE_TARGET_VERSION, 8);
+        } else {
+          debug!("{L5}it is not in a semver group which prefers a different semver range to the target version");
+          if instance.already_equals(&snapped_to_specifier) {
+            debug!("{L6}it is identical to the target version");
+            debug!("{L7}mark as valid");
+            instance.mark_valid(ValidInstance::IsIdenticalToSnapTarget, &snapped_to_specifier);
           } else {
-            debug!("{L5}it is not in a semver group which prefers a different semver range to the target version");
-            if instance.already_equals(&snapped_to_specifier) {
-              debug!("{L6}it is identical to the target version");
-              debug!("{L7}mark as valid");
-              instance.mark_valid(ValidInstance::IsIdenticalToSnapTarget, &snapped_to_specifier);
-            } else {
-              debug!("{L6}it is different to the target version");
-              debug!("{L7}mark as error");
-              instance.mark_fixable(FixableInstance::DiffersToSnapTarget, &snapped_to_specifier);
-            }
+            debug!("{L6}it is different to the target version");
+            debug!("{L7}mark as error");
+            instance.mark_fixable(FixableInstance::DiffersToSnapTarget, &snapped_to_specifier);
           }
         }
-      } else {
-        debug!("{L2}no target version was found");
-        for &idx in &dep.instances {
-          let instance = &arena[idx.0];
-          instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
-        }
+      }
+    } else {
+      debug!("{L2}no target version was found");
+      for &idx in &dep.instances {
+        let instance = &arena[idx.0];
+        instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
       }
     }
   }

@@ -377,7 +377,7 @@ fn context_create_no_package_name_clone() {
 
 #[test]
 fn catalog_defs_group_not_injected_when_no_catalog_dep_types() {
-  use crate::version_group::VersionGroup;
+  use crate::version_group::Rule;
 
   let config = test::mock::config_from_mock(json!({
     "versionGroups": [
@@ -391,7 +391,7 @@ fn catalog_defs_group_not_injected_when_no_catalog_dep_types() {
   })]);
   let ctx = Context::create(config, disk, sources, vec![]).unwrap();
 
-  let has_catalog_defs = ctx.version_groups.iter().any(|g| matches!(g, VersionGroup::CatalogDefs(_)));
+  let has_catalog_defs = ctx.version_groups.iter().any(|g| matches!(g.rule(), Rule::CatalogDefs));
   assert!(
     !has_catalog_defs,
     "CatalogDefs group should not be injected when no catalog dep types exist"

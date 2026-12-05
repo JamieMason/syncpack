@@ -32,32 +32,17 @@ impl VersionGroup {
       InstanceState::Invalid(InvalidInstance::Unfixable(_)) | InstanceState::Invalid(InvalidInstance::Conflict(_)) => Severity::Error,
       InstanceState::Invalid(InvalidInstance::Fixable(_)) => {
         let key = state.get_name();
-        self.severity_map().get(&key).copied().unwrap_or(Severity::Fix)
+        self.severity.get(&key).copied().unwrap_or(Severity::Fix)
       }
       InstanceState::Suspect(SuspectInstance::RefuseToPinLocal) | InstanceState::Suspect(SuspectInstance::RefuseToSnapLocal) => {
         let key = state.get_name();
         let default = if strict { Severity::Error } else { Severity::Warn };
-        self.severity_map().get(&key).copied().unwrap_or(default)
+        self.severity.get(&key).copied().unwrap_or(default)
       }
       InstanceState::Suspect(_) => {
         // Other Suspect variants are not user-configurable; strict promotes Warn → Error.
         if strict { Severity::Error } else { Severity::Warn }
       }
-    }
-  }
-
-  fn severity_map(&self) -> &SeverityMap {
-    match self {
-      Self::Banned(g) => &g.severity,
-      Self::Catalog(g) => &g.severity,
-      Self::CatalogDefs(g) => &g.severity,
-      Self::Ignored(g) => &g.severity,
-      Self::Pinned(g) => &g.severity,
-      Self::PreferredSemver(g) => &g.severity,
-      Self::SameMinor(g) => &g.severity,
-      Self::SameRange(g) => &g.severity,
-      Self::SemverRangeOnly(g) => &g.severity,
-      Self::SnappedTo(g) => &g.severity,
     }
   }
 }

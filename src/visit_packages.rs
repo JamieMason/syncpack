@@ -1,5 +1,9 @@
 use {
-  crate::{context::Context, registry::updates::RegistryUpdates, version_group::VersionGroup},
+  crate::{
+    context::Context,
+    registry::updates::RegistryUpdates,
+    version_group::{Rule, VersionGroup},
+  },
   itertools::Itertools,
   std::cmp::Ordering,
 };
@@ -16,9 +20,9 @@ pub fn visit_packages(ctx: Context, registry_updates: &Option<RegistryUpdates>) 
     // SnappedTo groups depend on other groups' visit results, so they must be
     // visited last.
     .sorted_by(|a: &&VersionGroup, b: &&VersionGroup| -> Ordering {
-      if matches!(a, VersionGroup::SnappedTo(_)) {
+      if matches!(a.rule(), Rule::SnappedTo { .. }) {
         Ordering::Greater
-      } else if matches!(b, VersionGroup::SnappedTo(_)) {
+      } else if matches!(b.rule(), Rule::SnappedTo { .. }) {
         Ordering::Less
       } else {
         Ordering::Equal

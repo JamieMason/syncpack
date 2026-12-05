@@ -1,67 +1,57 @@
 use {
-  super::{DependencyCore, L1, L2, L3, L4, L5, highest_eligible_for, sort_updates_desc},
+  super::{Dependencies, L1, L2, L3, L4, L5, highest_eligible_for, sort_updates_desc},
   crate::{
     context::Context,
-    group_selector::GroupSelector,
-    instance::{FixableInstance, Instance, ValidInstance, severity::SeverityMap},
+    instance::{FixableInstance, Instance, ValidInstance},
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
     semver_range::SemverRange,
   },
   log::debug,
-  std::{collections::BTreeMap, rc::Rc},
+  std::rc::Rc,
 };
 
-#[derive(Debug)]
-pub struct CatalogDefsGroup {
-  pub selector: GroupSelector,
-  pub dependencies: BTreeMap<String, DependencyCore>,
-  pub severity: SeverityMap,
-}
+pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
+  let arena = &ctx.instances;
+  for dep in dependencies.values() {
+    debug!("visit catalog defs version group");
+    debug!("{L1}visit dependency '{}'", dep.internal_name);
+    let sorted_desc = registry_updates
+      .as_ref()
+      .filter(|_| !dep.has_local_dependency(arena))
+      .and_then(|r| r.updates_by_internal_name.get(&dep.internal_name))
+      .map(|updates| sort_updates_desc(updates));
+    for &idx in &dep.instances {
+      let instance = &arena[idx.0];
+      let def_specifier = &instance.descriptor.specifier;
+      debug!("{L2}visit instance '{}' ({def_specifier:?})", instance.id);
 
-impl CatalogDefsGroup {
-  pub fn visit(&self, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
-    let arena = &ctx.instances;
-    for dep in self.dependencies.values() {
-      debug!("visit catalog defs version group");
-      debug!("{L1}visit dependency '{}'", dep.internal_name);
-      let sorted_desc = registry_updates
-        .as_ref()
-        .filter(|_| !dep.has_local_dependency(arena))
-        .and_then(|r| r.updates_by_internal_name.get(&dep.internal_name))
-        .map(|updates| sort_updates_desc(updates));
-      for &idx in &dep.instances {
-        let instance = &arena[idx.0];
-        let def_specifier = &instance.descriptor.specifier;
-        debug!("{L2}visit instance '{}' ({def_specifier:?})", instance.id);
+      let effective_target = match &instance.preferred_update_policy {
+        Some(UpdatePolicy::UpTo(t)) => Some(ctx.config.cli.target.stricter(*t)),
+        Some(UpdatePolicy::Skip) => None,
+        None => Some(ctx.config.cli.target),
+      };
+      let target = effective_target.and_then(|t| sorted_desc.as_deref().and_then(|s| pick_outdated_target(instance, s, t)));
 
-        let effective_target = match &instance.preferred_update_policy {
-          Some(UpdatePolicy::UpTo(t)) => Some(ctx.config.cli.target.stricter(*t)),
-          Some(UpdatePolicy::Skip) => None,
-          None => Some(ctx.config.cli.target),
-        };
-        let target = effective_target.and_then(|t| sorted_desc.as_deref().and_then(|s| pick_outdated_target(instance, s, t)));
-
-        if let Some(target) = target {
-          debug!("{L3}an eligible registry update applies; mark as DiffersToNpmRegistry ({target:?})");
-          instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &target);
-          dep.set_expected_specifier(&target);
-        } else if instance.must_match_preferred_semver_range() && !instance.matches_preferred_semver_range() {
-          // a semver group prefers a range different to the def's actual range
-          if let Some(corrected) = instance.get_specifier_with_preferred_semver_range() {
-            debug!("{L3}semver group prefers a different range; mark as SemverRangeMismatch ({corrected:?})");
-            instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
-            dep.set_expected_specifier(&corrected);
-          } else {
-            debug!("{L3}semver group's preferred range cannot be applied to this specifier; mark as catalog definition");
-            instance.mark_valid(ValidInstance::IsCatalogDefinition, def_specifier);
-            dep.set_expected_specifier(def_specifier);
-          }
+      if let Some(target) = target {
+        debug!("{L3}an eligible registry update applies; mark as DiffersToNpmRegistry ({target:?})");
+        instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &target);
+        dep.set_expected_specifier(&target);
+      } else if instance.must_match_preferred_semver_range() && !instance.matches_preferred_semver_range() {
+        // a semver group prefers a range different to the def's actual range
+        if let Some(corrected) = instance.get_specifier_with_preferred_semver_range() {
+          debug!("{L3}semver group prefers a different range; mark as SemverRangeMismatch ({corrected:?})");
+          instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
+          dep.set_expected_specifier(&corrected);
         } else {
-          debug!("{L3}mark as catalog definition");
+          debug!("{L3}semver group's preferred range cannot be applied to this specifier; mark as catalog definition");
           instance.mark_valid(ValidInstance::IsCatalogDefinition, def_specifier);
           dep.set_expected_specifier(def_specifier);
         }
+      } else {
+        debug!("{L3}mark as catalog definition");
+        instance.mark_valid(ValidInstance::IsCatalogDefinition, def_specifier);
+        dep.set_expected_specifier(def_specifier);
       }
     }
   }

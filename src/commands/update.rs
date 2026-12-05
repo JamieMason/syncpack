@@ -11,7 +11,6 @@ use {
       updates::{Failure, FailureReason, Outcome, RegistryUpdates},
     },
     tui::{Tui, TuiReadiness, UpdateRow},
-    version_group::VersionGroup,
   },
   itertools::Itertools,
   log::{Level, info, log, warn},
@@ -34,10 +33,7 @@ pub fn build_update_rows(ctx: &Context, registry_updates: &RegistryUpdates, now_
   let mut rows: Vec<UpdateRow> = Vec::new();
 
   for (group_idx, group) in ctx.version_groups.iter().enumerate() {
-    let is_relevant_group = matches!(group, VersionGroup::PreferredSemver(g) if g.prefer_highest)
-      || matches!(group, VersionGroup::CatalogDefs(_))
-      || matches!(group, VersionGroup::SemverRangeOnly(_));
-    if !is_relevant_group {
+    if !group.is_updatable() {
       continue;
     }
     let group_label = group.selector().label.clone();

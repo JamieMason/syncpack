@@ -1,36 +1,25 @@
 use {
   super::{
-    DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, highest_eligible_for, indent,
+    Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, highest_eligible_for, indent,
     preferred_range::{Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range},
     sort_updates_desc,
   },
   crate::{
     cli::UpdateTarget,
     context::Context,
-    group_selector::GroupSelector,
-    instance::{
-      FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance, severity::SeverityMap,
-    },
+    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance},
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
     semver_range::SemverRange,
     specifier::Specifier,
   },
   log::debug,
-  std::{collections::BTreeMap, rc::Rc},
+  std::rc::Rc,
 };
 
 #[cfg(test)]
 #[path = "preferred_semver_test.rs"]
 mod preferred_semver_test;
-
-#[derive(Debug)]
-pub struct PreferredSemverGroup {
-  pub selector: GroupSelector,
-  pub dependencies: BTreeMap<String, DependencyCore>,
-  pub prefer_highest: bool,
-  pub severity: SeverityMap,
-}
 
 /// What decides the specifier which every instance of a dependency should
 /// have. The first of these which applies to the dependency, in this order.
@@ -66,51 +55,49 @@ const THE_PREFERRED_VERSION: Wanted = Wanted {
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithHighestOrLowestSemver,
 };
 
-impl PreferredSemverGroup {
-  pub fn get_highest_or_lowest_specifier(&self, dep: &DependencyCore, arena: &[Instance]) -> Option<Rc<Specifier>> {
-    let specifiers = dep
-      .get_instances(arena)
-      .filter(|(_, instance)| instance.descriptor.specifier.get_node_version().is_some())
-      .map(|(_, instance)| {
-        instance
-          .preferred_semver_range
-          .as_ref()
-          .and_then(|range| instance.descriptor.specifier.with_range(range))
-          .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
-      });
-    if self.prefer_highest { specifiers.max() } else { specifiers.min() }
-  }
+fn get_highest_or_lowest_specifier(prefer_highest: bool, dep: &DependencyCore, arena: &[Instance]) -> Option<Rc<Specifier>> {
+  let specifiers = dep
+    .get_instances(arena)
+    .filter(|(_, instance)| instance.descriptor.specifier.get_node_version().is_some())
+    .map(|(_, instance)| {
+      instance
+        .preferred_semver_range
+        .as_ref()
+        .and_then(|range| instance.descriptor.specifier.with_range(range))
+        .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
+    });
+  if prefer_highest { specifiers.max() } else { specifiers.min() }
+}
 
-  pub fn visit(&self, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
-    let is_updating = registry_updates.is_some();
-    for dep in self.dependencies.values() {
-      debug!("visit standard version group");
-      debug!("{L1}visit dependency '{}'", dep.internal_name);
-      match self.what_decides(dep, &ctx.instances, registry_updates) {
-        DecidedBy::InvalidLocalPackage => visit_invalid_local_package(dep, &ctx.instances),
-        DecidedBy::LocalPackage(local_specifier) => visit_local_package(dep, ctx, &local_specifier),
-        DecidedBy::CatalogProtocol(catalog_specifier) => visit_catalog_protocol(dep, &ctx.instances, &catalog_specifier),
-        DecidedBy::RegistryUpdates(highest_first) => visit_registry_updates(dep, ctx, &highest_first),
-        DecidedBy::PreferredSemver(preferred_specifier) => visit_preferred_semver(dep, &ctx.instances, &preferred_specifier, is_updating),
-        DecidedBy::Nothing => visit_non_semver(dep, &ctx.instances),
-      }
+pub(super) fn visit(dependencies: &Dependencies, prefer_highest: bool, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
+  let is_updating = registry_updates.is_some();
+  for dep in dependencies.values() {
+    debug!("visit standard version group");
+    debug!("{L1}visit dependency '{}'", dep.internal_name);
+    match what_decides(prefer_highest, dep, &ctx.instances, registry_updates) {
+      DecidedBy::InvalidLocalPackage => visit_invalid_local_package(dep, &ctx.instances),
+      DecidedBy::LocalPackage(local_specifier) => visit_local_package(dep, ctx, &local_specifier),
+      DecidedBy::CatalogProtocol(catalog_specifier) => visit_catalog_protocol(dep, &ctx.instances, &catalog_specifier),
+      DecidedBy::RegistryUpdates(highest_first) => visit_registry_updates(dep, ctx, &highest_first),
+      DecidedBy::PreferredSemver(preferred_specifier) => visit_preferred_semver(dep, &ctx.instances, &preferred_specifier, is_updating),
+      DecidedBy::Nothing => visit_non_semver(dep, &ctx.instances),
     }
   }
+}
 
-  fn what_decides(&self, dep: &DependencyCore, arena: &[Instance], registry_updates: &Option<RegistryUpdates>) -> DecidedBy {
-    if dep.has_local_instance_with_invalid_specifier(arena) {
-      DecidedBy::InvalidLocalPackage
-    } else if let Some(local_specifier) = dep.get_local_specifier(arena) {
-      DecidedBy::LocalPackage(local_specifier)
-    } else if let Some(catalog_specifier) = dep.get_catalog_protocol_specifier(arena) {
-      DecidedBy::CatalogProtocol(catalog_specifier)
-    } else if let Some(updates) = updates_from_registry(dep, arena, registry_updates) {
-      DecidedBy::RegistryUpdates(sort_updates_desc(updates))
-    } else if let Some(preferred_specifier) = self.get_highest_or_lowest_specifier(dep, arena) {
-      DecidedBy::PreferredSemver(preferred_specifier)
-    } else {
-      DecidedBy::Nothing
-    }
+fn what_decides(prefer_highest: bool, dep: &DependencyCore, arena: &[Instance], registry_updates: &Option<RegistryUpdates>) -> DecidedBy {
+  if dep.has_local_instance_with_invalid_specifier(arena) {
+    DecidedBy::InvalidLocalPackage
+  } else if let Some(local_specifier) = dep.get_local_specifier(arena) {
+    DecidedBy::LocalPackage(local_specifier)
+  } else if let Some(catalog_specifier) = dep.get_catalog_protocol_specifier(arena) {
+    DecidedBy::CatalogProtocol(catalog_specifier)
+  } else if let Some(updates) = updates_from_registry(dep, arena, registry_updates) {
+    DecidedBy::RegistryUpdates(sort_updates_desc(updates))
+  } else if let Some(preferred_specifier) = get_highest_or_lowest_specifier(prefer_highest, dep, arena) {
+    DecidedBy::PreferredSemver(preferred_specifier)
+  } else {
+    DecidedBy::Nothing
   }
 }
 

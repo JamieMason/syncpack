@@ -3,9 +3,8 @@ use {
     dependency::DependencyType,
     errors::UnsupportedConfigError,
     group_selector::GroupSelector,
-    instance::severity::SeverityMap,
     sources::Sources,
-    version_group::{AnyVersionGroup, CatalogDefsGroup, VersionGroup},
+    version_group::{AnyVersionGroup, VersionGroup},
   },
   semver_group::{AnySemverGroup, SemverGroup},
   serde::Deserialize,
@@ -481,11 +480,7 @@ impl Rcfile {
       .collect::<Result<Vec<_>, _>>()?;
     let catalog_dep_type_names = self.catalog_dep_type_names();
     if !catalog_dep_type_names.is_empty() {
-      all_groups.push(VersionGroup::CatalogDefs(CatalogDefsGroup {
-        selector: GroupSelector::new(vec![], catalog_dep_type_names, "Catalog Definitions".into(), vec![], vec![]),
-        dependencies: BTreeMap::new(),
-        severity: SeverityMap::new(),
-      }));
+      all_groups.push(VersionGroup::for_catalog_definitions(catalog_dep_type_names));
     }
     all_groups.push(VersionGroup::get_catch_all());
     Ok(all_groups)
