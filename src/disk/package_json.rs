@@ -1,27 +1,84 @@
 //! Reading, editing and writing package.json files.
 
 use {
-  super::{DetectedFormatting, DiskIo, DiskIoError, File, detect_formatting},
-  crate::{dependency::Strategy, instance::Instance},
+  super::{DetectedFormatting, DiskIo, DiskIoError, File},
+  crate::{dependency::Strategy, instance::Instance, parallel::par_map},
   serde_json::Value as JsonValue,
-  std::path::PathBuf,
+  std::path::{Path, PathBuf},
 };
+
+/// Fewest package.json files worth giving a thread of their own.
+pub(super) const MIN_FILES_PER_THREAD: usize = 8;
+
+/// What became of reading one package.json. Carried back from the reading
+/// thread so the caller can log in a fixed order.
+#[derive(Debug)]
+pub enum PackageJsonRead {
+  Parsed(File<serde_json::Value>),
+  InvalidJson { path: PathBuf, error: serde_json::Error },
+  ReadError(DiskIoError),
+  Missing { path: PathBuf },
+}
+
+/// The package.json files found by a walk, and what became of reading them.
+#[derive(Debug)]
+pub struct FoundPackageJsons {
+  /// Every file found, in the order `DiskIo::find_package_jsons` returns
+  pub paths: Vec<PathBuf>,
+  /// One outcome per path which was read, in the order of `paths`
+  pub reads: Vec<PackageJsonRead>,
+}
+
+/// Read and parse every package.json named in `paths` other than `except`
+/// on several threads, without logging. The results are in path order, so
+/// files and log lines come out exactly as a sequential read would.
+pub(super) fn read_package_jsons<T: DiskIo>(io: &T, paths: &[PathBuf], except: Option<&Path>) -> Vec<PackageJsonRead> {
+  let paths: Vec<&PathBuf> = paths.iter().filter(|path| except != Some(path.as_path())).collect();
+  par_map(&paths, MIN_FILES_PER_THREAD, |path| read_package_json(io, path))
+}
+
+/// Read and parse one package.json without logging.
+pub(super) fn read_package_json<T: DiskIo>(io: &T, path: &Path) -> PackageJsonRead {
+  match io.read_textfile(path) {
+    Some(Ok(file)) => match parse_text_file(file) {
+      Ok(parsed) => PackageJsonRead::Parsed(parsed),
+      Err(error) => PackageJsonRead::InvalidJson {
+        path: path.to_path_buf(),
+        error,
+      },
+    },
+    Some(Err(err)) => PackageJsonRead::ReadError(err),
+    None => PackageJsonRead::Missing { path: path.to_path_buf() },
+  }
+}
+
+pub(super) fn log_invalid_json(filepath: &Path, err: &serde_json::Error) {
+  log::error!("Invalid JSON at {}: {err}", filepath.to_str().unwrap_or("unknown"));
+}
+
+/// Parse the JSON of a text file which has been read, without logging. The
+/// formatting detected when it was read is kept, not detected again.
+pub(super) fn parse_text_file<V: serde::de::DeserializeOwned>(file: File<String>) -> Result<File<V>, serde_json::Error> {
+  serde_json::from_str::<V>(&file.contents).map(|contents| File {
+    filepath: file.filepath,
+    formatting: file.formatting,
+    contents,
+    dirty: false,
+  })
+}
 
 /// Parse a package.json from a raw JSON string and a file path. Returns
 /// `None` if the JSON is invalid; the error is logged.
+#[cfg(test)]
 pub fn parse_json_file(raw: String, filepath: PathBuf) -> Option<File<serde_json::Value>> {
-  match serde_json::from_str::<serde_json::Value>(&raw) {
-    Ok(contents) => Some(File {
-      filepath,
-      formatting: detect_formatting(&raw),
-      contents,
-      dirty: false,
-    }),
-    Err(err) => {
-      log::error!("Invalid JSON at {}: {err}", filepath.to_str().unwrap_or("unknown"));
-      None
-    }
-  }
+  let file = File {
+    formatting: super::detect_formatting(&raw),
+    filepath,
+    contents: raw,
+    dirty: false,
+  };
+  let logged_path = file.filepath.clone();
+  parse_text_file(file).inspect_err(|err| log_invalid_json(&logged_path, err)).ok()
 }
 
 /// Serialize a JSON Value back into pretty JSON as bytes.

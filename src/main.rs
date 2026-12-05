@@ -30,6 +30,7 @@ mod errors;
 mod group_selector;
 mod instance;
 mod logger;
+mod parallel;
 mod rcfile;
 mod registry;
 mod source;

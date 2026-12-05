@@ -3,8 +3,8 @@
 
 use {
   super::{
-    DiskIoError, File, NodeJsError, YamlFile, detect_formatting, get_pretty_json_bytes, nodejs, parse_yaml_file_strict, render_yaml_bytes,
-    walk,
+    DiskIoError, File, FoundPackageJsons, NodeJsError, YamlFile, detect_formatting, get_pretty_json_bytes, nodejs, parse_text_file,
+    parse_yaml_file_strict, read_package_jsons, render_yaml_bytes, walk,
   },
   std::{
     fs,
@@ -12,8 +12,9 @@ use {
   },
 };
 
-/// Allow DI of the disk IO layer
-pub trait DiskIo {
+/// Allow DI of the disk IO layer. `Sync` so that files can be read from
+/// several threads at once.
+pub trait DiskIo: Sync {
   /// Execute a NodeJS command and return the stdout
   fn exec_node_command(&self, current_dir: &Path, args: &[&str]) -> Result<String, NodeJsError>;
   /// Check if a file exists on disk
@@ -47,6 +48,21 @@ pub trait DiskIo {
   /// use Override semantics: bare globs include, `!`-prefixed globs
   /// exclude. `*` matches a single path segment; `**` spans separators.
   fn find_package_jsons(&self, root: &Path, patterns: &[String]) -> Vec<PathBuf>;
+  /// `find_package_jsons`, then read and parse each file found other than
+  /// `except`. A file which cannot be read or parsed is not logged: its
+  /// outcome is returned for the caller to log.
+  ///
+  /// By default the files are found and then read. An implementation may
+  /// read files while it is still finding others, so long as what it
+  /// returns is the same.
+  fn find_and_read_package_jsons(&self, root: &Path, patterns: &[String], except: Option<&Path>) -> FoundPackageJsons
+  where
+    Self: Sized,
+  {
+    let paths = self.find_package_jsons(root, patterns);
+    let reads = read_package_jsons(self, &paths, except);
+    FoundPackageJsons { paths, reads }
+  }
 }
 
 #[derive(Debug)]
@@ -85,18 +101,9 @@ impl DiskIo for LiveDiskIo {
   }
 
   fn read_json_file<V: serde::de::DeserializeOwned>(&self, filepath: &Path) -> Option<Result<File<V>, DiskIoError>> {
-    self.read_textfile(filepath).map(|res| {
-      res.and_then(|file| {
-        serde_json::from_str::<V>(&file.contents)
-          .map_err(DiskIoError::JsonParse)
-          .map(|parsed| File {
-            filepath: file.filepath,
-            formatting: detect_formatting(&file.contents),
-            contents: parsed,
-            dirty: false,
-          })
-      })
-    })
+    self
+      .read_textfile(filepath)
+      .map(|res| res.and_then(|file| parse_text_file(file).map_err(DiskIoError::JsonParse)))
   }
 
   fn read_yaml_file(&self, filepath: &Path) -> Option<Result<YamlFile, DiskIoError>> {
@@ -139,6 +146,10 @@ impl DiskIo for LiveDiskIo {
 
   fn find_package_jsons(&self, root: &Path, patterns: &[String]) -> Vec<PathBuf> {
     walk::find_package_jsons(root, patterns)
+  }
+
+  fn find_and_read_package_jsons(&self, root: &Path, patterns: &[String], except: Option<&Path>) -> FoundPackageJsons {
+    walk::find_and_read_package_jsons(self, root, patterns, except)
   }
 }
 

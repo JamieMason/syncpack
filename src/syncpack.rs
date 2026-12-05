@@ -52,8 +52,9 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
     rcfile: rcfile.contents,
   };
   let source_patterns = get_source_patterns(&config, &disk);
-  let file_paths = io.find_package_jsons(&disk.cwd, &source_patterns);
-  disk.load_package_files(io, &file_paths);
+  let package_files = disk.find_package_files(io, &source_patterns);
+  let file_paths = package_files.paths;
+  disk.add_package_files(package_files.reads);
   let dep_types = catalogs::make_catalog_dep_types(&disk)?;
   let sources = Sources::from_disk(&disk, &file_paths);
   Context::create(config, disk, sources, dep_types)

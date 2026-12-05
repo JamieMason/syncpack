@@ -1,7 +1,7 @@
 use {
   crate::{
     disk::{
-      Disk, DiskIoError, File, PackageManager, PendingYamlOp, detect_formatting, empty_yaml_file, ensure_object_path,
+      Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, detect_formatting, empty_yaml_file, ensure_object_path,
       insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_catalog_definition, remove_prop, render_yaml_bytes,
       set_nested_prop, set_prop,
     },
@@ -137,6 +137,47 @@ fn disk_load_package_files_skips_root_path() {
   let a_path = io.root().join("packages/a/package.json");
   disk.load_package_files(&io, &[root_path, a_path]);
   assert_eq!(disk.package_json_files.len(), 2, "root must not be re-loaded; only `a` appended");
+}
+
+#[test]
+fn reading_package_files_changes_nothing_until_they_are_added() {
+  let mut io = MockDiskIo::new();
+  io.add_file("package.json", "{\"name\":\"root\"}".to_string());
+  io.add_file("packages/a/package.json", "{\"name\":\"a\"}".to_string());
+  io.add_file("packages/b/package.json", "not json".to_string());
+  let mut disk = Disk::from_workspace(&io, io.root()).unwrap();
+  let paths = [
+    io.root().join("package.json"),
+    io.root().join("packages/a/package.json"),
+    io.root().join("packages/b/package.json"),
+    io.root().join("packages/missing/package.json"),
+  ];
+  let reads = disk.read_package_files(&io, &paths);
+  assert_eq!(disk.package_json_files.len(), 1, "nothing appended by reading");
+  assert_eq!(reads.len(), 3, "one outcome per path which is not the root");
+  assert!(matches!(&reads[0], PackageJsonRead::Parsed(file) if file.filepath == paths[1]));
+  assert!(matches!(&reads[1], PackageJsonRead::InvalidJson { path, .. } if *path == paths[2]));
+  assert!(matches!(&reads[2], PackageJsonRead::Missing { path } if *path == paths[3]));
+  disk.add_package_files(reads);
+  assert_eq!(disk.package_json_files.len(), 2, "only the valid file is appended");
+  assert_eq!(disk.package_json_files[1].filepath, paths[1]);
+}
+
+#[test]
+fn package_files_keep_the_order_of_their_paths_when_read_on_many_threads() {
+  let mut io = MockDiskIo::new();
+  io.add_file("package.json", "{\"name\":\"root\"}".to_string());
+  let paths: Vec<PathBuf> = (0..500)
+    .map(|i| {
+      let relative = format!("packages/p{i}/package.json");
+      io.add_file(&relative, format!("{{\"name\":\"p{i}\"}}"));
+      io.root().join(relative)
+    })
+    .collect();
+  let mut disk = Disk::from_workspace(&io, io.root()).unwrap();
+  disk.load_package_files(&io, &paths);
+  let loaded: Vec<&PathBuf> = disk.package_json_files.iter().skip(1).map(|file| &file.filepath).collect();
+  assert_eq!(loaded, paths.iter().collect::<Vec<_>>());
 }
 
 #[test]
@@ -1355,7 +1396,6 @@ fn write_dirty_writes_every_file_it_can_and_names_each_which_failed() {
   );
   assert!(err.contains("permission denied"), "error must keep the cause, got: {err}");
 }
-
 #[test]
 fn write_json_file_keeps_crlf_on_every_line_of_a_package_json() {
   let io = MockDiskIo::new();
@@ -1366,4 +1406,144 @@ fn write_json_file_keeps_crlf_on_every_line_of_a_package_json() {
   let written = io.written_text(&path).expect("dirty file written");
   assert!(written.contains("\"react\": \"18.0.0\""), "edit applied:\n{written:?}");
   assert_all_breaks_are_crlf(&written, 10);
+}
+
+mod walk {
+  use {
+    crate::disk::{
+      DiskIo, LiveDiskIo, PackageJsonRead, read_package_jsons,
+      walk::{WalkedEntry, sort_into_walk_order, walk_builder, walk_in_parallel, walk_sequentially},
+    },
+    std::path::{Path, PathBuf},
+  };
+
+  fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
+  }
+
+  fn builder(root: &Path, patterns: &[&str]) -> ignore::WalkBuilder {
+    let patterns: Vec<String> = patterns.iter().map(|pattern| pattern.to_string()).collect();
+    walk_builder(root, &patterns)
+  }
+
+  fn seen(root: &Path, entries: &[(&str, bool)]) -> Vec<WalkedEntry> {
+    entries
+      .iter()
+      .map(|(path, is_json_file)| WalkedEntry {
+        path: root.join(path),
+        is_json_file: *is_json_file,
+      })
+      .collect()
+  }
+
+  #[test]
+  fn parallel_walk_yields_the_same_paths_in_the_same_order_as_the_sequential_walk() {
+    let cases: [(&str, &[&str]); 5] = [
+      ("fluid-framework", &["package.json", "**/package.json"]),
+      ("fluid-framework", &["packages/**/package.json", "!**/test/**"]),
+      (
+        "fluid-framework",
+        &["examples/*/*/package.json", "azure/**/package.json", "package.json"],
+      ),
+      ("the-repo", &["package.json", "apps/*/package.json", "libs/*/package.json"]),
+      ("issue-334", &["**/package.json"]),
+    ];
+    for (name, patterns) in cases {
+      let root = fixture(name);
+      let builder = builder(&root, patterns);
+      let expected = walk_sequentially(&mut builder.clone());
+      assert!(!expected.is_empty(), "{name} {patterns:?} should match files");
+      // Thread scheduling differs from run to run, the result must not
+      for attempt in 0..20 {
+        let actual = walk_in_parallel(&builder, &root, None).expect("walk without errors");
+        assert_eq!(actual, expected, "{name} {patterns:?} attempt {attempt}");
+      }
+    }
+  }
+
+  /// The path and contents of each file read, which must all have parsed
+  fn parsed(reads: Vec<PackageJsonRead>) -> Vec<(PathBuf, serde_json::Value)> {
+    reads
+      .into_iter()
+      .map(|read| match read {
+        PackageJsonRead::Parsed(file) => (file.filepath, file.contents),
+        other => panic!("expected every fixture file to parse, got {other:?}"),
+      })
+      .collect()
+  }
+
+  #[test]
+  fn reading_files_while_walking_returns_the_same_as_walking_and_then_reading() {
+    let io = LiveDiskIo::new();
+    let root = fixture("fluid-framework");
+    let patterns = ["package.json".to_string(), "**/package.json".to_string()];
+    let root_package_json = root.join("package.json");
+    let mut builder = walk_builder(&root, &patterns);
+    let expected_paths = walk_sequentially(&mut builder);
+    let expected_reads = parsed(read_package_jsons(&io, &expected_paths, Some(&root_package_json)));
+    assert!(expected_paths.contains(&root_package_json), "the root is found");
+    assert_eq!(expected_reads.len(), expected_paths.len() - 1, "every file but the root is read");
+    // Thread scheduling differs from run to run, the result must not
+    for attempt in 0..10 {
+      let found = io.find_and_read_package_jsons(&root, &patterns, Some(&root_package_json));
+      assert_eq!(found.paths, expected_paths, "paths of attempt {attempt}");
+      assert_eq!(parsed(found.reads), expected_reads, "reads of attempt {attempt}");
+    }
+  }
+
+  #[test]
+  fn reading_files_while_walking_reads_every_file_when_none_is_excepted() {
+    let io = LiveDiskIo::new();
+    let root = fixture("the-repo");
+    let patterns = ["**/package.json".to_string()];
+    let found = io.find_and_read_package_jsons(&root, &patterns, None);
+    let read_paths: Vec<PathBuf> = parsed(found.reads).into_iter().map(|(path, _)| path).collect();
+    assert!(!found.paths.is_empty());
+    assert_eq!(read_paths, found.paths);
+  }
+
+  #[test]
+  fn parallel_walk_declines_when_the_root_cannot_be_read() {
+    let root = fixture("does-not-exist");
+    let builder = builder(&root, &["**/package.json"]);
+    assert_eq!(walk_in_parallel(&builder, &root, None), None);
+  }
+
+  #[test]
+  fn files_are_ordered_depth_first_by_the_position_of_each_ancestor_among_its_siblings() {
+    let root = Path::new("/root");
+    // Entries of one directory are in listed order, but directories are
+    // interleaved as if read by different threads
+    let seen = seen(
+      root,
+      &[
+        ("zebra", false),
+        ("package.json", true),
+        ("apple", false),
+        ("apple/package.json", true),
+        ("zebra/nested", false),
+        ("zebra/package.json", true),
+        ("apple/README.md", false),
+        ("zebra/nested/package.json", true),
+      ],
+    );
+    let actual = sort_into_walk_order(root, &seen).expect("every ancestor was seen");
+    let expected: Vec<PathBuf> = [
+      "zebra/nested/package.json",
+      "zebra/package.json",
+      "package.json",
+      "apple/package.json",
+    ]
+    .iter()
+    .map(|path| root.join(path))
+    .collect();
+    assert_eq!(actual, expected);
+  }
+
+  #[test]
+  fn ordering_declines_when_an_ancestor_was_never_seen() {
+    let root = Path::new("/root");
+    let seen = seen(root, &[("package.json", true), ("orphan/package.json", true)]);
+    assert_eq!(sort_into_walk_order(root, &seen), None);
+  }
 }

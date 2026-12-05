@@ -8,7 +8,10 @@
 //!   and `error` is what can go wrong.
 
 use {
-  crate::errors::{WriteError, WriteErrors},
+  crate::{
+    errors::{WriteError, WriteErrors},
+    logger,
+  },
   std::path::{Path, PathBuf},
 };
 
@@ -91,28 +94,46 @@ impl Disk {
     if errors.is_empty() { Ok(()) } else { Err(WriteErrors(errors)) }
   }
 
+  /// Find the package.json files matching the source `patterns`, and read
+  /// and parse each one other than the root's, which is already loaded.
+  /// Pass the `reads` of the result to `add_package_files`, which logs any
+  /// which could not be read.
+  pub fn find_package_files<T: DiskIo>(&self, io: &T, patterns: &[String]) -> FoundPackageJsons {
+    let root_filepath = self.package_json_root().map(|file| file.filepath.as_path());
+    let found = io.find_and_read_package_jsons(&self.cwd, patterns, root_filepath);
+    // What the threads which walked and read logged, in a fixed order
+    logger::print_worker_lines();
+    found
+  }
+
   /// Read every package.json named in `paths`. Skips a path that equals the
   /// root's filepath so the root is not parsed twice. Successfully parsed
   /// files are appended to `package_json_files`. Failures are logged and
   /// skipped.
+  #[cfg(test)]
   pub fn load_package_files<T: DiskIo>(&mut self, io: &T, paths: &[PathBuf]) {
-    let root_filepath = self.package_json_root().map(|f| f.filepath.clone());
-    for path in paths {
-      if root_filepath.as_ref() == Some(path) {
-        continue;
-      }
-      match io.read_textfile(path) {
-        Some(Ok(file)) => {
-          if let Some(parsed) = parse_json_file(file.contents, file.filepath) {
-            self.package_json_files.push(parsed);
-          }
-        }
-        Some(Err(err)) => {
-          log::error!("{err}");
-        }
-        None => {
-          log::error!("package.json not readable at {}", path.to_str().unwrap_or("unknown"));
-        }
+    let reads = self.read_package_files(io, paths);
+    self.add_package_files(reads);
+  }
+
+  /// The reading half of `load_package_files`: read and parse every
+  /// package.json named in `paths` except the root's, without logging and
+  /// without changing `self`. Pass the result to `add_package_files`.
+  #[cfg(test)]
+  pub fn read_package_files<T: DiskIo>(&self, io: &T, paths: &[PathBuf]) -> Vec<PackageJsonRead> {
+    let root_filepath = self.package_json_root().map(|file| file.filepath.as_path());
+    read_package_jsons(io, paths, root_filepath)
+  }
+
+  /// Append each parsed file and log each failure, in the order the files
+  /// were found.
+  pub fn add_package_files(&mut self, reads: Vec<PackageJsonRead>) {
+    for read in reads {
+      match read {
+        PackageJsonRead::Parsed(file) => self.package_json_files.push(file),
+        PackageJsonRead::InvalidJson { path, error } => log_invalid_json(&path, &error),
+        PackageJsonRead::ReadError(err) => log::error!("{err}"),
+        PackageJsonRead::Missing { path } => log::error!("package.json not readable at {}", path.to_str().unwrap_or("unknown")),
       }
     }
   }

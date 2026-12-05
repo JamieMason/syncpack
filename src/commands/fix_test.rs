@@ -711,27 +711,27 @@ fn fix_pnpm_catalog_creates_yaml_when_absent() {
 }
 
 use std::{
-  cell::RefCell,
   path::{Path, PathBuf},
+  sync::Mutex,
 };
 
 /// MockDiskIo wrapper that records `write_*_file` paths. Used by the
 /// `pnpm_fix_writes_yaml_to_disk` test to verify the disk write loop fires.
 struct RecordingDiskIo {
   inner: MockDiskIo,
-  writes: RefCell<Vec<PathBuf>>,
+  writes: Mutex<Vec<PathBuf>>,
 }
 
 impl RecordingDiskIo {
   fn recorded_writes(&self) -> Vec<PathBuf> {
-    self.writes.borrow().clone()
+    self.writes.lock().unwrap().clone()
   }
 }
 
 fn recording_disk() -> RecordingDiskIo {
   RecordingDiskIo {
     inner: MockDiskIo::new(),
-    writes: RefCell::new(vec![]),
+    writes: Mutex::new(vec![]),
   }
 }
 
@@ -765,17 +765,17 @@ impl crate::disk::DiskIo for RecordingDiskIo {
   }
 
   fn write_bytes(&self, filepath: &Path, _bytes: &[u8]) -> Result<(), crate::disk::DiskIoError> {
-    self.writes.borrow_mut().push(filepath.to_path_buf());
+    self.writes.lock().unwrap().push(filepath.to_path_buf());
     Ok(())
   }
 
   fn write_json_file<V: serde::ser::Serialize>(&self, file: &crate::disk::File<V>) -> Result<(), crate::disk::DiskIoError> {
-    self.writes.borrow_mut().push(file.filepath.clone());
+    self.writes.lock().unwrap().push(file.filepath.clone());
     Ok(())
   }
 
   fn write_yaml_file(&self, file: &crate::disk::YamlFile) -> Result<(), crate::disk::DiskIoError> {
-    self.writes.borrow_mut().push(file.filepath.clone());
+    self.writes.lock().unwrap().push(file.filepath.clone());
     Ok(())
   }
 
