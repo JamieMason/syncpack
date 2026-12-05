@@ -1413,17 +1413,27 @@ mod walk {
     crate::disk::{
       DiskIo, LiveDiskIo, PackageJsonRead, read_package_jsons,
       walk::{WalkedEntry, sort_into_walk_order, walk_builder, walk_in_parallel, walk_sequentially},
+      walk_scope::WalkScope,
     },
-    std::path::{Path, PathBuf},
+    std::{
+      fs,
+      path::{Path, PathBuf},
+      sync::Arc,
+    },
   };
 
   fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
   }
 
-  fn builder(root: &Path, patterns: &[&str]) -> ignore::WalkBuilder {
+  fn builder(root: &Path, patterns: &[&str]) -> (ignore::WalkBuilder, Arc<WalkScope>) {
     let patterns: Vec<String> = patterns.iter().map(|pattern| pattern.to_string()).collect();
     walk_builder(root, &patterns)
+  }
+
+  /// The same walk, entering every directory
+  fn unpruned(root: &Path, patterns: &[&str]) -> (ignore::WalkBuilder, Arc<WalkScope>) {
+    (builder(root, patterns).0, Arc::new(WalkScope::everything(root)))
   }
 
   fn seen(root: &Path, entries: &[(&str, bool)]) -> Vec<WalkedEntry> {
@@ -1450,12 +1460,12 @@ mod walk {
     ];
     for (name, patterns) in cases {
       let root = fixture(name);
-      let builder = builder(&root, patterns);
-      let expected = walk_sequentially(&mut builder.clone());
+      let (builder, scope) = builder(&root, patterns);
+      let expected = walk_sequentially(&mut builder.clone(), &scope);
       assert!(!expected.is_empty(), "{name} {patterns:?} should match files");
       // Thread scheduling differs from run to run, the result must not
       for attempt in 0..20 {
-        let actual = walk_in_parallel(&builder, &root, None).expect("walk without errors");
+        let actual = walk_in_parallel(&builder, &scope, &root, None).expect("walk without errors");
         assert_eq!(actual, expected, "{name} {patterns:?} attempt {attempt}");
       }
     }
@@ -1478,8 +1488,8 @@ mod walk {
     let root = fixture("fluid-framework");
     let patterns = ["package.json".to_string(), "**/package.json".to_string()];
     let root_package_json = root.join("package.json");
-    let mut builder = walk_builder(&root, &patterns);
-    let expected_paths = walk_sequentially(&mut builder);
+    let (mut builder, scope) = walk_builder(&root, &patterns);
+    let expected_paths = walk_sequentially(&mut builder, &scope);
     let expected_reads = parsed(read_package_jsons(&io, &expected_paths, Some(&root_package_json)));
     assert!(expected_paths.contains(&root_package_json), "the root is found");
     assert_eq!(expected_reads.len(), expected_paths.len() - 1, "every file but the root is read");
@@ -1505,8 +1515,8 @@ mod walk {
   #[test]
   fn parallel_walk_declines_when_the_root_cannot_be_read() {
     let root = fixture("does-not-exist");
-    let builder = builder(&root, &["**/package.json"]);
-    assert_eq!(walk_in_parallel(&builder, &root, None), None);
+    let (builder, scope) = builder(&root, &["**/package.json"]);
+    assert_eq!(walk_in_parallel(&builder, &scope, &root, None), None);
   }
 
   #[test]
@@ -1545,5 +1555,219 @@ mod walk {
     let root = Path::new("/root");
     let seen = seen(root, &[("package.json", true), ("orphan/package.json", true)]);
     assert_eq!(sort_into_walk_order(root, &seen), None);
+  }
+
+  fn scope(patterns: &[&str]) -> WalkScope {
+    let patterns: Vec<String> = patterns.iter().map(|pattern| pattern.to_string()).collect();
+    WalkScope::new(Path::new("/root"), &patterns)
+  }
+
+  fn may_contain(scope: &WalkScope, dir: &str) -> bool {
+    scope.may_contain_matches(&Path::new("/root").join(dir))
+  }
+
+  #[test]
+  fn a_pattern_without_double_star_reaches_only_as_deep_as_it_is_long() {
+    let scope = scope(&["/package.json", "packages/*/package.json"]);
+    assert!(may_contain(&scope, "packages"));
+    assert!(may_contain(&scope, "packages/a"));
+    assert!(
+      !may_contain(&scope, "packages/a/src"),
+      "the pattern names a file two levels down, not three"
+    );
+    assert!(!may_contain(&scope, "docs"), "nothing matches outside packages");
+    assert!(!may_contain(&scope, "apps/a"));
+  }
+
+  #[test]
+  fn each_part_of_a_pattern_is_matched_against_one_directory_name() {
+    let scope = scope(&["apps/web-*/package.json", "libs/[ab]?/x/package.json"]);
+    assert!(may_contain(&scope, "apps/web-admin"));
+    assert!(!may_contain(&scope, "apps/api"));
+    assert!(may_contain(&scope, "libs/a1"));
+    assert!(may_contain(&scope, "libs/a1/x"));
+    assert!(!may_contain(&scope, "libs/c1"));
+    assert!(!may_contain(&scope, "libs/a1/y"));
+  }
+
+  #[test]
+  fn double_star_reaches_any_depth_from_where_it_appears() {
+    let scope = scope(&["packages/**/package.json"]);
+    assert!(may_contain(&scope, "packages"));
+    assert!(may_contain(&scope, "packages/a/b/c/d"));
+    assert!(!may_contain(&scope, "tools"));
+    assert!(may_contain(&self::scope(&["**/package.json"]), "anything/at/all"));
+  }
+
+  #[test]
+  fn an_exclude_of_everything_inside_a_directory_rules_it_out() {
+    let scope = scope(&[
+      "packages/**/package.json",
+      "!**/src/**/package.json",
+      "!**/dist/**/package.json",
+      "/package.json",
+    ]);
+    assert!(may_contain(&scope, "packages/a"));
+    assert!(!may_contain(&scope, "packages/a/src"));
+    assert!(!may_contain(&scope, "packages/a/dist"));
+    assert!(may_contain(&scope, "packages/a/test"));
+    assert!(may_contain(&scope, "packages/src-utils"), "only a directory called src is excluded");
+    assert!(!may_contain(&scope, "src"), "nothing includes it in the first place");
+  }
+
+  #[test]
+  fn an_exclude_does_not_rule_out_a_directory_a_later_include_reaches() {
+    let scope = scope(&[
+      "packages/**/package.json",
+      "!**/src/**/package.json",
+      "packages/a/src/fixtures/*/package.json",
+    ]);
+    assert!(may_contain(&scope, "packages/a/src"), "the last pattern puts files in here back");
+    assert!(may_contain(&scope, "packages/a/src/fixtures"));
+    assert!(!may_contain(&scope, "packages/b/src"), "the last pattern cannot reach in here");
+  }
+
+  #[test]
+  fn an_exclude_does_not_rule_out_files_with_another_name() {
+    let scope = scope(&["packages/**/package.json", "packages/**/deno.json", "!**/src/**/package.json"]);
+    assert!(may_contain(&scope, "packages/a/src"), "a deno.json in here is still included");
+  }
+
+  #[test]
+  fn an_exclude_before_the_include_does_not_rule_anything_out() {
+    let scope = scope(&["!**/src/**/package.json", "packages/**/package.json"]);
+    assert!(may_contain(&scope, "packages/a/src"), "the include comes last and wins");
+  }
+
+  #[test]
+  fn nothing_is_ruled_out_when_a_pattern_is_not_understood() {
+    for patterns in [
+      &["package.json"][..],
+      &["packages/{a,b}/package.json"],
+      &["packages/*/"],
+      &["!**/src/**/package.json"],
+      &[],
+    ] {
+      let scope = scope(patterns);
+      assert!(may_contain(&scope, "docs"), "{patterns:?}");
+      assert!(may_contain(&scope, "packages/a/src"), "{patterns:?}");
+    }
+  }
+
+  /// A throwaway tree with a package.json and a deno.json in every directory
+  struct Tree(PathBuf);
+
+  impl Tree {
+    fn new(name: &str) -> Self {
+      let root = std::env::temp_dir().join(format!("syncpack-walk-{name}-{}", std::process::id()));
+      let _ = fs::remove_dir_all(&root);
+      let dirs = [
+        "",
+        "packages",
+        "packages/a",
+        "packages/a/src",
+        "packages/a/src/fixtures",
+        "packages/a/src/fixtures/one",
+        "packages/a/dist",
+        "packages/a/test",
+        "packages/b",
+        "packages/b/src",
+        "packages/b/lib",
+        "packages/b/lib/deep",
+        "packages/src",
+        "apps",
+        "apps/web-admin",
+        "apps/web-admin/src",
+        "apps/api",
+        "docs",
+        "docs/src",
+        "tools",
+        "tools/build",
+        "tools/build/src",
+        "node_modules",
+        "node_modules/x",
+      ];
+      for dir in dirs {
+        fs::create_dir_all(root.join(dir)).expect("create dir");
+        for file in ["package.json", "deno.json", "notes.txt"] {
+          fs::write(root.join(dir).join(file), "{}").expect("write file");
+        }
+      }
+      // Canonical, as the walk reports paths under it
+      Self(root.canonicalize().expect("canonical root"))
+    }
+  }
+
+  impl Drop for Tree {
+    fn drop(&mut self) {
+      let _ = fs::remove_dir_all(&self.0);
+    }
+  }
+
+  #[test]
+  fn skipping_directories_never_changes_what_is_found() {
+    let tree = Tree::new("equivalence");
+    let root = &tree.0;
+    let pattern_sets: [&[&str]; 16] = [
+      &["/package.json", "packages/*/package.json"],
+      &["packages/**/package.json"],
+      &["**/package.json"],
+      &[
+        "packages/**/package.json",
+        "!**/src/**/package.json",
+        "!**/dist/**/package.json",
+        "/package.json",
+      ],
+      &[
+        "packages/**/package.json",
+        "!**/src/**/package.json",
+        "packages/a/src/fixtures/*/package.json",
+      ],
+      &["packages/**/package.json", "packages/**/deno.json", "!**/src/**/package.json"],
+      &["!**/src/**/package.json", "packages/**/package.json"],
+      &["apps/web-*/package.json", "tools/*/src/package.json"],
+      &["apps/**/package.json", "!apps/api/package.json"],
+      &["packages/*/package.json", "!packages/b/package.json", "/package.json"],
+      &["**/package.json", "!**/lib/**/package.json", "!docs/**/package.json"],
+      &["packages/*/*/package.json", "!**/test/**/package.json"],
+      &["package.json"],
+      &["packages/{a,b}/package.json"],
+      &["packages/**/*.json", "!**/src/**/package.json"],
+      &[
+        "packages/a/**/package.json",
+        "!packages/a/src/**/package.json",
+        "packages/a/src/package.json",
+      ],
+    ];
+    for patterns in pattern_sets {
+      let (mut everywhere, everything) = unpruned(root, patterns);
+      let expected = walk_sequentially(&mut everywhere, &everything);
+      let (mut pruned, scope) = builder(root, patterns);
+      assert_eq!(walk_sequentially(&mut pruned, &scope), expected, "sequential walk of {patterns:?}");
+      for attempt in 0..5 {
+        let actual = walk_in_parallel(&pruned, &scope, root, None).expect("walk without errors");
+        assert_eq!(actual, expected, "parallel walk of {patterns:?}, attempt {attempt}");
+      }
+    }
+  }
+
+  #[test]
+  fn directories_which_cannot_hold_a_match_are_not_entered() {
+    let tree = Tree::new("pruning");
+    let root = &tree.0;
+    let (_, scope) = builder(root, &["packages/**/package.json", "!**/src/**/package.json", "/package.json"]);
+    for (dir, entered) in [
+      ("packages", true),
+      ("packages/a", true),
+      ("packages/a/test", true),
+      ("packages/a/src", false),
+      ("packages/b/src", false),
+      ("packages/src", false),
+      ("docs", false),
+      ("apps", false),
+      ("tools", false),
+    ] {
+      assert_eq!(scope.may_contain_matches(&root.join(dir)), entered, "{dir}");
+    }
   }
 }

@@ -7,6 +7,7 @@
 //! - The walk runs on several threads (`walk_in_parallel`). Threads meet files in no particular order, and syncpack's output depends on the
 //!   order of the files, so the order a walk on one thread would have found them in is worked out afterwards (`sort_into_walk_order`).
 //! - Files are read and parsed by other threads while the walk is still finding more (`walk_and_read_in_parallel`).
+//! - Directories which cannot hold a matching file are not entered, see `WalkScope`.
 //! - If the walk on several threads meets any error, the whole walk is done again on one thread (`walk_sequentially`), which logs each
 //!   error as it meets it.
 //!
@@ -14,7 +15,7 @@
 //! are the same.
 
 use {
-  super::{DiskIo, FoundPackageJsons, PackageJsonRead, read_package_json, read_package_jsons},
+  super::{DiskIo, FoundPackageJsons, PackageJsonRead, read_package_json, read_package_jsons, walk_scope::WalkScope},
   crate::logger,
   std::{
     collections::HashMap,
@@ -32,31 +33,32 @@ use {
 /// Every `.json` file under `root` which matches `patterns`, in the order a
 /// walk on one thread finds them.
 pub(super) fn find_package_jsons(root: &Path, patterns: &[String]) -> Vec<PathBuf> {
-  let mut builder = walk_builder(root, patterns);
-  walk_in_parallel(&builder, root, None).unwrap_or_else(|| {
+  let (mut builder, scope) = walk_builder(root, patterns);
+  walk_in_parallel(&builder, &scope, root, None).unwrap_or_else(|| {
     // What the abandoned walk logged is about to be logged again
     logger::discard_worker_lines();
     log::debug!("Walking on one thread, the walk on several threads met an error");
-    walk_sequentially(&mut builder)
+    walk_sequentially(&mut builder, &scope)
   })
 }
 
 /// `find_package_jsons`, with each file other than `except` read and parsed
 /// by `io` while the walk goes on.
 pub(super) fn find_and_read_package_jsons<T: DiskIo>(io: &T, root: &Path, patterns: &[String], except: Option<&Path>) -> FoundPackageJsons {
-  let mut builder = walk_builder(root, patterns);
-  walk_and_read_in_parallel(io, &builder, root, except).unwrap_or_else(|| {
+  let (mut builder, scope) = walk_builder(root, patterns);
+  walk_and_read_in_parallel(io, &builder, &scope, root, except).unwrap_or_else(|| {
     // What the abandoned walk logged is about to be logged again
     logger::discard_worker_lines();
     log::debug!("Walking on one thread, the walk on several threads met an error");
-    let paths = walk_sequentially(&mut builder);
+    let paths = walk_sequentially(&mut builder, &scope);
     let reads = read_package_jsons(io, &paths, except);
     FoundPackageJsons { paths, reads }
   })
 }
 
-/// A walk of `root` which yields what matches the source `patterns`.
-pub(super) fn walk_builder(root: &Path, patterns: &[String]) -> ignore::WalkBuilder {
+/// A walk of `root` which yields what matches the source `patterns`, and
+/// the directories it need not enter.
+pub(super) fn walk_builder(root: &Path, patterns: &[String]) -> (ignore::WalkBuilder, Arc<WalkScope>) {
   let mut overrides = ignore::overrides::OverrideBuilder::new(root);
   for pattern in patterns {
     if let Err(err) = overrides.add(pattern) {
@@ -69,13 +71,17 @@ pub(super) fn walk_builder(root: &Path, patterns: &[String]) -> ignore::WalkBuil
   });
   let mut builder = ignore::WalkBuilder::new(root);
   builder.require_git(false).overrides(overrides);
-  builder
+  (builder, Arc::new(WalkScope::new(root, patterns)))
 }
 
 /// Should the walk yield this entry and, if it is a directory, enter it?
-fn is_walkable(entry: &ignore::DirEntry) -> bool {
+fn is_walkable(entry: &ignore::DirEntry, scope: &WalkScope) -> bool {
   let name = entry.file_name();
-  name != "node_modules" && name != ".git"
+  if name == "node_modules" || name == ".git" {
+    return false;
+  }
+  let is_dir = entry.file_type().is_some_and(|file_type| file_type.is_dir());
+  !is_dir || entry.depth() == 0 || scope.may_contain_matches(entry.path())
 }
 
 /// Is this walked entry a `.json` file?
@@ -86,9 +92,10 @@ fn is_json_file(entry: &ignore::DirEntry) -> bool {
 /// Walk on one thread, logging each error as it is met. The paths come
 /// back depth first, with the entries of each directory in the order the
 /// file system lists them.
-pub(super) fn walk_sequentially(builder: &mut ignore::WalkBuilder) -> Vec<PathBuf> {
+pub(super) fn walk_sequentially(builder: &mut ignore::WalkBuilder, scope: &Arc<WalkScope>) -> Vec<PathBuf> {
+  let scope = Arc::clone(scope);
   builder
-    .filter_entry(is_walkable)
+    .filter_entry(move |entry| is_walkable(entry, &scope))
     .build()
     .filter_map(|result| match result {
       Ok(entry) => Some(entry),
@@ -132,16 +139,18 @@ pub(super) struct WalkedEntry {
 /// returns.
 pub(super) fn walk_in_parallel(
   builder: &ignore::WalkBuilder,
+  scope: &Arc<WalkScope>,
   root: &Path,
   found_files: Option<mpsc::Sender<PathBuf>>,
 ) -> Option<Vec<PathBuf>> {
+  let scope = Arc::clone(scope);
   let seen: Arc<Mutex<Vec<WalkedEntry>>> = Arc::new(Mutex::new(Vec::new()));
   let failed = AtomicBool::new(false);
   let mut builder = builder.clone();
   let seen_by_filter = Arc::clone(&seen);
   builder
     .filter_entry(move |entry| {
-      if !is_walkable(entry) {
+      if !is_walkable(entry, &scope) {
         return false;
       }
       let path = entry.path().to_path_buf();
@@ -186,6 +195,7 @@ const READ_THREADS: usize = 6;
 fn walk_and_read_in_parallel<T: DiskIo>(
   io: &T,
   builder: &ignore::WalkBuilder,
+  walk_scope: &Arc<WalkScope>,
   root: &Path,
   except: Option<&Path>,
 ) -> Option<FoundPackageJsons> {
@@ -209,7 +219,7 @@ fn walk_and_read_in_parallel<T: DiskIo>(
         })
       })
       .collect();
-    let paths = walk_in_parallel(builder, root, Some(found_files));
+    let paths = walk_in_parallel(builder, walk_scope, root, Some(found_files));
     let mut read_by_path: HashMap<PathBuf, PackageJsonRead> = HashMap::new();
     for reader in readers {
       read_by_path.extend(reader.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));

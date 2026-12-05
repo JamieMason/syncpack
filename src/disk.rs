@@ -2,7 +2,7 @@
 //!
 //! - `Disk` (this file) owns every file which syncpack can write.
 //! - `io` is the only place which reaches outside the process: the `DiskIo` trait and the real file system behind it.
-//! - `walk` finds the package.json files.
+//! - `walk` finds the package.json files; `walk_scope` tells it which directories to leave alone.
 //! - `package_json` and `yaml` read, edit and write the two kinds of file.
 //! - `file` is a file held in memory, `nodejs` runs Node.js for JavaScript config files, `package_manager` tells which one a project uses
 //!   and `error` is what can go wrong.
@@ -25,6 +25,7 @@ mod nodejs;
 mod package_json;
 mod package_manager;
 mod walk;
+mod walk_scope;
 mod yaml;
 
 pub use {error::*, file::*, io::*, package_json::*, package_manager::*, yaml::*};
