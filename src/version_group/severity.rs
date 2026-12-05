@@ -58,6 +58,24 @@ pub enum InstanceAction {
   Fix(Severity),
 }
 
+impl InstanceAction {
+  /// Is the instance wrong in a way which makes a command fail: an error,
+  /// or something which should be fixed and has not been?
+  pub fn is_issue(self) -> bool {
+    matches!(self, Self::Render(Severity::Error) | Self::Fix(_))
+  }
+
+  /// Should the instance be changed by `fix`?
+  pub fn is_fix(self) -> bool {
+    matches!(self, Self::Fix(_))
+  }
+
+  /// Is the instance wrong in a way which `fix` cannot put right?
+  pub fn is_unfixable(self) -> bool {
+    matches!(self, Self::Render(Severity::Error))
+  }
+}
+
 pub(super) const BANNED_KEYS: &[&str] = &["IsBanned"];
 pub(super) const PINNED_KEYS: &[&str] = &[
   "DiffersToPin",

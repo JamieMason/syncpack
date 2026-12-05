@@ -2,9 +2,7 @@ use crate::{
   commands::ui::{self, instance_lines::InstanceLines},
   context::Context,
   errors::SyncpackError,
-  instance::Severity,
   logger::info_line,
-  version_group::InstanceAction,
 };
 
 #[cfg(test)]
@@ -40,9 +38,7 @@ pub fn run(ctx: Context) -> Result<Context, SyncpackError> {
             None => ui::instance::print(&ctx, instance),
           }
         }
-        if matches!(action, InstanceAction::Render(Severity::Error) | InstanceAction::Fix(_)) {
-          is_invalid = true;
-        }
+        is_invalid |= action.is_issue();
       }
     }
   }

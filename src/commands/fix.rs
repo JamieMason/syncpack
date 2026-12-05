@@ -8,90 +8,89 @@ use {
     context::Context,
     disk::DiskIo,
     errors::SyncpackError,
-    instance::{FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, Severity},
+    instance::{FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance},
     specifier::Specifier,
-    version_group::InstanceAction,
   },
   std::rc::Rc,
 };
 
 pub fn run<D: DiskIo>(mut ctx: Context, reporter: &dyn FixReporter, io: &D) -> Result<Context, SyncpackError> {
-  let mut contains_unfixable_issues = false;
-  let mut was_invalid = false;
-  let strict = ctx.config.rcfile.strict;
-  // Each instance to fix, and whether it is banned and so is removed
-  let mut fix_actions: Vec<(InstanceIdx, bool)> = vec![];
+  let found = find_and_report_fixes(&ctx, reporter);
 
-  ctx
-    .version_groups
-    .iter()
-    .filter(|group| !group.dependencies().is_empty() && !group.is_ignored())
-    .for_each(|group| {
-      let mut has_printed_group = false;
-      group.get_sorted_dependencies(&ctx.config.cli.sort).for_each(|dependency| {
-        let mut has_printed_dependency = false;
-        // Most dependencies have nothing to fix and print nothing: find that
-        // out before paying to sort their instances
-        let mut has_fixes = false;
-        for (_, instance) in dependency.get_instances(&ctx.instances) {
-          match group.resolve_action(instance, strict) {
-            InstanceAction::Render(Severity::Error) => contains_unfixable_issues = true,
-            InstanceAction::Fix(_) => has_fixes = true,
-            _ => {}
-          }
-        }
-        if !has_fixes {
-          return;
-        }
-        dependency
-          .get_sorted_instances(&ctx.instances, &ctx.sources.all)
-          .for_each(|(idx, instance)| {
-            let action = group.resolve_action(instance, strict);
-            // `Render(Error)` from non-fixable states (Unfixable, Conflict,
-            // strict-Suspect, user-configured Error on Fixable) cannot be
-            // auto-fixed in this pass.
-            if matches!(action, InstanceAction::Render(Severity::Error)) {
-              contains_unfixable_issues = true;
-            }
-            // Only `Fix(_)` instances are applied. `Render(Warn)` surfaces but
-            // does not change state; `Skip` is silent.
-            if !matches!(action, InstanceAction::Fix(_)) {
-              return;
-            }
-            was_invalid = true;
-            if !has_printed_group {
-              reporter.on_group_header(&ctx, group);
-              has_printed_group = true;
-            }
-            if !has_printed_dependency {
-              reporter.on_dependency(&ctx, dependency, group.variant_label());
-              has_printed_dependency = true;
-            }
-            reporter.on_instance(&ctx, instance, group.variant_label());
-            fix_actions.push((idx, instance.is_banned()));
-          });
-      })
-    });
-
-  apply_fix_actions(&mut ctx, &fix_actions);
+  apply_fix_actions(&mut ctx, &found.fixes);
 
   if !ctx.config.cli.dry_run {
     ctx.disk.write_dirty(io, ctx.config.rcfile.indent.as_deref())?;
   }
 
-  if contains_unfixable_issues {
+  if found.has_unfixable_issues {
     reporter.on_unfixable_warning();
-  }
-
-  if !contains_unfixable_issues && !was_invalid {
+  } else if found.fixes.is_empty() {
     reporter.on_no_issues();
   }
 
-  if contains_unfixable_issues {
+  if found.has_unfixable_issues {
     Err(ctx.issues_found())
   } else {
     Ok(ctx)
   }
+}
+
+/// What `fix` found to do in the project.
+struct Found {
+  /// Each instance to fix, and whether it is banned and so is removed.
+  /// Apply-time dispatch reads `instance.descriptor.source_idx`; no
+  /// SourceIdx is duplicated into the action tuple.
+  fixes: Vec<(InstanceIdx, bool)>,
+  /// Whether any instance is wrong in a way which cannot be fixed here:
+  /// `Render(Error)` from non-fixable states (Unfixable, Conflict,
+  /// strict-Suspect, user-configured Error on Fixable).
+  has_unfixable_issues: bool,
+}
+
+/// Find every instance to fix, reporting each under its group and
+/// dependency. Only `Fix(_)` instances are applied: `Render(Warn)` surfaces
+/// but does not change state, and `Skip` is silent.
+fn find_and_report_fixes(ctx: &Context, reporter: &dyn FixReporter) -> Found {
+  let strict = ctx.config.rcfile.strict;
+  let mut found = Found {
+    fixes: vec![],
+    has_unfixable_issues: false,
+  };
+  let fixable_groups = ctx
+    .version_groups
+    .iter()
+    .filter(|group| !group.dependencies().is_empty() && !group.is_ignored());
+
+  for group in fixable_groups {
+    let mut has_printed_group = false;
+    for dependency in group.get_sorted_dependencies(&ctx.config.cli.sort) {
+      // Most dependencies have nothing to fix and print nothing: find that
+      // out before paying to sort their instances
+      let mut has_fixes = false;
+      for (_, instance) in dependency.get_instances(&ctx.instances) {
+        let action = group.resolve_action(instance, strict);
+        found.has_unfixable_issues |= action.is_unfixable();
+        has_fixes |= action.is_fix();
+      }
+      if !has_fixes {
+        continue;
+      }
+      if !has_printed_group {
+        reporter.on_group_header(ctx, group);
+        has_printed_group = true;
+      }
+      reporter.on_dependency(ctx, dependency, group.variant_label());
+      let instances_to_fix = dependency
+        .get_sorted_instances(&ctx.instances, &ctx.sources.all)
+        .filter(|(_, instance)| group.resolve_action(instance, strict).is_fix());
+      for (idx, instance) in instances_to_fix {
+        reporter.on_instance(ctx, instance, group.variant_label());
+        found.fixes.push((idx, instance.is_banned()));
+      }
+    }
+  }
+  found
 }
 
 /// Apply the recorded fix actions in the order they were collected. An
