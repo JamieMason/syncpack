@@ -3,7 +3,11 @@ use {
     context::Context,
     parallel::par_map,
     rcfile::Rcfile,
-    source::{FormatMismatch, FormatMismatchVariant::*, Source},
+    source::{
+      FormatMismatch,
+      FormatMismatchVariant::{self, *},
+      Source,
+    },
   },
   serde_json::Value,
 };
@@ -38,53 +42,45 @@ pub fn visit_formatting(mut ctx: Context) -> Context {
 /// Every way in which a package.json is not formatted as the config asks,
 /// in the order they are reported and fixed.
 fn get_mismatches(rcfile: &Rcfile, contents: &Value) -> Vec<FormatMismatch> {
-  let mut mismatches: Vec<FormatMismatch> = Vec::new();
-  if (rcfile.sort_packages || !rcfile.sort_first.is_empty())
-    && let Some(expected) = format::get_sorted_first(rcfile, contents)
-  {
-    mismatches.push(FormatMismatch {
-      expected,
-      property_path: "/".to_string(),
-      variant: PackagePropertiesAreNotSorted,
-    });
+  let sorts_properties = rcfile.sort_packages || !rcfile.sort_first.is_empty();
+  let sorts_exports = !rcfile.sort_exports.is_empty();
+
+  let unsorted_properties = sorts_properties
+    .then(|| format::get_sorted_first(rcfile, contents))
+    .flatten()
+    .map(|expected| mismatch(PackagePropertiesAreNotSorted, "/", expected));
+  let unformatted_bugs = rcfile
+    .format_bugs
+    .then(|| format::get_formatted_bugs(contents))
+    .flatten()
+    .map(|expected| mismatch(BugsPropertyIsNotFormatted, "/bugs", expected));
+  let unformatted_repository = rcfile
+    .format_repository
+    .then(|| format::get_formatted_repository(contents))
+    .flatten()
+    .map(|expected| mismatch(RepositoryPropertyIsNotFormatted, "/repository", expected));
+  let unsorted_exports = sorts_exports
+    .then(|| format::get_sorted_exports(rcfile, contents))
+    .flatten()
+    .map(|expected| mismatch(ExportsPropertyIsNotSorted, "/exports", expected));
+  let unsorted_az = rcfile
+    .sort_az
+    .iter()
+    .filter_map(|key| format::get_sorted_az(key, contents).map(|expected| mismatch(PropertyIsNotSortedAz, &format!("/{key}"), expected)));
+
+  [unsorted_properties, unformatted_bugs, unformatted_repository, unsorted_exports]
+    .into_iter()
+    .flatten()
+    .chain(unsorted_az)
+    .collect()
+}
+
+/// The property at `property_path` breaks the rule `variant`, and should be
+/// `expected`.
+fn mismatch(variant: FormatMismatchVariant, property_path: &str, expected: Value) -> FormatMismatch {
+  FormatMismatch {
+    expected,
+    property_path: property_path.to_string(),
+    variant,
   }
-  if rcfile.format_bugs
-    && let Some(expected) = format::get_formatted_bugs(contents)
-  {
-    mismatches.push(FormatMismatch {
-      expected,
-      property_path: "/bugs".to_string(),
-      variant: BugsPropertyIsNotFormatted,
-    });
-  }
-  if rcfile.format_repository
-    && let Some(expected) = format::get_formatted_repository(contents)
-  {
-    mismatches.push(FormatMismatch {
-      expected,
-      property_path: "/repository".to_string(),
-      variant: RepositoryPropertyIsNotFormatted,
-    });
-  }
-  if !rcfile.sort_exports.is_empty()
-    && let Some(expected) = format::get_sorted_exports(rcfile, contents)
-  {
-    mismatches.push(FormatMismatch {
-      expected,
-      property_path: "/exports".to_string(),
-      variant: ExportsPropertyIsNotSorted,
-    });
-  }
-  if !rcfile.sort_az.is_empty() {
-    for key in rcfile.sort_az.iter() {
-      if let Some(expected) = format::get_sorted_az(key, contents) {
-        mismatches.push(FormatMismatch {
-          expected,
-          property_path: format!("/{key}"),
-          variant: PropertyIsNotSortedAz,
-        });
-      }
-    }
-  }
-  mismatches
 }

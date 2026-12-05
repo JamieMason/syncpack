@@ -82,11 +82,6 @@ impl Context {
     config.rcfile.all_dependency_types.extend(dep_types);
     let mut groups = Groups::from_config(&mut config, &sources)?;
 
-    // Single uniform iteration. Each dep type's `source` field gates which
-    // source kinds it's invoked against. Catalog vs non-catalog branching
-    // reads `dependency_type.is_catalog_definition` at use sites. Descriptors
-    // are owned and consumed directly; package_name is looked up at each use
-    // site via `sources.all[idx].name()` (no String clone per descriptor).
     let read = if config.cli.subcommand.reads_instances() {
       sources.read_instances(&disk, &config.rcfile.all_dependency_types)
     } else {
@@ -128,8 +123,7 @@ impl Context {
     SyncpackError::IssuesFound
   }
 
-  /// Detected package manager (lives on Disk; accessor preserves call-site
-  /// ergonomics through the field migration).
+  /// The package manager the project uses, if that could be told.
   pub fn package_manager(&self) -> Option<PackageManager> {
     self.disk.package_manager
   }

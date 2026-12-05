@@ -37,8 +37,9 @@ fn check_formatting(ctx: Context, reporter: &dyn FormatReporter) -> Result<Conte
 
 fn fix_formatting<D: DiskIo>(mut ctx: Context, reporter: &dyn FormatReporter, io: &D) -> Result<Context, SyncpackError> {
   let mut was_invalid = false;
-  // Tuples of (sources arena slot, file_idx, name, mismatch_count) so the
-  // immutable borrow of sources ends before we re-borrow mutably below.
+  // Each package to fix, as its position in `sources.all` and its file's in
+  // `disk.package_json_files`, so the immutable borrow of sources ends before
+  // we re-borrow mutably below.
   let mut fix_targets: Vec<(usize, usize)> = vec![];
 
   for (i, source) in ctx.sources.all.iter().enumerate() {

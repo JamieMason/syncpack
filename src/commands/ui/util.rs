@@ -20,18 +20,7 @@ pub fn join_line(lines: Vec<&String>) -> String {
 /// Return a right-aligned column of a count of instances
 /// Example "    38x"
 pub fn count_column(count: usize) -> String {
-  match ui::DEFAULT_INDENT {
-    0 => format!("{count: >0}x"),
-    1 => format!("{count: >1}x"),
-    2 => format!("{count: >2}x"),
-    3 => format!("{count: >3}x"),
-    4 => format!("{count: >4}x"),
-    5 => format!("{count: >5}x"),
-    6 => format!("{count: >6}x"),
-    _ => format!("{count: >7}x"),
-  }
-  .dimmed()
-  .to_string()
+  format!("{count: >width$}x", width = ui::DEFAULT_INDENT).dimmed().to_string()
 }
 
 /// Where each status code is documented: `{STATUS_BASE_URL}/{kebab-case-name}`
