@@ -1,0 +1,150 @@
+use {
+  super::{JsonInstance, instance_to_json, render},
+  crate::{context::Context, test::builder::TestBuilder},
+  serde_json::json,
+};
+
+#[test]
+fn keys_are_in_the_documented_order() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "foo": "1.0.0" } }),
+      json!({ "name": "pkg-b", "version": "0.0.0", "dependencies": { "foo": "2.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  let instance = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.id == "foo in /dependencies of pkg-a")
+    .expect("instance exists");
+  let line = serde_json::to_string(&JsonInstance::new(&ctx, instance, "HighestSemver")).unwrap();
+  let package = serde_json::to_string(&ctx.disk.package_json_files[0].filepath.to_string_lossy()).unwrap();
+  assert_eq!(
+    line,
+    format!(
+      r#"{{"dependency":"foo","dependencyGroup":"foo","dependencyType":"prod","package":{package},"property":["dependencies"],"strategy":"VersionsByName","versionGroup":"HighestSemver","preferredSemverRange":null,"statusCode":"DiffersToHighestOrLowestSemver","statusType":"Fixable","severity":"fix","actual":{{"raw":"1.0.0","type":"exact"}},"expected":{{"raw":"2.0.0","type":"exact"}}}}"#
+    )
+  );
+  // The `Value` used by the JSON reporters has the same content and key order
+  assert_eq!(
+    serde_json::to_string(&instance_to_json(&ctx, instance, "HighestSemver")).unwrap(),
+    line
+  );
+}
+
+/// What `syncpack json` printed before lines were put together from parts:
+/// every instance serialised on its own, in the order instances are reported.
+fn every_line_serialised_on_its_own(ctx: &Context) -> String {
+  let mut text = String::new();
+  for group in ctx
+    .version_groups
+    .iter()
+    .filter(|group| !group.is_ignored() || ctx.config.cli.show_ignored)
+  {
+    for dependency in group.get_sorted_dependencies(&ctx.config.cli.sort) {
+      for (_, instance) in dependency.get_sorted_instances(&ctx.instances, &ctx.sources.all) {
+        group.resolve_action(instance, ctx.config.rcfile.strict);
+        text.push_str(&serde_json::to_string(&JsonInstance::new(ctx, instance, group.variant_label())).unwrap());
+        text.push('\n');
+      }
+    }
+  }
+  text
+}
+
+#[test]
+fn many_lines_keep_their_order() {
+  let packages: Vec<serde_json::Value> = (0..3000)
+    .map(|i| {
+      json!({
+        "name": format!("pkg-{i}"),
+        "version": "0.0.0",
+        "dependencies": { "foo": format!("1.0.{}", i % 7), "bar": "^2.0.0" }
+      })
+    })
+    .collect();
+  let ctx = TestBuilder::new().with_packages(packages).build_and_visit_packages();
+  let (text, is_invalid) = render(&ctx);
+  assert!(is_invalid, "foo has mismatches");
+  assert_eq!(text, every_line_serialised_on_its_own(&ctx));
+}
+
+/// Instances which differ in any one thing a line shows must not share the
+/// parts of a line: here in name (an alias and a dependency group), kind of
+/// dependency, specifier, semver group, state, severity and expected version.
+#[test]
+fn lines_made_from_shared_parts_are_the_lines_of_each_instance() {
+  let packages: Vec<serde_json::Value> = (0..40)
+    .map(|i| {
+      let foo = ["1.0.0", "^1.0.0", "1.0.0", "2.0.0", "~1.0.0"][i % 5];
+      let bar = ["workspace:*", "*", "latest"][i % 3];
+      let dev_foo = ["1.0.0", "2.0.0"][i % 2];
+      let aws_b = ["3.0.0", "3.1.0"][i % 2];
+      json!({
+        "name": format!("pkg-{}", (i * 7) % 40),
+        "version": if i % 5 == 0 { "1.0.0" } else { "2.0.0" },
+        "dependencies": {
+          "foo": foo,
+          "bar": bar,
+          "@aws-sdk/a": "3.0.0",
+          "quoted \"name\"": "1.0.0",
+          "pkg-7": if i % 2 == 0 { "2.0.0" } else { "^1.0.0" }
+        },
+        "devDependencies": { "foo": dev_foo, "@aws-sdk/b": aws_b, "pinned": "0.1.0" },
+        "peerDependencies": { "foo": "*", "banned": "1.0.0" }
+      })
+    })
+    .collect();
+  let ctx = TestBuilder::new()
+    .with_config(json!({
+      "dependencyGroups": [{ "aliasName": "aws-sdk", "dependencies": ["@aws-sdk/**"] }],
+      "semverGroups": [{ "dependencies": ["foo"], "dependencyTypes": ["dev"], "range": "^" }],
+      "versionGroups": [
+        { "dependencies": ["banned"], "isBanned": true },
+        { "dependencies": ["pinned"], "pinVersion": "0.2.0" }
+      ]
+    }))
+    .with_packages(packages)
+    .build_and_visit_packages();
+  let (text, is_invalid) = render(&ctx);
+  let expected = every_line_serialised_on_its_own(&ctx);
+  assert!(is_invalid);
+  assert!(expected.lines().count() > 300);
+  assert!(expected.contains(r#""dependency":"quoted \"name\"""#));
+  assert_eq!(text, expected);
+}
+
+#[test]
+fn nothing_is_written_when_there_are_no_instances() {
+  let ctx = TestBuilder::new().build_and_visit_packages();
+  let (text, is_invalid) = render(&ctx);
+  assert!(text.is_empty());
+  assert!(!is_invalid);
+}
+
+#[test]
+fn property_lists_each_part_of_a_nested_path() {
+  let ctx = TestBuilder::new()
+    .with_config(json!({
+      "customTypes": { "nested": { "strategy": "versionsByName", "path": "tools.build.requires" } }
+    }))
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "tools": { "build": { "requires": { "foo": "1.0.0" } } }
+    })])
+    .build_and_visit_packages();
+  let instance = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.descriptor.name == "foo")
+    .expect("instance exists");
+  let line = instance_to_json(&ctx, instance, "HighestSemver");
+  assert_eq!(line["property"], json!(["tools", "build", "requires"]));
+  let local = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.descriptor.name == "pkg-a")
+    .expect("instance exists");
+  assert_eq!(instance_to_json(&ctx, local, "HighestSemver")["property"], json!(["version"]));
+}

@@ -283,6 +283,27 @@ impl Instance {
     self.state.borrow().is_valid()
   }
 
+  /// Is this instance of a dependency used in the same way as `other`
+  /// instance of it, so that a report says the same of both apart from
+  /// which file each is in? Compares everything else a report shows: the
+  /// name, kind of dependency, specifier, semver group, state, severity and
+  /// expected specifier. Most instances of a dependency are alike, which
+  /// lets what is printed for one be reused for the rest.
+  pub fn is_used_like(&self, other: &Instance) -> bool {
+    Rc::ptr_eq(&self.descriptor.specifier, &other.descriptor.specifier)
+      && Rc::ptr_eq(&self.descriptor.dependency_type, &other.descriptor.dependency_type)
+      && self.descriptor.name == other.descriptor.name
+      && self.descriptor.internal_name == other.descriptor.internal_name
+      && self.preferred_semver_range == other.preferred_semver_range
+      && *self.severity.borrow() == *other.severity.borrow()
+      && *self.state.borrow() == *other.state.borrow()
+      && match (&*self.expected_specifier.borrow(), &*other.expected_specifier.borrow()) {
+        (Some(a), Some(b)) => a.get_raw() == b.get_raw(),
+        (None, None) => true,
+        _ => false,
+      }
+  }
+
   pub fn is_banned(&self) -> bool {
     self.state.borrow().is_banned()
   }
