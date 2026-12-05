@@ -1,6 +1,9 @@
 pub mod instance_state;
+mod link;
 mod name;
+mod preferred_range;
 pub mod severity;
+mod update_name;
 
 pub use {
   instance_state::{
@@ -19,20 +22,9 @@ mod source_idx_test;
 
 use {
   crate::{
-    dependency::{DependencyType, UpdateName},
-    disk::Disk,
-    rcfile::update_group::UpdatePolicy,
-    semver_range::SemverRange,
-    source::Source,
-    sources::SourceIdx,
-    specifier::Specifier,
+    dependency::DependencyType, rcfile::update_group::UpdatePolicy, semver_range::SemverRange, sources::SourceIdx, specifier::Specifier,
   },
-  log::debug,
-  std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    rc::Rc,
-  },
+  std::{cell::RefCell, rc::Rc},
 };
 
 /// Index into the Context.instances arena.
@@ -137,47 +129,6 @@ impl Instance {
     }
   }
 
-  /// Check if a link: specifier resolves to the given local package's directory.
-  ///
-  /// Examples:
-  /// - "link:../package-a" from /packages/package-b/package.json -> /packages/package-a
-  /// - "link:../../elsewhere/package-a" from /packages/package-b/package.json -> /elsewhere/package-a
-  ///
-  /// pnpm catalog instances do not live in a package.json, so a `Link`
-  /// specifier sourced from one cannot resolve to a local package — this
-  /// returns `false` in that case.
-  pub fn link_resolves_to_local_package(&self, local_instance: &Instance, sources: &[Source], disk: &Disk) -> bool {
-    if let Specifier::Link(link) = &*self.descriptor.specifier {
-      let self_idx = self.source_idx();
-      let local_idx = local_instance.source_idx();
-      let Source::Package {
-        file_idx: consuming_idx, ..
-      } = &sources[self_idx.0]
-      else {
-        return false;
-      };
-      let Source::Package { file_idx: local_idx, .. } = &sources[local_idx.0] else {
-        return false;
-      };
-      let consuming_package_path = &disk.package_json_files[*consuming_idx].filepath;
-      let consuming_package_dir = consuming_package_path.parent().unwrap_or_else(|| Path::new(""));
-      let link_path = link.raw.strip_prefix("link:").unwrap_or(&link.raw);
-      let resolved_link_path = consuming_package_dir.join(link_path);
-      let local_package_path = &disk.package_json_files[*local_idx].filepath;
-      let local_package_dir = local_package_path.parent().unwrap_or_else(|| Path::new(""));
-
-      if let (Ok(resolved_canonical), Ok(local_canonical)) = (resolved_link_path.canonicalize(), local_package_dir.canonicalize()) {
-        resolved_canonical == local_canonical
-      } else {
-        let normalized_resolved = Self::normalize_path(&resolved_link_path);
-        let normalized_local = Self::normalize_path(local_package_dir);
-        normalized_resolved == normalized_local
-      }
-    } else {
-      false
-    }
-  }
-
   /// Whether this instance was sourced from a catalog (pnpm or Bun) rather
   /// than a regular package.json dependency. Reads the dep type's
   /// `is_catalog_definition` flag — set by `make_catalog_dep_types` for
@@ -213,22 +164,6 @@ impl Instance {
       };
       Specifier::new(&raw)
     })
-  }
-
-  /// Normalize a path by resolving . and .. components.
-  /// Does not require the path to exist on the filesystem.
-  fn normalize_path(path: &Path) -> PathBuf {
-    let mut components = Vec::new();
-    for component in path.components() {
-      match component {
-        std::path::Component::ParentDir => {
-          components.pop();
-        }
-        std::path::Component::CurDir => {}
-        _ => components.push(component),
-      }
-    }
-    components.iter().collect()
   }
 
   /// Record what syncpack has determined the state of this instance is and what
@@ -321,89 +256,6 @@ impl Instance {
     self.descriptor.specifier.get_raw() == expected.get_raw()
   }
 
-  /// Does this instance belong to a `WithRange` semver group?
-  pub fn must_match_preferred_semver_range(&self) -> bool {
-    self.preferred_semver_range.is_some()
-  }
-
-  /// Does this instance belong to a `WithRange` semver group and which prefers
-  /// a semver range other than the given range?
-  ///
-  /// This is a convenience method for the common case where a preferred semver
-  /// range only matters if what is preferred is not the same as the expected
-  /// version of a dependency which you are trying to synchronise to
-  pub fn must_match_preferred_semver_range_which_is_not(&self, needed_range: &SemverRange) -> bool {
-    self.must_match_preferred_semver_range() && !self.preferred_semver_range_is(needed_range)
-  }
-
-  /// Does this instance belong to a `WithRange` semver group and which prefers
-  /// a semver range other than that used by the given specifier?
-  pub fn must_match_preferred_semver_range_which_differs_to(&self, other_specifier: &Rc<Specifier>) -> bool {
-    other_specifier
-      .get_semver_range()
-      .is_some_and(|range_of_other_specifier| self.must_match_preferred_semver_range_which_is_not(&range_of_other_specifier))
-  }
-
-  /// Is the given semver range the preferred semver range for this instance?
-  pub fn preferred_semver_range_is(&self, range: &SemverRange) -> bool {
-    self.preferred_semver_range.as_ref().map(|r| r == range).unwrap_or(false)
-  }
-
-  /// Does this instance belong to a `WithRange` semver group and also have a
-  /// specifier which matches its preferred semver range?
-  pub fn matches_preferred_semver_range(&self) -> bool {
-    self
-      .preferred_semver_range
-      .as_ref()
-      .map(|preferred_semver_range| self.descriptor.specifier.get_semver_range().as_ref() == Some(preferred_semver_range))
-      .unwrap_or(false)
-  }
-
-  /// Get the expected version specifier for this instance with the semver
-  /// group's preferred range applied
-  pub fn get_specifier_with_preferred_semver_range(&self) -> Option<Rc<Specifier>> {
-    self
-      .preferred_semver_range
-      .as_ref()
-      .and_then(|preferred_semver_range| self.descriptor.specifier.with_range(preferred_semver_range))
-  }
-
-  /// The package to look up in the registry, which for an alias is the aliased package
-  pub fn get_update_url(&self) -> Option<UpdateName> {
-    if !self.is_local_instance && !matches!(self.preferred_update_policy, Some(UpdatePolicy::Skip)) {
-      let internal_name = &self.descriptor.internal_name;
-      let actual_name = &self.descriptor.name;
-      let raw = self.descriptor.specifier.get_raw();
-      match &*self.descriptor.specifier {
-        Specifier::Alias(alias) => {
-          let aliased_name = &alias.name;
-          if !aliased_name.is_empty() {
-            if aliased_name.starts_with("@jsr/") || **aliased_name == **actual_name {
-              Some(UpdateName {
-                internal_name: internal_name.to_string(),
-                package_name: aliased_name.clone(),
-              })
-            } else {
-              debug!(
-                "'{aliased_name}' in '{raw}' does not equal the instance name '{actual_name}', skipping update as this might create mismatches"
-              );
-              None
-            }
-          } else {
-            None
-          }
-        }
-        Specifier::Exact(_) | Specifier::Range(_) | Specifier::Major(_) | Specifier::Minor(_) | Specifier::Latest(_) => Some(UpdateName {
-          internal_name: internal_name.to_string(),
-          package_name: actual_name.to_string(),
-        }),
-        _ => None,
-      }
-    } else {
-      None
-    }
-  }
-
   /// Does this instance's specifier match the specifier of every one of the
   /// given instances?
   pub fn already_satisfies_all(&self, indices: &[InstanceIdx], arena: &[Instance]) -> bool {
@@ -414,20 +266,5 @@ impl Instance {
           .map(|idx| Rc::clone(&arena[idx.0].descriptor.specifier))
           .collect::<Vec<_>>(),
       )
-  }
-
-  /// Will this instance's specifier, once fixed to match its semver group,
-  /// satisfy the given specifier?
-  pub fn specifier_with_preferred_semver_range_will_satisfy(&self, other: &Rc<Specifier>) -> bool {
-    self
-      .get_specifier_with_preferred_semver_range()
-      .map(|specifier| {
-        if let (Some(spec_range), Some(other_range)) = (specifier.get_node_range(), other.get_node_range()) {
-          spec_range.allows_any(&other_range)
-        } else {
-          false
-        }
-      })
-      .unwrap_or(false)
   }
 }
