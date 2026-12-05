@@ -9,14 +9,14 @@
 
 use {
   crate::{
-    cli::Cli,
+    cli::{Cli, Subcommand},
     dependency::DependencyType,
     disk::{Disk, PackageManager},
     errors::SyncpackError,
     instance::Instance,
     rcfile::{Rcfile, from_disk::RcfileError},
     registry::config::{ConfigWarning, RegistryConfig},
-    sources::Sources,
+    sources::{InstancesRead, Sources},
     version_group::VersionGroup,
   },
   std::mem,
@@ -86,7 +86,11 @@ impl Context {
     // reads `dependency_type.is_catalog_definition` at use sites. Descriptors
     // are owned and consumed directly; package_name is looked up at each use
     // site via `sources.all[idx].name()` (no String clone per descriptor).
-    let read = sources.read_instances(&disk, &config.rcfile.all_dependency_types);
+    let read = if needs_instances(&config.cli.subcommand) {
+      sources.read_instances(&disk, &config.rcfile.all_dependency_types)
+    } else {
+      InstancesRead::default()
+    };
 
     let names = GroupedNames::new(&read.names, &groups.dependency);
     let memberships = find_memberships(&read, &names, &groups, config.cli.filters.as_ref(), &sources);
@@ -148,4 +152,12 @@ impl Context {
     names.dedup();
     names
   }
+}
+
+/// Does this command look at the dependencies in package.json files?
+/// `format` only looks at how the files are written, so for it no instance
+/// is read, matched against the groups or added to one. The config file is
+/// checked in full all the same.
+fn needs_instances(subcommand: &Subcommand) -> bool {
+  !matches!(subcommand, Subcommand::Format)
 }

@@ -477,6 +477,82 @@ fn many_instances_are_assigned_to_the_same_groups_in_the_same_order_as_one_at_a_
   }
 }
 
+/// `format` looks at how package.json files are written, not at what they
+/// depend on: it is given the files without any of their instances.
+mod instances_are_read_only_for_commands_which_use_them {
+  use {
+    crate::{
+      source::{FormatMismatchVariant, Source},
+      test::builder::TestBuilder,
+    },
+    serde_json::{Value, json},
+  };
+
+  fn packages() -> Vec<Value> {
+    vec![
+      json!({ "version": "0.0.0", "name": "pkg-a", "dependencies": { "zebra": "1.0.0", "apple": "1.0.0" } }),
+      json!({ "name": "pkg-b", "version": "0.0.0", "devDependencies": { "apple": "2.0.0" } }),
+    ]
+  }
+
+  #[tokio::test]
+  async fn format_has_every_file_and_no_instances() {
+    let ctx = TestBuilder::new().with_subcommand("format").with_packages(packages()).run().await;
+    assert!(ctx.instances.is_empty());
+    assert!(ctx.version_groups.iter().all(|group| group.dependencies().is_empty()));
+    assert_eq!(ctx.disk.package_json_files.len(), 2);
+    assert_eq!(ctx.sources.all.len(), 2);
+  }
+
+  #[tokio::test]
+  async fn format_finds_mismatches_without_them() {
+    let ctx = TestBuilder::new().with_subcommand("format").with_packages(packages()).run().await;
+    assert!(ctx.instances.is_empty());
+    // files are not found in a set order in these tests
+    let mut found: Vec<(&str, Vec<FormatMismatchVariant>)> = ctx
+      .sources
+      .all
+      .iter()
+      .filter_map(|source| match source {
+        Source::Package {
+          name,
+          formatting_mismatches,
+          ..
+        } => Some((
+          name.as_str(),
+          formatting_mismatches.iter().map(|mismatch| mismatch.variant.clone()).collect(),
+        )),
+        Source::PnpmYaml => None,
+      })
+      .collect();
+    found.sort_by_key(|(name, _)| *name);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0].0, "pkg-a");
+    assert!(!found[0].1.is_empty(), "pkg-a has its properties and dependencies out of order");
+    assert_eq!(found[1], ("pkg-b", vec![]));
+  }
+
+  #[tokio::test]
+  async fn every_other_command_has_instances() {
+    for subcommand in ["lint", "fix", "list", "json", "update"] {
+      let ctx = TestBuilder::new().with_subcommand(subcommand).with_packages(packages()).run().await;
+      // two local packages and three dependencies
+      assert_eq!(ctx.instances.len(), 5, "{subcommand}");
+    }
+  }
+
+  #[tokio::test]
+  async fn format_still_rejects_a_config_file_with_an_unknown_dependency_type() {
+    let result = TestBuilder::new()
+      .with_subcommand("format")
+      .with_config(json!({ "versionGroups": [{ "dependencyTypes": ["nope"], "isIgnored": true }] }))
+      .with_packages(packages())
+      .try_run_with_updates()
+      .await;
+    assert!(result.is_err(), "the config file is checked in full");
+  }
+}
+
 /// A dependency group's label takes the place of a name: an instance in the
 /// group is matched and gathered under the label, whether or not a
 /// dependency of that very name exists.
