@@ -46,14 +46,27 @@ mod version_group;
 mod visit_formatting;
 mod visit_packages;
 
-#[tokio::main]
-async fn main() {
+fn main() {
   logger::init();
   let args: Vec<String> = std::env::args().collect();
   let cli = Cli::parse(&args);
-  if let Err(error) = run(cli).await {
+  let result = async_runtime(&cli).block_on(run(cli));
+  if let Err(error) = result {
     exit_with(error);
   }
+}
+
+/// The runtime which async code runs on. Only `update` waits on anything:
+/// it talks to the registry on a pool of threads. Every other command runs
+/// straight through, and starting that pool for them is wasted work.
+fn async_runtime(cli: &Result<Cli, SyncpackError>) -> tokio::runtime::Runtime {
+  let is_update = matches!(cli, Ok(cli) if matches!(cli.subcommand, Subcommand::Update));
+  let mut runtime = if is_update {
+    tokio::runtime::Builder::new_multi_thread()
+  } else {
+    tokio::runtime::Builder::new_current_thread()
+  };
+  runtime.enable_all().build().expect("Failed building the Runtime")
 }
 
 /// Run the command the user asked for: read the project, work out the state
