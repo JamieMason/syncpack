@@ -8,7 +8,6 @@ use {
     source::Source,
     specifier::Specifier,
   },
-  itertools::Itertools,
   log::debug,
   std::{cell::RefCell, cmp::Ordering, rc::Rc},
 };
@@ -113,33 +112,80 @@ impl DependencyCore {
     self.instances.iter().map(move |idx| (*idx, &arena[idx.0]))
   }
 
+  /// The instances in the order they are reported in if `sorted`, which
+  /// costs a sort, or else in the order they were added. For a caller which
+  /// only prints instances some of the time and otherwise just needs to
+  /// visit each one.
+  pub fn get_instances_sorted_if<'a>(
+    &'a self,
+    sorted: bool,
+    instances: &'a [Instance],
+    sources: &'a [Source],
+  ) -> std::vec::IntoIter<(InstanceIdx, &'a Instance)> {
+    if sorted {
+      self.get_sorted_instances(instances, sources)
+    } else {
+      self.get_instances(instances).collect::<Vec<_>>().into_iter()
+    }
+  }
+
   pub fn get_sorted_instances<'a>(
     &'a self,
     instances: &'a [Instance],
     sources: &'a [Source],
-  ) -> impl Iterator<Item = (InstanceIdx, &'a Instance)> {
-    self.get_instances(instances).sorted_by(|(_, a), (_, b)| {
-      if a.is_valid() && !b.is_valid() {
+  ) -> std::vec::IntoIter<(InstanceIdx, &'a Instance)> {
+    // What the order depends on is looked up once for each instance, not
+    // once for each of the many comparisons an instance takes part in.
+    struct Keyed<'a> {
+      is_valid: bool,
+      has_missing_specifier: bool,
+      source_name: &'a str,
+      idx: InstanceIdx,
+      instance: &'a Instance,
+    }
+    let mut keyed: Vec<Keyed<'a>> = self
+      .get_instances(instances)
+      .map(|(idx, instance)| Keyed {
+        is_valid: instance.is_valid(),
+        has_missing_specifier: instance.has_missing_specifier(),
+        source_name: sources[instance.source_idx().0].name(),
+        idx,
+        instance,
+      })
+      .collect();
+    keyed.sort_by(|a, b| {
+      if a.is_valid && !b.is_valid {
         return Ordering::Less;
       }
-      if b.is_valid() && !a.is_valid() {
+      if b.is_valid && !a.is_valid {
         return Ordering::Greater;
       }
-      if a.has_missing_specifier() {
+      if a.has_missing_specifier {
         return Ordering::Greater;
       }
-      if b.has_missing_specifier() {
+      if b.has_missing_specifier {
         return Ordering::Less;
       }
-      let specifier_order = b.descriptor.specifier.cmp(&a.descriptor.specifier);
+      let a_specifier = &a.instance.descriptor.specifier;
+      let b_specifier = &b.instance.descriptor.specifier;
+      // Instances written the same way share one specifier: it is equal to
+      // itself, which saves comparing its version and range.
+      let specifier_order = if Rc::ptr_eq(a_specifier, b_specifier) {
+        Ordering::Equal
+      } else {
+        b_specifier.cmp(a_specifier)
+      };
       if matches!(specifier_order, Ordering::Equal) {
-        let a_name = sources[a.source_idx().0].name();
-        let b_name = sources[b.source_idx().0].name();
-        a_name.cmp(b_name)
+        a.source_name.cmp(b.source_name)
       } else {
         specifier_order
       }
-    })
+    });
+    keyed
+      .into_iter()
+      .map(|keyed| (keyed.idx, keyed.instance))
+      .collect::<Vec<_>>()
+      .into_iter()
   }
 }
 

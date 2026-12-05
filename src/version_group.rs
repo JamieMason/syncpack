@@ -121,6 +121,10 @@ pub(crate) const L10: &str = "                    ";
 #[path = "version_group/dependencies_by_position_test.rs"]
 mod dependencies_by_position_test;
 
+#[cfg(test)]
+#[path = "version_group/sorted_instances_test.rs"]
+mod sorted_instances_test;
+
 #[derive(Debug)]
 pub enum VersionGroup {
   Banned(BannedGroup),

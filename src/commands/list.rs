@@ -13,7 +13,8 @@ pub fn run(ctx: Context) -> Result<Context, SyncpackError> {
       group.get_sorted_dependencies(&ctx.config.cli.sort).for_each(|dependency| {
         ui::dependency::print(&ctx, dependency, group.variant_label());
         dependency
-          .get_sorted_instances(&ctx.instances, &ctx.sources.all)
+          // The order of the instances only shows if their lines are printed
+          .get_instances_sorted_if(ctx.config.cli.show_instances, &ctx.instances, &ctx.sources.all)
           .for_each(|(_, instance)| {
             let action = group.resolve_action(instance, strict);
             if ctx.config.cli.show_instances {

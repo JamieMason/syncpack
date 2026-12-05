@@ -9,6 +9,14 @@ pub fn run(ctx: Context) -> Result<Context, SyncpackError> {
     let mut has_printed_group = false;
     group.get_sorted_dependencies(&ctx.config.cli.sort).for_each(|dependency| {
       let mut has_printed_dependency = false;
+      // Most dependencies are valid and print nothing: find that out before
+      // paying to sort their instances
+      let has_issues = dependency.get_instances(&ctx.instances).fold(false, |has_issues, (_, instance)| {
+        !matches!(group.resolve_action(instance, strict), InstanceAction::Valid) || has_issues
+      });
+      if !has_issues {
+        return;
+      }
       dependency
         .get_sorted_instances(&ctx.instances, &ctx.sources.all)
         .for_each(|(_, instance)| {

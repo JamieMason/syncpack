@@ -36,6 +36,19 @@ pub fn run<D: DiskIo>(mut ctx: Context, reporter: &dyn FixReporter, io: &D) -> R
       let mut has_printed_group = false;
       group.get_sorted_dependencies(&ctx.config.cli.sort).for_each(|dependency| {
         let mut has_printed_dependency = false;
+        // Most dependencies have nothing to fix and print nothing: find that
+        // out before paying to sort their instances
+        let mut has_fixes = false;
+        for (_, instance) in dependency.get_instances(&ctx.instances) {
+          match group.resolve_action(instance, strict) {
+            InstanceAction::Render(Severity::Error) => contains_unfixable_issues = true,
+            InstanceAction::Fix(_) => has_fixes = true,
+            _ => {}
+          }
+        }
+        if !has_fixes {
+          return;
+        }
         dependency
           .get_sorted_instances(&ctx.instances, &ctx.sources.all)
           .for_each(|(idx, instance)| {
