@@ -1816,3 +1816,106 @@ mod walk {
     }
   }
 }
+
+/// These run the `node` on the `PATH`, as the tests of JavaScript config
+/// files in `tests/` do.
+mod nodejs {
+  use {
+    crate::disk::{DiskIo, LiveDiskIo, NodeJsError},
+    std::{
+      path::Path,
+      time::{Duration, Instant},
+    },
+  };
+
+  /// What the script which loads a config file prints for `value`
+  const PRINT_OK: &str = "console.log(JSON.stringify({ _tag: 'Ok', value: JSON.stringify({ indent: '    ' }), source: 'import' }));";
+  const OK_LINE: &str = "{\"_tag\":\"Ok\",\"value\":\"{\\\"indent\\\":\\\"    \\\"}\",\"source\":\"import\"}\n";
+
+  fn eval(script: &str) -> Result<String, NodeJsError> {
+    LiveDiskIo::new().exec_node_command(Path::new(env!("CARGO_MANIFEST_DIR")), &["--eval", script])
+  }
+
+  #[test]
+  fn a_result_is_returned_as_node_printed_it() {
+    assert_eq!(eval(PRINT_OK).unwrap(), OK_LINE);
+  }
+
+  #[test]
+  fn a_result_is_returned_without_waiting_for_node_to_exit() {
+    // Node.js would run this for a minute
+    let script = format!("{PRINT_OK} setTimeout(() => {{}}, 60000);");
+    let start = Instant::now();
+    assert_eq!(eval(&script).unwrap(), OK_LINE);
+    assert!(start.elapsed() < Duration::from_secs(30), "took {:?}", start.elapsed());
+  }
+
+  #[test]
+  fn a_result_is_returned_whatever_node_would_have_done_next() {
+    let script = format!("{PRINT_OK} setTimeout(() => {{ console.log('more'); process.exit(3); }}, 500);");
+    assert_eq!(eval(&script).unwrap(), OK_LINE);
+  }
+
+  #[test]
+  fn a_result_longer_than_a_pipe_holds_is_returned_whole() {
+    let script = "console.log(JSON.stringify({ _tag: 'Ok', value: 'x'.repeat(300000), source: 'import' }));";
+    let stdout = eval(script).unwrap();
+    assert_eq!(
+      stdout.len(),
+      "{\"_tag\":\"Ok\",\"value\":\"\",\"source\":\"import\"}\n".len() + 300_000
+    );
+    assert!(stdout.ends_with("\",\"source\":\"import\"}\n"));
+  }
+
+  #[test]
+  fn all_output_is_returned_when_a_result_is_not_the_first_line() {
+    let script = format!("console.log('loading'); {PRINT_OK} console.log('done');");
+    assert_eq!(eval(&script).unwrap(), format!("loading\n{OK_LINE}done\n"));
+  }
+
+  #[test]
+  fn an_error_result_waits_for_node_to_exit() {
+    let script = "console.log(JSON.stringify({ _tag: 'Err', importError: 'a', requireError: 'b' })); console.log('after');";
+    assert_eq!(
+      eval(script).unwrap(),
+      "{\"_tag\":\"Err\",\"importError\":\"a\",\"requireError\":\"b\"}\nafter\n"
+    );
+  }
+
+  #[test]
+  fn no_output_is_an_empty_string() {
+    assert_eq!(eval("").unwrap(), "");
+  }
+
+  #[test]
+  fn a_failure_before_any_result_reports_stderr() {
+    match eval("console.error('it broke'); process.exit(2);") {
+      Err(NodeJsError::ProcessFailed(stderr)) => assert_eq!(stderr, "it broke\n"),
+      other => panic!("expected ProcessFailed, got {other:?}"),
+    }
+  }
+
+  #[test]
+  fn a_failure_after_other_output_reports_stderr() {
+    let script = format!("console.log('loading'); {PRINT_OK} console.error('it broke'); process.exit(2);");
+    match eval(&script) {
+      Err(NodeJsError::ProcessFailed(stderr)) => assert_eq!(stderr, "it broke\n"),
+      other => panic!("expected ProcessFailed, got {other:?}"),
+    }
+  }
+
+  #[test]
+  fn a_node_too_old_for_typescript_is_recognised() {
+    match eval("console.error('bad option: --experimental-strip-types'); process.exit(9);") {
+      Err(NodeJsError::CannotStripTypes) => {}
+      other => panic!("expected CannotStripTypes, got {other:?}"),
+    }
+  }
+
+  #[test]
+  fn node_does_not_read_the_input_of_syncpack() {
+    // Ends at once if stdin is closed, and never if it were inherited open
+    let script = "process.stdin.on('data', () => {}); process.stdin.on('end', () => console.log('closed'));";
+    assert_eq!(eval(script).unwrap(), "closed\n");
+  }
+}
