@@ -21,6 +21,14 @@ fn thread_count(len: usize, min_per_thread: usize, max_threads: usize) -> usize 
   wanted.clamp(1, available.min(max_threads).max(1))
 }
 
+/// How many of `len` items each thread is given by `par_map` when one
+/// thread should have at least `min_per_thread` of them. For a caller which
+/// wants its threads to each work on a run of items as a whole: it can
+/// split the items into chunks of this size and `par_map` over the chunks.
+pub fn chunk_size(len: usize, min_per_thread: usize) -> usize {
+  len.div_ceil(thread_count(len, min_per_thread, MAX_THREADS)).max(1)
+}
+
 /// Map `f` over `items` on several threads and return the results in the
 /// order of `items`, exactly as `items.iter().map(f).collect()` would.
 ///

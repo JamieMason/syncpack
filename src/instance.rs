@@ -1,10 +1,12 @@
 pub mod instance_state;
+mod name;
 pub mod severity;
 
 pub use {
   instance_state::{
     FixableInstance, InstanceState, InvalidInstance, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance,
   },
+  name::Name,
   severity::Severity,
 };
 
@@ -52,13 +54,15 @@ pub struct InstanceDescriptor {
   /// goes here in place of the actual dependency name. Only used when
   /// allocating an `Instance` to a `Dependency`; the original `name` is
   /// otherwise preserved.
-  pub internal_name: String,
+  pub internal_name: Name,
   /// Whether this dependency's NAME matches a local package name (e.g.
   /// package "foo" depends on "bar", and "bar" is also a local package).
   /// Distinct from `Instance::is_local_instance` (which means this instance
   /// IS a local package's own version declaration).
   pub is_local_dependency: bool,
-  pub name: String,
+  /// The name as written in the file. One `Rc` is shared by every instance
+  /// of that name.
+  pub name: Name,
   /// Index into `Sources::all` for the file this instance was read from. For
   /// catalog defs this points at the holding file (pnpm yaml or the Bun root
   /// pkg.json); for regular declarations it points at the consuming
@@ -102,9 +106,24 @@ impl Instance {
     preferred_semver_range: Option<SemverRange>,
     preferred_update_policy: Option<UpdatePolicy>,
   ) -> Instance {
-    let dependency_type_name = &descriptor.dependency_type.path;
-    let id = format!("{} in {} of {}", descriptor.name, dependency_type_name, package_name);
-    let is_local_instance = dependency_type_name == "/version";
+    let id = Self::format_id(&descriptor.name, &descriptor.dependency_type.path, package_name);
+    Self::with_id(descriptor, id, preferred_semver_range, preferred_update_policy)
+  }
+
+  /// The `InstanceId` of the dependency called `name`, found at
+  /// `dependency_type_path` in the package called `package_name`.
+  pub fn format_id(name: &str, dependency_type_path: &str, package_name: &str) -> InstanceId {
+    format!("{name} in {dependency_type_path} of {package_name}")
+  }
+
+  /// `new`, for an `id` which `format_id` has already produced.
+  pub fn with_id(
+    descriptor: InstanceDescriptor,
+    id: InstanceId,
+    preferred_semver_range: Option<SemverRange>,
+    preferred_update_policy: Option<UpdatePolicy>,
+  ) -> Instance {
+    let is_local_instance = descriptor.dependency_type.path == "/version";
     Instance {
       descriptor,
       expected_specifier: RefCell::new(None),
@@ -337,9 +356,9 @@ impl Instance {
         Specifier::Alias(alias) => {
           let aliased_name = &alias.name;
           if !aliased_name.is_empty() {
-            if aliased_name.starts_with("@jsr/") || aliased_name == actual_name {
+            if aliased_name.starts_with("@jsr/") || **aliased_name == **actual_name {
               Some(UpdateName {
-                internal_name: internal_name.clone(),
+                internal_name: internal_name.to_string(),
                 package_name: aliased_name.clone(),
               })
             } else {
@@ -353,8 +372,8 @@ impl Instance {
           }
         }
         Specifier::Exact(_) | Specifier::Range(_) | Specifier::Major(_) | Specifier::Minor(_) | Specifier::Latest(_) => Some(UpdateName {
-          internal_name: internal_name.clone(),
-          package_name: actual_name.clone(),
+          internal_name: internal_name.to_string(),
+          package_name: actual_name.to_string(),
         }),
         _ => None,
       }

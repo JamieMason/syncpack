@@ -176,7 +176,7 @@ fn iter_handles_versions_by_name_strategy() {
   let (disk, file_paths) = disk_with_packages(&[], Some("catalog:\n  react: ^18.0.0\n  vue: ^3.0.0\n"));
   let sources = Sources::from_disk(&disk, &file_paths);
   let dep_types = vec![auto_gen_pnpm_catalog_dep_type("pnpmCatalog", "/catalog")];
-  let mut names: Vec<String> = sources.iter_instances(&disk, &dep_types).map(|d| d.name).collect();
+  let mut names: Vec<String> = sources.iter_instances(&disk, &dep_types).map(|d| d.name.to_string()).collect();
   names.sort();
   assert_eq!(names, vec!["react".to_string(), "vue".to_string()]);
 }
@@ -206,7 +206,7 @@ fn iter_handles_name_and_version_props_strategy() {
     None,
   );
   let sources = Sources::from_disk(&disk, &file_paths);
-  let names: Vec<String> = sources.iter_instances(&disk, &dep_types).map(|d| d.name).collect();
+  let names: Vec<String> = sources.iter_instances(&disk, &dep_types).map(|d| d.name.to_string()).collect();
   assert_eq!(names, vec!["a".to_string()]);
 }
 
@@ -238,7 +238,7 @@ fn iter_local_package_names_excludes_yaml_sources() {
   let dep_types = vec![auto_gen_pnpm_catalog_dep_type("pnpmCatalog", "/catalog")];
   let mut got: Vec<(String, bool)> = sources
     .iter_instances(&disk, &dep_types)
-    .map(|d| (d.name, d.is_local_dependency))
+    .map(|d| (d.name.to_string(), d.is_local_dependency))
     .collect();
   got.sort();
   assert_eq!(
@@ -460,5 +460,134 @@ mod via_full_pipeline {
         severity: None,
       },
     ]);
+  }
+}
+
+/// Names and specifiers are read on several threads and then shared between
+/// the instances which have them.
+mod interning {
+  use {
+    super::{disk_with_packages, pkg_json_dep_type},
+    crate::{dependency::Strategy, sources::Sources},
+    serde_json::{Value, json},
+    std::{collections::HashSet, rc::Rc},
+  };
+
+  /// Enough packages that they are read on several threads. Names recur
+  /// within a package, between packages and between threads, and are not
+  /// first met in the same order by every thread.
+  fn packages() -> Vec<Value> {
+    (0..900)
+      .map(|i| {
+        let shared = format!("shared-{}", i % 7);
+        let shared_version = format!("^{}.0.0", i % 3);
+        let own = format!("only-in-{i}");
+        json!({
+          "name": format!("pkg-{i}"),
+          "version": "1.0.0",
+          "dependencies": { shared.as_str(): shared_version, "everywhere": "1.2.3", own.as_str(): "0.0.1", "pkg-5": "1.0.0" },
+          "devDependencies": { "everywhere": "1.2.3", shared.as_str(): "*" }
+        })
+      })
+      .collect()
+  }
+
+  fn dep_types() -> Vec<crate::dependency::DependencyType> {
+    vec![
+      pkg_json_dep_type("prod", "/dependencies", Strategy::VersionsByName),
+      pkg_json_dep_type("dev", "/devDependencies", Strategy::VersionsByName),
+    ]
+  }
+
+  #[test]
+  fn each_instance_has_the_name_and_specifier_written_in_its_file() {
+    let packages = packages();
+    let (disk, file_paths) = disk_with_packages(&packages, None);
+    let sources = Sources::from_disk(&disk, &file_paths);
+    let dep_types = dep_types();
+    let read = sources.read_instances(&disk, &dep_types);
+    // every dependency of every file, in the order of the dependency types
+    // and then of the files, as reading them one at a time gives
+    let mut expected: Vec<(String, String, usize, &str)> = vec![];
+    for (dep_type, property) in [("prod", "dependencies"), ("dev", "devDependencies")] {
+      for (source_idx, file) in disk.package_json_files.iter().enumerate() {
+        for (name, specifier) in file.contents[property].as_object().unwrap() {
+          expected.push((name.clone(), specifier.as_str().unwrap().to_string(), source_idx, dep_type));
+        }
+      }
+    }
+    let actual: Vec<(String, String, usize, &str)> = read
+      .descriptors
+      .iter()
+      .map(|descriptor| {
+        (
+          descriptor.name.to_string(),
+          descriptor.specifier.get_raw().to_string(),
+          descriptor.source_idx.0,
+          descriptor.dependency_type.name.as_str(),
+        )
+      })
+      .collect();
+    assert_eq!(actual.len(), 900 * 6);
+    assert_eq!(actual, expected);
+    for descriptor in &read.descriptors {
+      assert_eq!(descriptor.internal_name, descriptor.name);
+      assert_eq!(descriptor.is_local_dependency, &*descriptor.name == "pkg-5", "{}", descriptor.name);
+    }
+  }
+
+  #[test]
+  fn each_distinct_name_is_listed_once_and_every_instance_points_at_its_own() {
+    let packages = packages();
+    let (disk, file_paths) = disk_with_packages(&packages, None);
+    let sources = Sources::from_disk(&disk, &file_paths);
+    let dep_types = dep_types();
+    let read = sources.read_instances(&disk, &dep_types);
+    // 7 shared names, "everywhere", "pkg-5" and one of its own per package
+    assert_eq!(read.names.len(), 7 + 2 + 900);
+    let distinct: HashSet<&str> = read.names.iter().map(|name| name.as_str()).collect();
+    assert_eq!(distinct.len(), read.names.len(), "no name is listed twice");
+    assert_eq!(read.name_positions.len(), read.descriptors.len());
+    for (descriptor, position) in read.descriptors.iter().zip(&read.name_positions) {
+      assert_eq!(read.names[*position], descriptor.name);
+    }
+  }
+
+  #[test]
+  fn instances_written_alike_share_one_specifier() {
+    let packages = packages();
+    let (disk, file_paths) = disk_with_packages(&packages, None);
+    let sources = Sources::from_disk(&disk, &file_paths);
+    let dep_types = dep_types();
+    let read = sources.read_instances(&disk, &dep_types);
+    let everywhere: Vec<_> = read
+      .descriptors
+      .iter()
+      .filter(|descriptor| descriptor.name == "everywhere")
+      .collect();
+    assert_eq!(everywhere.len(), 1800);
+    assert!(
+      everywhere
+        .iter()
+        .all(|descriptor| Rc::ptr_eq(&descriptor.specifier, &everywhere[0].specifier))
+    );
+    assert!(Rc::ptr_eq(&everywhere[0].specifier, &crate::specifier::Specifier::new("1.2.3")));
+  }
+
+  #[test]
+  fn reading_is_the_same_every_time() {
+    let packages = packages();
+    let (disk, file_paths) = disk_with_packages(&packages, None);
+    let sources = Sources::from_disk(&disk, &file_paths);
+    let dep_types = dep_types();
+    let summary = || {
+      let read = sources.read_instances(&disk, &dep_types);
+      let names: Vec<String> = read.names.iter().map(|name| name.to_string()).collect();
+      (names, read.name_positions)
+    };
+    let first = summary();
+    for _ in 0..5 {
+      assert_eq!(summary(), first);
+    }
   }
 }

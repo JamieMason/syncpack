@@ -903,9 +903,9 @@ mod disk_ops {
     let specifier = Specifier::new(expected);
     let descriptor = InstanceDescriptor {
       dependency_type: std::rc::Rc::new(dep_type),
-      internal_name: name.to_string(),
+      internal_name: name.into(),
       is_local_dependency: false,
-      name: name.to_string(),
+      name: name.into(),
       source_idx: SourceIdx(0),
       specifier: Specifier::new("0.0.0"), // ignored — overridden by mark_fixable below
     };

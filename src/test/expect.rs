@@ -41,7 +41,7 @@ impl ActualInstance {
   pub fn new(instance: &Instance) -> Self {
     Self {
       actual: instance.descriptor.specifier.get_raw().to_string(),
-      dependency_name: instance.descriptor.internal_name.clone(),
+      dependency_name: instance.descriptor.internal_name.to_string(),
       expected: instance
         .expected_specifier
         .borrow()

@@ -4,7 +4,7 @@ use {
     dependency::DependencyType,
     disk::{Disk, PackageManager},
     errors::{UnsupportedConfigError, UnsupportedConfigErrors},
-    instance::{Instance, InstanceDescriptor, InstanceIdx},
+    instance::{Instance, InstanceDescriptor, InstanceIdx, Name},
     rcfile::{Rcfile, from_disk::RcfileError, validate_raw_dep_types},
     registry::config::{ConfigWarning, RegistryConfig},
     sources::Sources,
@@ -90,7 +90,7 @@ impl Context {
     // reads `dependency_type.is_catalog_definition` at use sites. Descriptors
     // are owned and consumed directly; package_name is looked up at each use
     // site via `sources.all[idx].name()` (no String clone per descriptor).
-    let descriptors: Vec<InstanceDescriptor> = sources.iter_instances(&disk, &all_dependency_types).collect();
+    let descriptors: Vec<InstanceDescriptor> = sources.read_instances(&disk, &all_dependency_types).descriptors;
 
     let mut instances: Vec<Instance> = Vec::with_capacity(descriptors.len());
     for mut descriptor in descriptors {
@@ -98,7 +98,7 @@ impl Context {
       let dependency_group = dependency_groups.iter().find(|alias| alias.can_add(&descriptor, package_name));
 
       if let Some(group) = dependency_group {
-        descriptor.internal_name = group.label.clone();
+        descriptor.internal_name = Name::from(group.label.as_str());
       }
 
       let matches = config.cli.filters.as_ref().is_none_or(|f| f.can_add(&descriptor, package_name));

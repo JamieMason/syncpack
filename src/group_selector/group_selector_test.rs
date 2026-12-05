@@ -24,9 +24,9 @@ fn make_dep_type() -> DependencyType {
 fn descriptor(name: &str, is_local_dependency: bool) -> InstanceDescriptor {
   InstanceDescriptor {
     dependency_type: Rc::new(make_dep_type()),
-    internal_name: name.to_string(),
+    internal_name: name.into(),
     is_local_dependency,
-    name: name.to_string(),
+    name: name.into(),
     source_idx: SourceIdx(0),
     specifier: Specifier::new("1.0.0"),
   }

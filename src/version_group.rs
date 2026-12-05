@@ -114,8 +114,8 @@ pub(crate) const L10: &str = "                    ";
 
 pub(crate) fn add_instance_to_dependencies(dependencies: &mut BTreeMap<String, DependencyCore>, idx: InstanceIdx, instance: &Instance) {
   let dep = dependencies
-    .entry(instance.descriptor.internal_name.clone())
-    .or_insert_with(|| DependencyCore::new(instance.descriptor.internal_name.clone()));
+    .entry(instance.descriptor.internal_name.to_string())
+    .or_insert_with(|| DependencyCore::new(instance.descriptor.internal_name.to_string()));
   dep.instances.push(idx);
   if instance.is_local_instance {
     *dep.local_instance.borrow_mut() = Some(idx);

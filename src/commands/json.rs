@@ -16,8 +16,8 @@ pub fn instance_to_json(ctx: &Context, instance: &Instance, variant_label: &str)
   };
   let severity = instance.severity.borrow().unwrap_or(Severity::None);
   json!({
-    "dependency": instance.descriptor.name,
-    "dependencyGroup": instance.descriptor.internal_name,
+    "dependency": instance.descriptor.name.as_str(),
+    "dependencyGroup": instance.descriptor.internal_name.as_str(),
     "dependencyType": instance.descriptor.dependency_type.name,
     "package": package_path,
     "property": instance.descriptor.dependency_type.path.split('/').filter(|part| !part.is_empty()).collect::<Vec<&str>>(),
