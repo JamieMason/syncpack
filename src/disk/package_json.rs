@@ -1,0 +1,181 @@
+//! Reading, editing and writing package.json files.
+
+use {
+  super::{DetectedFormatting, DiskIo, DiskIoError, File, detect_formatting},
+  crate::{dependency::Strategy, instance::Instance},
+  serde_json::Value as JsonValue,
+  std::path::PathBuf,
+};
+
+/// Parse a package.json from a raw JSON string and a file path. Returns
+/// `None` if the JSON is invalid; the error is logged.
+pub fn parse_json_file(raw: String, filepath: PathBuf) -> Option<File<serde_json::Value>> {
+  match serde_json::from_str::<serde_json::Value>(&raw) {
+    Ok(contents) => Some(File {
+      filepath,
+      formatting: detect_formatting(&raw),
+      contents,
+      dirty: false,
+    }),
+    Err(err) => {
+      log::error!("Invalid JSON at {}: {err}", filepath.to_str().unwrap_or("unknown"));
+      None
+    }
+  }
+}
+
+/// Serialize a JSON Value back into pretty JSON as bytes.
+pub(crate) fn get_pretty_json_bytes<V: serde::ser::Serialize>(file: &File<V>) -> Result<Vec<u8>, DiskIoError> {
+  let buffer = Vec::new();
+  let indent = &file.formatting.indent.replace("\\t", "\t");
+  let formatter = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
+  let mut serializer = serde_json::ser::Serializer::with_formatter(buffer, formatter);
+  file.contents.serialize(&mut serializer).map_err(DiskIoError::JsonSerialize)?;
+  // serde escapes LF/CR inside string values and emits valid UTF-8, so every \n below is a real line break and the lossy decode is
+  // identity.
+  let json = format!("{}\n", String::from_utf8_lossy(&serializer.into_inner()));
+  Ok(normalise_newlines(&json, &file.formatting.newline).into_bytes())
+}
+
+/// Rewrite every line break in `text` to `newline`. A no-op for LF files;
+/// for a CRLF file existing `\r\n` lines are unchanged and bare `\n` lines
+/// (e.g. yamlpatch-added lines) become `\r\n`.
+pub(super) fn normalise_newlines(text: &str, newline: &str) -> String {
+  match newline {
+    "\n" => text.to_string(),
+    _ => text.replace("\r\n", "\n").replace('\n', newline),
+  }
+}
+
+/// Read the package's `name` property, falling back to `"NAME_IS_MISSING"`.
+pub fn package_name(file: &File<JsonValue>) -> &str {
+  file
+    .contents
+    .pointer("/name")
+    .and_then(|name| name.as_str())
+    .unwrap_or("NAME_IS_MISSING")
+}
+
+/// Does a property exist at the given JSON pointer?
+#[cfg(test)]
+pub fn has_prop(file: &File<JsonValue>, pointer: &str) -> bool {
+  file.contents.pointer(pointer).is_some()
+}
+
+/// Deeply set a property in the parsed JSON. Marks the file dirty only when
+/// the value actually changed (order-aware comparison).
+pub fn set_prop(file: &mut File<JsonValue>, pointer: &str, next_value: JsonValue) {
+  if pointer == "/" {
+    if json_values_differ(&file.contents, &next_value) {
+      file.contents = next_value;
+      file.dirty = true;
+    }
+  } else if let Some(value) = file.contents.pointer_mut(pointer)
+    && json_values_differ(value, &next_value)
+  {
+    *value = next_value;
+    file.dirty = true;
+  }
+}
+
+/// Set a key on a parent object. Uses direct Map access so keys may contain
+/// `/` (eg. scoped npm packages like `@scope/name`). Marks dirty only when
+/// the value actually changed.
+pub fn set_nested_prop(file: &mut File<JsonValue>, parent_pointer: &str, key: &str, next_value: JsonValue) {
+  if let Some(JsonValue::Object(obj)) = file.contents.pointer_mut(parent_pointer) {
+    let is_changed = obj.get(key).is_none_or(|value| json_values_differ(value, &next_value));
+    if is_changed {
+      obj.insert(key.to_string(), next_value);
+      file.dirty = true;
+    }
+  }
+}
+
+/// Remove a key from a parent object. Marks dirty only when the key existed.
+pub fn remove_prop(file: &mut File<JsonValue>, parent_pointer: &str, key: &str) {
+  if let Some(JsonValue::Object(obj)) = file.contents.pointer_mut(parent_pointer)
+    && obj.remove(key).is_some()
+  {
+    file.dirty = true;
+  }
+}
+
+/// Make sure every segment of `pointer` exists as a `Value::Object`. Walks
+/// one segment at a time, creating empty objects en route. The empty-string
+/// parent (`""`) resolves to the document root per RFC 6901.
+pub fn ensure_object_path(file: &mut File<JsonValue>, pointer: &str) {
+  let segments: Vec<&str> = pointer.split('/').filter(|s| !s.is_empty()).collect();
+  let mut current = String::new();
+  for segment in segments {
+    let parent = current.clone();
+    current.push('/');
+    current.push_str(segment);
+    if !matches!(file.contents.pointer(&current), Some(JsonValue::Object(_))) {
+      set_nested_prop(file, &parent, segment, JsonValue::Object(Default::default()));
+    }
+  }
+}
+
+/// Apply an instance's `expected_specifier` to the package.json. Dispatches
+/// over the dependency type's `Strategy`. Marks the file dirty only when the
+/// stored value actually changed.
+pub fn copy_expected_specifier_json(file: &mut File<JsonValue>, instance: &Instance) {
+  let path_to_prop_str = &instance.descriptor.dependency_type.path.as_str();
+  let raw_specifier = instance.expected_specifier.borrow().as_ref().unwrap().get_raw().to_string();
+  match instance.descriptor.dependency_type.strategy {
+    Strategy::NameAndVersionProps => {
+      set_prop(file, path_to_prop_str, JsonValue::String(raw_specifier));
+    }
+    Strategy::NamedVersionString => {
+      let full_value = format!("{}@{}", instance.descriptor.name, raw_specifier);
+      set_prop(file, path_to_prop_str, JsonValue::String(full_value));
+    }
+    Strategy::UnnamedVersionString => {
+      set_prop(file, path_to_prop_str, JsonValue::String(raw_specifier));
+    }
+    Strategy::VersionsByName => {
+      set_nested_prop(file, path_to_prop_str, &instance.descriptor.name, JsonValue::String(raw_specifier));
+    }
+  };
+}
+
+/// Persist a JSON file when dirty. Returns `Ok(true)` on actual write,
+/// `Ok(false)` when no-op. Resets `dirty = false` post-write.
+pub fn write_json_file<D: DiskIo>(file: &mut File<JsonValue>, io: &D, indent_override: Option<&str>) -> Result<bool, DiskIoError> {
+  if !file.dirty {
+    return Ok(false);
+  }
+  let effective_formatting = match indent_override {
+    Some(indent) => DetectedFormatting {
+      indent: indent.to_string(),
+      newline: file.formatting.newline.clone(),
+    },
+    None => file.formatting.clone(),
+  };
+  let snapshot = File {
+    filepath: file.filepath.clone(),
+    formatting: effective_formatting,
+    contents: &file.contents,
+    dirty: false,
+  };
+  io.write_json_file(&snapshot)?;
+  file.dirty = false;
+  Ok(true)
+}
+
+/// Order-aware comparison of two JSON values. Unlike `JsonValue::eq`, this
+/// treats objects with different key order as different, matching
+/// serialisation behaviour.
+pub(super) fn json_values_differ(a: &JsonValue, b: &JsonValue) -> bool {
+  match (a, b) {
+    (JsonValue::Object(a), JsonValue::Object(b)) => {
+      a.len() != b.len()
+        || a
+          .iter()
+          .zip(b.iter())
+          .any(|((k1, v1), (k2, v2))| k1 != k2 || json_values_differ(v1, v2))
+    }
+    (JsonValue::Array(a), JsonValue::Array(b)) => a.len() != b.len() || a.iter().zip(b.iter()).any(|(a, b)| json_values_differ(a, b)),
+    _ => a != b,
+  }
+}
