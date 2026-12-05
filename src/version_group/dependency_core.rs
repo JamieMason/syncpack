@@ -1,0 +1,168 @@
+//! A dependency within one version group: its instances there, and what the
+//! group's rules worked out for it as a whole.
+
+use {
+  crate::{
+    dependency::UpdateName,
+    instance::{Instance, InstanceIdx, InstanceState},
+    source::Source,
+    specifier::Specifier,
+  },
+  itertools::Itertools,
+  log::debug,
+  std::{cell::RefCell, cmp::Ordering, rc::Rc},
+};
+
+#[derive(Debug)]
+pub struct DependencyCore {
+  pub expected: RefCell<Option<Rc<Specifier>>>,
+  pub has_alias: bool,
+  pub instances: Vec<InstanceIdx>,
+  pub local_instance: RefCell<Option<InstanceIdx>>,
+  pub internal_name: String,
+}
+
+impl DependencyCore {
+  pub(super) fn new(internal_name: String) -> Self {
+    Self {
+      expected: RefCell::new(None),
+      has_alias: false,
+      instances: vec![],
+      local_instance: RefCell::new(None),
+      internal_name,
+    }
+  }
+
+  pub fn has_local_dependency(&self, arena: &[Instance]) -> bool {
+    self.instances.iter().any(|idx| arena[idx.0].descriptor.is_local_dependency)
+  }
+
+  pub fn get_update_url(&self, arena: &[Instance]) -> Option<UpdateName> {
+    if self.has_local_dependency(arena) {
+      let internal_name = &self.internal_name;
+      debug!("'{internal_name}' includes a local package, skipping registry request");
+      None
+    } else if self.internal_name_is_supported() {
+      self.instances.iter().find_map(|idx| arena[idx.0].get_update_url())
+    } else {
+      None
+    }
+  }
+
+  pub fn get_state(&self, arena: &[Instance]) -> InstanceState {
+    self
+      .instances
+      .iter()
+      .fold(InstanceState::Unknown, |acc, idx| acc.max(arena[idx.0].state.borrow().clone()))
+  }
+
+  pub fn get_states(&self, arena: &[Instance]) -> Vec<InstanceState> {
+    self.instances.iter().map(|idx| arena[idx.0].state.borrow().clone()).collect()
+  }
+
+  pub fn set_expected_specifier(&self, specifier: &Rc<Specifier>) -> &Self {
+    *self.expected.borrow_mut() = Some(Rc::clone(specifier));
+    self
+  }
+
+  pub fn get_local_specifier(&self, arena: &[Instance]) -> Option<Rc<Specifier>> {
+    self
+      .local_instance
+      .borrow()
+      .as_ref()
+      .map(|idx| Rc::clone(&arena[idx.0].descriptor.specifier))
+  }
+
+  pub fn internal_name_is_supported(&self) -> bool {
+    !self.internal_name.contains('>') && self.internal_name.rfind('@').unwrap_or(0) == 0
+  }
+
+  pub fn has_local_instance(&self) -> bool {
+    self.local_instance.borrow().is_some()
+  }
+
+  pub fn has_local_instance_with_invalid_specifier(&self, arena: &[Instance]) -> bool {
+    self
+      .get_local_specifier(arena)
+      .is_some_and(|local| !matches!(&*local, Specifier::Exact(_)))
+  }
+
+  pub fn every_specifier_is_already_identical(&self, arena: &[Instance]) -> bool {
+    if let Some(first_actual) = self.instances.first().map(|idx| &arena[idx.0].descriptor.specifier) {
+      self.instances.iter().all(|idx| {
+        let instance = &arena[idx.0];
+        Rc::ptr_eq(&instance.descriptor.specifier, first_actual) || instance.descriptor.specifier.get_raw() == first_actual.get_raw()
+      })
+    } else {
+      false
+    }
+  }
+
+  pub fn get_instances<'a>(&'a self, arena: &'a [Instance]) -> impl Iterator<Item = (InstanceIdx, &'a Instance)> {
+    self.instances.iter().map(move |idx| (*idx, &arena[idx.0]))
+  }
+
+  pub fn get_sorted_instances<'a>(
+    &'a self,
+    instances: &'a [Instance],
+    sources: &'a [Source],
+  ) -> impl Iterator<Item = (InstanceIdx, &'a Instance)> {
+    self.get_instances(instances).sorted_by(|(_, a), (_, b)| {
+      if a.is_valid() && !b.is_valid() {
+        return Ordering::Less;
+      }
+      if b.is_valid() && !a.is_valid() {
+        return Ordering::Greater;
+      }
+      if a.has_missing_specifier() {
+        return Ordering::Greater;
+      }
+      if b.has_missing_specifier() {
+        return Ordering::Less;
+      }
+      let specifier_order = b.descriptor.specifier.cmp(&a.descriptor.specifier);
+      if matches!(specifier_order, Ordering::Equal) {
+        let a_name = sources[a.source_idx().0].name();
+        let b_name = sources[b.source_idx().0].name();
+        a_name.cmp(b_name)
+      } else {
+        specifier_order
+      }
+    })
+  }
+}
+
+#[cfg(test)]
+mod dependency_core_test {
+  use super::DependencyCore;
+
+  #[test]
+  fn internal_name_is_supported() {
+    let scenarios = vec![
+      (true, "@fluid-private/changelog-generator-wrapper"),
+      (true, "@fluid-tools/markdown-magic"),
+      (true, "@types/events_pkg"),
+      (true, "@types/node"),
+      (true, "get-tsconfig"),
+      (true, "node-fetch"),
+      (true, "nodegit"),
+      (true, "qs"),
+      (true, "sharp"),
+      (true, "socket.io-client"),
+      (true, "socket.io-parser"),
+      (false, "@fluentui/react-positioning>@floating-ui/dom"),
+      (false, "@types/node@<18"),
+      (false, "good-fences>nodegit"),
+      (false, "json5@<1.0.2"),
+      (false, "json5@>=2.0.0 <2.2.2"),
+      (false, "oclif>@aws-sdk/client-cloudfront"),
+      (false, "oclif>@aws-sdk/client-s3"),
+      (false, "simplemde>codemirror"),
+      (false, "simplemde>marked"),
+    ];
+    for (expected, name) in scenarios {
+      let dep = DependencyCore::new(name.to_string());
+      assert_eq!(expected, dep.internal_name_is_supported(), "failed for {name}");
+    }
+  }
+}
