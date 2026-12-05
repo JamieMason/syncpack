@@ -198,10 +198,20 @@ pub fn copy_expected_specifier_json(file: &mut File<JsonValue>, instance: &Insta
 
 /// Persist a JSON file when dirty. Returns `Ok(true)` on actual write,
 /// `Ok(false)` when no-op. Resets `dirty = false` post-write.
+#[cfg(test)]
 pub fn write_json_file<D: DiskIo>(file: &mut File<JsonValue>, io: &D, indent_override: Option<&str>) -> Result<bool, DiskIoError> {
   if !file.dirty {
     return Ok(false);
   }
+  send_json_file(file, io, indent_override)?;
+  file.dirty = false;
+  Ok(true)
+}
+
+/// Serialise a JSON file and write it, whether or not it is dirty and
+/// without changing it, so that many can be written at once. The caller
+/// resets `dirty` when this succeeds.
+pub(super) fn send_json_file<D: DiskIo>(file: &File<JsonValue>, io: &D, indent_override: Option<&str>) -> Result<(), DiskIoError> {
   let effective_formatting = match indent_override {
     Some(indent) => DetectedFormatting {
       indent: indent.to_string(),
@@ -215,9 +225,7 @@ pub fn write_json_file<D: DiskIo>(file: &mut File<JsonValue>, io: &D, indent_ove
     contents: &file.contents,
     dirty: false,
   };
-  io.write_json_file(&snapshot)?;
-  file.dirty = false;
-  Ok(true)
+  io.write_json_file(&snapshot)
 }
 
 /// Order-aware comparison of two JSON values. Unlike `JsonValue::eq`, this

@@ -1396,6 +1396,51 @@ fn write_dirty_writes_every_file_it_can_and_names_each_which_failed() {
   );
   assert!(err.contains("permission denied"), "error must keep the cause, got: {err}");
 }
+
+/// Enough dirty files that they are written on several threads
+#[test]
+fn write_dirty_writes_many_files_and_reports_failures_in_file_order() {
+  const FILES: usize = 200;
+  let failing = [3usize, 57, 58, 199];
+  let mut io = MockDiskIo::new();
+  for i in failing {
+    io.fail_write_at(&format!("p{i}/package.json"));
+  }
+  let package_json_files: Vec<_> = (0..FILES)
+    .map(|i| {
+      let mut file = json_file_from_value(json!({ "name": format!("p{i}") }));
+      file.filepath = io.root().join(format!("p{i}")).join("package.json");
+      // Every fifth file has nothing to write
+      file.dirty = !i.is_multiple_of(5);
+      file
+    })
+    .collect();
+  let mut disk = Disk {
+    cwd: PathBuf::from("/test"),
+    lerna_json: None,
+    package_json_files,
+    package_json_root_idx: None,
+    package_manager: None,
+    pnpm_workspace: None,
+  };
+  let errors = disk.write_dirty(&io, None).expect_err("failed writes must be an error");
+  let failed_paths: Vec<PathBuf> = errors.0.iter().map(|error| error.path.clone()).collect();
+  let expected_failed_paths: Vec<PathBuf> = failing.iter().map(|i| disk.package_json_files[*i].filepath.clone()).collect();
+  assert_eq!(failed_paths, expected_failed_paths, "errors are in file order");
+  for (i, file) in disk.package_json_files.iter().enumerate() {
+    let was_dirty = !i.is_multiple_of(5);
+    let fails = failing.contains(&i);
+    match io.written_text(&file.filepath) {
+      Some(written) => {
+        assert!(was_dirty && !fails, "p{i} should not have been written");
+        assert_eq!(written, format!("{{\n  \"name\": \"p{i}\"\n}}\n"), "p{i} holds its own contents");
+      }
+      None => assert!(!was_dirty || fails, "p{i} should have been written"),
+    }
+    assert_eq!(file.dirty, fails, "only a file which failed to write is still dirty (p{i})");
+  }
+}
+
 #[test]
 fn write_json_file_keeps_crlf_on_every_line_of_a_package_json() {
   let io = MockDiskIo::new();
