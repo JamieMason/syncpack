@@ -1,5 +1,6 @@
 use {
   crate::{
+    cli::ReporterKind,
     commands::{json::instance_to_json, ui},
     context::Context,
     instance::Instance,
@@ -23,6 +24,23 @@ pub trait FormatReporter {
   fn on_mismatch_fixed(&self, ctx: &Context, name: &str, filepath: &Path, mismatch: &FormatMismatch);
   fn on_mismatch_unfixed(&self, ctx: &Context, name: &str, filepath: &Path, mismatch: &FormatMismatch);
   fn on_no_issues(&self);
+}
+
+/// The reporter which writes what `fix` did in the way the user asked for.
+pub fn for_fix(kind: ReporterKind) -> &'static dyn FixReporter {
+  match kind {
+    ReporterKind::Pretty => &PrettyFixReporter,
+    ReporterKind::Json => &JsonFixReporter,
+  }
+}
+
+/// The reporter which writes what `format` found in the way the user asked
+/// for.
+pub fn for_format(kind: ReporterKind) -> &'static dyn FormatReporter {
+  match kind {
+    ReporterKind::Pretty => &PrettyFormatReporter,
+    ReporterKind::Json => &JsonFormatReporter,
+  }
 }
 
 // — Pretty implementations —

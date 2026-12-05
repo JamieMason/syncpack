@@ -1,11 +1,9 @@
 use {
   crate::{
     catalogs,
-    cli::{Cli, ReporterKind, Subcommand},
+    cli::{Cli, Inspection, Subcommand},
     commands::{
-      self, fix, fix_mismatches, format, json, lint, lint_semver_ranges, list, list_mismatches, prompt,
-      reporter::{JsonFixReporter, JsonFormatReporter, PrettyFixReporter, PrettyFormatReporter},
-      set_semver_ranges, update,
+      fix, fix_mismatches, format, json, lint, lint_semver_ranges, list, list_mismatches, prompt, reporter, set_semver_ranges, update,
     },
     context::{Config, Context},
     disk::{Disk, DiskIo, PackageManager},
@@ -73,7 +71,7 @@ fn load_registry_config<D: DiskIo>(
   env: &Env,
   disk: &Disk,
 ) -> Result<(RegistryConfig, Vec<ConfigWarning>), SyncpackError> {
-  if !matches!(cli.subcommand, Subcommand::Update) {
+  if !cli.subcommand.asks_the_registry() {
     return Ok((RegistryConfig::default(), vec![]));
   }
   let package_manager = disk.package_manager.unwrap_or(PackageManager::Unknown);
@@ -83,68 +81,43 @@ fn load_registry_config<D: DiskIo>(
 
 /// Fetch updates from the npm registry, if applicable
 async fn fetch_updates(ctx: &Context, registry_client: Option<Arc<dyn RegistryClient>>) -> Option<RegistryUpdates> {
-  match (&ctx.config.cli.subcommand, registry_client) {
-    (Subcommand::Update, Some(registry_client)) => {
-      let registry_updates = RegistryUpdates::fetch(
-        &registry_client,
-        &ctx.registry_config,
-        &ctx.version_groups,
-        &ctx.instances,
-        ctx.config.rcfile.max_concurrent_requests,
-        ctx.config.rcfile.minimum_release_age,
-      )
-      .await;
-      Some(registry_updates)
-    }
-    _ => None,
+  if !ctx.config.cli.subcommand.asks_the_registry() {
+    return None;
   }
+  let registry_client = registry_client?;
+  let registry_updates = RegistryUpdates::fetch(
+    &registry_client,
+    &ctx.registry_config,
+    &ctx.version_groups,
+    &ctx.instances,
+    ctx.config.rcfile.max_concurrent_requests,
+    ctx.config.rcfile.minimum_release_age,
+  )
+  .await;
+  Some(registry_updates)
 }
 
 /// Inspect every instance of every dependency within every version group and
 /// semver group, and based on the rules of those groups, assign a status code
 /// to every instance which represents whether it matches the group's rules.
+/// For `format`, inspect how each package.json file is written instead.
 fn inspect(ctx: Context, registry_updates: &Option<RegistryUpdates>) -> Context {
-  match ctx.config.cli.subcommand {
-    Subcommand::Fix => visit_packages(ctx, &None),
-    Subcommand::Format => visit_formatting(ctx),
-    Subcommand::Json => visit_packages(ctx, &None),
-    Subcommand::Lint => visit_packages(ctx, &None),
-    Subcommand::List => visit_packages(ctx, &None),
-    Subcommand::Update => visit_packages(ctx, registry_updates),
-    _ => ctx,
+  match ctx.config.cli.subcommand.inspection() {
+    Inspection::Formatting => visit_formatting(ctx),
+    Inspection::Versions => visit_packages(ctx, registry_updates),
+    Inspection::Nothing => ctx,
   }
 }
 
 /// Run the side-effects of the chosen subcommand
 pub fn run<D: DiskIo>(ctx: Context, registry_updates: Option<RegistryUpdates>, io: &D, tui: &dyn Tui) -> Result<Context, SyncpackError> {
-  // These commands print their report and return, so its lines can be
-  // written together. `update` and `prompt` draw to the terminal and wait
-  // for the user, and print as they go.
-  let _batch = matches!(
-    ctx.config.cli.subcommand,
-    Subcommand::Fix | Subcommand::Format | Subcommand::Lint | Subcommand::List
-  )
-  .then(logger::batch);
-  match ctx.config.cli.subcommand {
-    Subcommand::Fix => {
-      let pretty = PrettyFixReporter;
-      let json_reporter = JsonFixReporter;
-      let reporter: &dyn commands::reporter::FixReporter = match ctx.config.cli.reporter {
-        ReporterKind::Pretty => &pretty,
-        ReporterKind::Json => &json_reporter,
-      };
-      fix::run(ctx, reporter, io)
-    }
+  let subcommand = ctx.config.cli.subcommand;
+  let reporter = ctx.config.cli.reporter;
+  let _batch = subcommand.prints_its_report_at_once().then(logger::batch);
+  match subcommand {
+    Subcommand::Fix => fix::run(ctx, reporter::for_fix(reporter), io),
     Subcommand::FixMismatches => fix_mismatches::run(ctx),
-    Subcommand::Format => {
-      let pretty = PrettyFormatReporter;
-      let json_reporter = JsonFormatReporter;
-      let reporter: &dyn commands::reporter::FormatReporter = match ctx.config.cli.reporter {
-        ReporterKind::Pretty => &pretty,
-        ReporterKind::Json => &json_reporter,
-      };
-      format::run(ctx, reporter, io)
-    }
+    Subcommand::Format => format::run(ctx, reporter::for_format(reporter), io),
     Subcommand::Json => json::run(ctx),
     Subcommand::Lint => lint::run(ctx),
     Subcommand::LintSemverRanges => lint_semver_ranges::run(ctx),

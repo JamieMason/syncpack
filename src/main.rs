@@ -1,6 +1,6 @@
 use {
   crate::{
-    cli::{Cli, Subcommand},
+    cli::Cli,
     context::Context,
     disk::LiveDiskIo,
     env::Env,
@@ -61,8 +61,8 @@ fn main() {
 /// it talks to the registry on a pool of threads. Every other command runs
 /// straight through, and starting that pool for them is wasted work.
 fn async_runtime(cli: &Result<Cli, SyncpackError>) -> tokio::runtime::Runtime {
-  let is_update = matches!(cli, Ok(cli) if matches!(cli.subcommand, Subcommand::Update));
-  let mut runtime = if is_update {
+  let waits_on_the_registry = cli.as_ref().is_ok_and(|cli| cli.subcommand.asks_the_registry());
+  let mut runtime = if waits_on_the_registry {
     tokio::runtime::Builder::new_multi_thread()
   } else {
     tokio::runtime::Builder::new_current_thread()
@@ -89,16 +89,14 @@ async fn run(cli: Result<Cli, SyncpackError>) -> Result<(), SyncpackError> {
 /// What `update` asks the npm registry through, which remembers answers on
 /// disk unless told not to. Other commands never ask and have none.
 fn registry_client(cli: &Cli, env: &Env, io: &Arc<LiveDiskIo>) -> Option<Arc<dyn RegistryClient>> {
-  let cache_filepath = (!cli.no_cache).then(|| default_cache_filepath(env)).flatten();
-  match (&cli.subcommand, cache_filepath) {
-    (Subcommand::Update, Some(filepath)) => Some(Arc::new(CachedRegistryClient::new(
-      LiveRegistryClient::new(),
-      Arc::clone(io),
-      filepath,
-    ))),
-    (Subcommand::Update, None) => Some(Arc::new(LiveRegistryClient::new())),
-    _ => None,
+  if !cli.subcommand.asks_the_registry() {
+    return None;
   }
+  let cache_filepath = (!cli.no_cache).then(|| default_cache_filepath(env)).flatten();
+  Some(match cache_filepath {
+    Some(filepath) => Arc::new(CachedRegistryClient::new(LiveRegistryClient::new(), Arc::clone(io), filepath)),
+    None => Arc::new(LiveRegistryClient::new()),
+  })
 }
 
 /// Print what went wrong and leave. Help and the version number arrive as

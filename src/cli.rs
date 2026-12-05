@@ -10,21 +10,9 @@ use {
 #[cfg(test)]
 #[path = "cli_test.rs"]
 mod cli_test;
+mod subcommand;
 
-#[derive(Debug)]
-pub enum Subcommand {
-  Fix,
-  FixMismatches,
-  Format,
-  Json,
-  Lint,
-  LintSemverRanges,
-  List,
-  ListMismatches,
-  Prompt,
-  SetSemverRanges,
-  Update,
-}
+pub use subcommand::{Inspection, Subcommand};
 
 #[derive(Debug)]
 pub enum SortBy {
@@ -34,7 +22,7 @@ pub enum SortBy {
 
 pub use syncpack_specifier::update_target::UpdateTarget;
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum ReporterKind {
   Pretty,
   Json,

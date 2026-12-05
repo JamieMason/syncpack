@@ -163,9 +163,7 @@ pub fn configure(cli: &Cli) {
   // them gives the same bytes in one write. `update` draws to the terminal
   // itself and is left alone.
   #[cfg(not(test))]
-  if !matches!(cli.subcommand, crate::cli::Subcommand::Update)
-    && anstream::AutoStream::choice(&std::io::stderr()) == anstream::ColorChoice::Never
-  {
+  if !cli.subcommand.draws_to_the_terminal() && anstream::AutoStream::choice(&std::io::stderr()) == anstream::ColorChoice::Never {
     ANSI_IS_STRIPPED.store(true, Ordering::Relaxed);
     colored::control::set_override(false);
   }
