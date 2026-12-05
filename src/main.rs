@@ -47,42 +47,56 @@ mod visit_packages;
 
 #[tokio::main]
 async fn main() {
-  let result = async {
-    logger::init();
-    let args: Vec<String> = std::env::args().collect();
-    let cli = Cli::parse(&args)?;
-    let env = Env::from_process();
-    let io = Arc::new(LiveDiskIo::new());
-    let cache_filepath = (!cli.no_cache).then(|| default_cache_filepath(&env)).flatten();
-    let registry_client: Option<Arc<dyn RegistryClient>> = match (&cli.subcommand, cache_filepath) {
-      (Subcommand::Update, Some(filepath)) => Some(Arc::new(CachedRegistryClient::new(
-        LiveRegistryClient::new(),
-        Arc::clone(&io),
-        filepath,
-      ))),
-      (Subcommand::Update, None) => Some(Arc::new(LiveRegistryClient::new())),
-      _ => None,
-    };
-    let tui = LiveTui::new();
-    // A clone, so the cache is saved when `registry_client` drops after `run`
-    let (ctx, registry_updates) = syncpack::syncpack(cli, &*io, &env, registry_client.clone()).await?;
-    debug!("config: {:#?}", ctx.config);
-    debug!("registry config: {:#?}", ctx.registry_config);
-    syncpack::run(ctx, registry_updates, &*io, &tui)
+  logger::init();
+  let args: Vec<String> = std::env::args().collect();
+  let cli = Cli::parse(&args);
+  if let Err(error) = run(cli).await {
+    exit_with(error);
   }
-  .await;
+}
 
-  if let Err(e) = result {
-    if let SyncpackError::CliError(clap_err) = &e
-      && matches!(clap_err.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion)
-    {
-      println!("{clap_err}");
-      return;
-    }
-    let msg = e.to_string();
-    if !msg.is_empty() {
-      error!("{e}");
-    }
-    exit(1);
+/// Run the command the user asked for: read the project, work out the state
+/// of every instance, then report or fix.
+async fn run(cli: Result<Cli, SyncpackError>) -> Result<(), SyncpackError> {
+  let cli = cli?;
+  let env = Env::from_process();
+  let io = Arc::new(LiveDiskIo::new());
+  let registry_client = registry_client(&cli, &env, &io);
+  let tui = LiveTui::new();
+  // A clone, so the cache is saved when `registry_client` drops after `run`
+  let (ctx, registry_updates) = syncpack::syncpack(cli, &*io, &env, registry_client.clone()).await?;
+  debug!("config: {:#?}", ctx.config);
+  debug!("registry config: {:#?}", ctx.registry_config);
+  syncpack::run(ctx, registry_updates, &*io, &tui).map(drop)
+}
+
+/// What `update` asks the npm registry through, which remembers answers on
+/// disk unless told not to. Other commands never ask and have none.
+fn registry_client(cli: &Cli, env: &Env, io: &Arc<LiveDiskIo>) -> Option<Arc<dyn RegistryClient>> {
+  let cache_filepath = (!cli.no_cache).then(|| default_cache_filepath(env)).flatten();
+  match (&cli.subcommand, cache_filepath) {
+    (Subcommand::Update, Some(filepath)) => Some(Arc::new(CachedRegistryClient::new(
+      LiveRegistryClient::new(),
+      Arc::clone(io),
+      filepath,
+    ))),
+    (Subcommand::Update, None) => Some(Arc::new(LiveRegistryClient::new())),
+    _ => None,
   }
+}
+
+/// Print what went wrong and leave. Help and the version number arrive as
+/// errors too: they are printed, and are not failures.
+fn exit_with(error: SyncpackError) {
+  if let SyncpackError::CliError(clap_err) = &error
+    && matches!(clap_err.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion)
+  {
+    println!("{clap_err}");
+    return;
+  }
+  let msg = error.to_string();
+  if !msg.is_empty() {
+    error!("{error}");
+  }
+  exit(1);
 }

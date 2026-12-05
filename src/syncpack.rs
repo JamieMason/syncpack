@@ -13,7 +13,11 @@ use {
     errors::SyncpackError,
     logger,
     rcfile::Rcfile,
-    registry::{client::RegistryClient, config::RegistryConfig, updates::RegistryUpdates},
+    registry::{
+      client::RegistryClient,
+      config::{ConfigWarning, RegistryConfig},
+      updates::RegistryUpdates,
+    },
     source_patterns::get_source_patterns,
     sources::Sources,
     tui::Tui,
@@ -42,17 +46,7 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   logger::configure(&cli);
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
-  let (registry_config, config_warnings) = match cli.subcommand {
-    Subcommand::Update => RegistryConfig::load(
-      io,
-      env,
-      disk.package_manager.unwrap_or(PackageManager::Unknown),
-      &cli.cwd,
-      disk.pnpm_workspace.as_ref().map(|file| &file.contents),
-    )
-    .map_err(SyncpackError::RegistryConfigError)?,
-    _ => (RegistryConfig::default(), vec![]),
-  };
+  let (registry_config, config_warnings) = load_registry_config(&cli, io, env, &disk)?;
   let config = Config {
     cli,
     rcfile: rcfile.contents,
@@ -69,6 +63,21 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
       ..ctx
     })
     .map_err(SyncpackError::ContextError)
+}
+
+/// How to reach the npm registry, which only `update` needs to know.
+fn load_registry_config<D: DiskIo>(
+  cli: &Cli,
+  io: &D,
+  env: &Env,
+  disk: &Disk,
+) -> Result<(RegistryConfig, Vec<ConfigWarning>), SyncpackError> {
+  if !matches!(cli.subcommand, Subcommand::Update) {
+    return Ok((RegistryConfig::default(), vec![]));
+  }
+  let package_manager = disk.package_manager.unwrap_or(PackageManager::Unknown);
+  let pnpm_workspace = disk.pnpm_workspace.as_ref().map(|file| &file.contents);
+  RegistryConfig::load(io, env, package_manager, &cli.cwd, pnpm_workspace).map_err(SyncpackError::RegistryConfigError)
 }
 
 /// Fetch updates from the npm registry, if applicable
