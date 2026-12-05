@@ -121,6 +121,22 @@ impl<'a> InstanceLine<'a> {
     self.render_with_file_link(&file_link(self.without_ansi, self.cwd, self.file))
   }
 
+  /// The text of the line in two parts, either side of the link to the file
+  /// the instance is in (see `file_link`). They are the same for every
+  /// instance of a dependency which is used alike, see
+  /// `Instance::is_used_like`. `None` if the line cannot be split.
+  pub fn render_around_file_link(&self) -> Option<(String, String)> {
+    // Stands in for the link. Nothing looks inside the link when a line is
+    // rendered, so what is around it does not depend on it.
+    const PLACEHOLDER: &str = "\u{1}file link\u{1}";
+    let line = self.render_with_file_link(PLACEHOLDER);
+    let mut parts = line.split(PLACEHOLDER);
+    match (parts.next(), parts.next(), parts.next()) {
+      (Some(before), Some(after), None) => Some((before.to_string(), after.to_string())),
+      _ => None,
+    }
+  }
+
   /// `render`, with `file_link` as the link to the file the instance is in.
   pub fn render_with_file_link(&self, file_link: &str) -> String {
     let indent = " ".repeat(ui::DEFAULT_INDENT + 1);
