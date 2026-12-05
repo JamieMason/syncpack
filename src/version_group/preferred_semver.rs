@@ -1,11 +1,10 @@
 use {
-  super::{DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, add_instance_to_dependencies, highest_eligible_for, sort_updates_desc},
+  super::{DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, highest_eligible_for, sort_updates_desc},
   crate::{
     context::Context,
     group_selector::GroupSelector,
     instance::{
-      FixableInstance, Instance, InstanceIdx, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance,
-      severity::SeverityMap,
+      FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance, severity::SeverityMap,
     },
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
@@ -29,10 +28,6 @@ pub struct PreferredSemverGroup {
 }
 
 impl PreferredSemverGroup {
-  pub fn add_instance(&mut self, idx: InstanceIdx, instance: &Instance) {
-    add_instance_to_dependencies(&mut self.dependencies, idx, instance);
-  }
-
   pub fn get_highest_or_lowest_specifier(&self, dep: &DependencyCore, arena: &[Instance]) -> Option<Rc<Specifier>> {
     let specifiers = dep
       .get_instances(arena)

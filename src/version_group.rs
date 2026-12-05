@@ -5,7 +5,8 @@
 //!   kind.
 //! - Each kind of group has a module with its rules: `preferred_semver` (highest or lowest version, the default), `pinned`, `banned`,
 //!   `ignored`, `same_range`, `same_minor`, `snapped_to`, `semver_range_only`, `catalog` and `catalog_defs`.
-//! - `dependency_core` is a dependency within a group: its instances and what the rules worked out for it.
+//! - `dependency_core` is a dependency within a group: its instances and what the rules worked out for it. `dependencies_by_position`
+//!   gathers instances into them.
 //! - `severity` is how seriously a group takes each state an instance can be in, and `registry_updates` chooses among the versions the
 //!   registry has, for `update`.
 
@@ -16,7 +17,7 @@ use {
     dependency::UpdateName,
     errors::UnsupportedConfigError,
     group_selector::GroupSelector,
-    instance::{Instance, InstanceIdx, severity::SeverityMap},
+    instance::{Instance, severity::SeverityMap},
     registry::updates::RegistryUpdates,
     sources::Sources,
     specifier::Specifier,
@@ -43,6 +44,7 @@ mod catalog_defs_test;
 #[cfg(test)]
 #[path = "version_group/catalog_test.rs"]
 mod catalog_test;
+mod dependencies_by_position;
 mod dependency_core;
 mod ignored;
 mod pinned;
@@ -88,10 +90,13 @@ pub struct AnyVersionGroup {
   pub unknown_fields: HashMap<String, Value>,
 }
 
+#[cfg(test)]
+pub(crate) use dependencies_by_position::add_instance_to_dependencies;
 pub use {
-  banned::BannedGroup, catalog::CatalogGroup, catalog_defs::CatalogDefsGroup, dependency_core::DependencyCore, ignored::IgnoredGroup,
-  pinned::PinnedGroup, preferred_semver::PreferredSemverGroup, same_minor::SameMinorGroup, same_range::SameRangeGroup,
-  semver_range_only::SemverRangeOnlyGroup, severity::InstanceAction, snapped_to::SnappedToGroup,
+  banned::BannedGroup, catalog::CatalogGroup, catalog_defs::CatalogDefsGroup, dependencies_by_position::DependenciesByPosition,
+  dependency_core::DependencyCore, ignored::IgnoredGroup, pinned::PinnedGroup, preferred_semver::PreferredSemverGroup,
+  same_minor::SameMinorGroup, same_range::SameRangeGroup, semver_range_only::SemverRangeOnlyGroup, severity::InstanceAction,
+  snapped_to::SnappedToGroup,
 };
 use {
   registry_updates::{highest_eligible_for, sort_updates_desc},
@@ -112,18 +117,9 @@ pub(crate) const L8: &str = "                ";
 pub(crate) const L9: &str = "                  ";
 pub(crate) const L10: &str = "                    ";
 
-pub(crate) fn add_instance_to_dependencies(dependencies: &mut BTreeMap<String, DependencyCore>, idx: InstanceIdx, instance: &Instance) {
-  let dep = dependencies
-    .entry(instance.descriptor.internal_name.to_string())
-    .or_insert_with(|| DependencyCore::new(instance.descriptor.internal_name.to_string()));
-  dep.instances.push(idx);
-  if instance.is_local_instance {
-    *dep.local_instance.borrow_mut() = Some(idx);
-  }
-  if instance.descriptor.name != dep.internal_name {
-    dep.has_alias = true;
-  }
-}
+#[cfg(test)]
+#[path = "version_group/dependencies_by_position_test.rs"]
+mod dependencies_by_position_test;
 
 #[derive(Debug)]
 pub enum VersionGroup {
@@ -175,19 +171,32 @@ impl VersionGroup {
     }
   }
 
-  pub fn add_instance(&mut self, idx: InstanceIdx, instance: &Instance) {
+  fn dependencies_mut(&mut self) -> &mut BTreeMap<String, DependencyCore> {
     match self {
-      Self::Banned(g) => g.add_instance(idx, instance),
-      Self::Catalog(g) => g.add_instance(idx, instance),
-      Self::CatalogDefs(g) => g.add_instance(idx, instance),
-      Self::Ignored(g) => g.add_instance(idx, instance),
-      Self::Pinned(g) => g.add_instance(idx, instance),
-      Self::PreferredSemver(g) => g.add_instance(idx, instance),
-      Self::SameMinor(g) => g.add_instance(idx, instance),
-      Self::SameRange(g) => g.add_instance(idx, instance),
-      Self::SemverRangeOnly(g) => g.add_instance(idx, instance),
-      Self::SnappedTo(g) => g.add_instance(idx, instance),
+      Self::Banned(g) => &mut g.dependencies,
+      Self::Catalog(g) => &mut g.dependencies,
+      Self::CatalogDefs(g) => &mut g.dependencies,
+      Self::Ignored(g) => &mut g.dependencies,
+      Self::Pinned(g) => &mut g.dependencies,
+      Self::PreferredSemver(g) => &mut g.dependencies,
+      Self::SameMinor(g) => &mut g.dependencies,
+      Self::SameRange(g) => &mut g.dependencies,
+      Self::SemverRangeOnly(g) => &mut g.dependencies,
+      Self::SnappedTo(g) => &mut g.dependencies,
     }
+  }
+
+  /// Give a group which has no dependencies yet all of its dependencies at
+  /// once, each holding its instances: the result of calling `add_instance`
+  /// for every one of those instances in the same order.
+  pub fn add_dependencies(&mut self, dependencies: Vec<DependencyCore>) {
+    let own = self.dependencies_mut();
+    debug_assert!(own.is_empty(), "instances were already added one at a time");
+    own.extend(
+      dependencies
+        .into_iter()
+        .map(|dependency| (dependency.internal_name.clone(), dependency)),
+    );
   }
 
   pub fn visit(&self, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {

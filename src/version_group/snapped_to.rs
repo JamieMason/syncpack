@@ -1,11 +1,9 @@
 use {
-  super::{DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10, add_instance_to_dependencies},
+  super::{DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10},
   crate::{
     context::Context,
     group_selector::GroupSelector,
-    instance::{
-      FixableInstance, Instance, InstanceIdx, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance, severity::SeverityMap,
-    },
+    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance, severity::SeverityMap},
     registry::updates::RegistryUpdates,
     sources::SourceIdx,
     specifier::Specifier,
@@ -27,10 +25,6 @@ pub struct SnappedToGroup {
 }
 
 impl SnappedToGroup {
-  pub fn add_instance(&mut self, idx: InstanceIdx, instance: &Instance) {
-    add_instance_to_dependencies(&mut self.dependencies, idx, instance);
-  }
-
   pub fn get_snapped_to_specifier(&self, dep: &DependencyCore, all_instances: &[Instance]) -> Option<Rc<Specifier>> {
     for instance in all_instances {
       if *instance.descriptor.internal_name == *dep.internal_name {

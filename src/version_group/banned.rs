@@ -1,9 +1,9 @@
 use {
-  super::{DependencyCore, L1, L2, L3, L4, L5, add_instance_to_dependencies},
+  super::{DependencyCore, L1, L2, L3, L4, L5},
   crate::{
     context::Context,
     group_selector::GroupSelector,
-    instance::{FixableInstance, Instance, InstanceIdx, SuspectInstance, severity::SeverityMap},
+    instance::{FixableInstance, SuspectInstance, severity::SeverityMap},
     registry::updates::RegistryUpdates,
     specifier::Specifier,
   },
@@ -23,10 +23,6 @@ pub struct BannedGroup {
 }
 
 impl BannedGroup {
-  pub fn add_instance(&mut self, idx: InstanceIdx, instance: &Instance) {
-    add_instance_to_dependencies(&mut self.dependencies, idx, instance);
-  }
-
   pub fn visit(&self, ctx: &Context, _registry_updates: &Option<RegistryUpdates>) {
     let arena = &ctx.instances;
     for dep in self.dependencies.values() {

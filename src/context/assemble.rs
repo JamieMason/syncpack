@@ -1,0 +1,49 @@
+//! Creates the instances and gathers them into the dependencies of their
+//! version groups.
+
+use {
+  super::{GroupMembership, Groups},
+  crate::{
+    instance::{Instance, InstanceIdx, Name},
+    sources::InstancesRead,
+    version_group::DependenciesByPosition,
+  },
+};
+
+/// Create the instances, one at a time in the order they were read, and
+/// give each version group its dependencies. The name an instance is
+/// grouped under is known by its position among all names, which finds its
+/// dependency directly.
+pub(super) fn assemble_instances(
+  read: InstancesRead,
+  memberships: Vec<Option<GroupMembership>>,
+  labels: &[Name],
+  label_positions: &[usize],
+  groups: &mut Groups,
+) -> Vec<Instance> {
+  let mut instances: Vec<Instance> = Vec::with_capacity(read.descriptors.len());
+  let mut dependencies: Vec<DependenciesByPosition> = groups.version.iter().map(|_| DependenciesByPosition::new()).collect();
+  for ((mut descriptor, membership), mut name_position) in read.descriptors.into_iter().zip(memberships).zip(read.name_positions) {
+    // Excluded by the CLI filters
+    let Some(membership) = membership else { continue };
+    if let Some(i) = membership.dependency_group {
+      descriptor.internal_name = labels[i].clone();
+      name_position = label_positions[i];
+    }
+
+    let preferred_semver_range = membership.semver_group.and_then(|i| groups.semver[i].range.clone());
+    let preferred_update_policy = membership.update_group.map(|i| groups.update[i].policy.clone());
+
+    let instance = Instance::with_id(descriptor, membership.id, preferred_semver_range, preferred_update_policy);
+    let idx = InstanceIdx(instances.len());
+    instances.push(instance);
+
+    if let Some(i) = membership.version_group {
+      dependencies[i].add_instance(name_position, idx, &instances[idx.0]);
+    }
+  }
+  for (version_group, dependencies) in groups.version.iter_mut().zip(dependencies) {
+    version_group.add_dependencies(dependencies.into_dependencies());
+  }
+  instances
+}

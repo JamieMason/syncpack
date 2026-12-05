@@ -33,6 +33,17 @@ impl DependencyCore {
     }
   }
 
+  /// Add an instance of this dependency, in the order instances are found.
+  pub(super) fn add_instance(&mut self, idx: InstanceIdx, instance: &Instance) {
+    self.instances.push(idx);
+    if instance.is_local_instance {
+      *self.local_instance.borrow_mut() = Some(idx);
+    }
+    if *instance.descriptor.name != *self.internal_name {
+      self.has_alias = true;
+    }
+  }
+
   pub fn has_local_dependency(&self, arena: &[Instance]) -> bool {
     self.instances.iter().any(|idx| arena[idx.0].descriptor.is_local_dependency)
   }

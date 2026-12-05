@@ -397,3 +397,147 @@ fn catalog_defs_group_not_injected_when_no_catalog_dep_types() {
     "CatalogDefs group should not be injected when no catalog dep types exist"
   );
 }
+
+/// Enough instances that they are matched against groups on several threads
+#[test]
+fn many_instances_are_assigned_to_the_same_groups_in_the_same_order_as_one_at_a_time() {
+  const PACKAGES: usize = 700;
+  let packages: Vec<serde_json::Value> = (0..PACKAGES)
+    .map(|i| {
+      json!({
+        "name": format!("pkg-{i}"),
+        "version": "0.0.0",
+        "dependencies": { format!("alpha-{}", i % 7): "1.0.0", "beta": "^1.0.0" },
+        "devDependencies": { "gamma": "1.0.0" }
+      })
+    })
+    .collect();
+  let every_fifth_package: Vec<String> = (0..PACKAGES).step_by(5).map(|i| format!("pkg-{i}")).collect();
+  let ctx = TestBuilder::new()
+    .with_packages(packages)
+    .with_semver_group(json!({ "dependencies": ["beta"], "packages": every_fifth_package, "range": "~" }))
+    .with_version_groups(vec![
+      json!({ "label": "ignored alpha", "dependencies": ["alpha-3"], "isIgnored": true }),
+      json!({ "label": "dev in every fifth", "dependencyTypes": ["dev"], "packages": every_fifth_package }),
+      json!({ "label": "beta", "dependencies": ["beta"] }),
+    ])
+    .build();
+
+  assert_eq!(ctx.instances.len(), PACKAGES * 4, "local, alpha, beta and gamma per package");
+
+  // Which version group claimed each instance, and in what order
+  let mut group_of: Vec<Option<String>> = vec![None; ctx.instances.len()];
+  for group in &ctx.version_groups {
+    for dependency in group.dependencies().values() {
+      assert!(
+        dependency.instances.windows(2).all(|pair| pair[0].0 < pair[1].0),
+        "instances of {} are added in instance order",
+        dependency.internal_name
+      );
+      for idx in &dependency.instances {
+        assert!(group_of[idx.0].is_none(), "an instance belongs to one version group");
+        group_of[idx.0] = Some(group.selector().label.clone());
+      }
+    }
+  }
+
+  let mut previous_package_in_type: Option<(String, usize)> = None;
+  for (idx, instance) in ctx.instances.iter().enumerate() {
+    let name = instance.descriptor.name.as_str();
+    let dependency_type = instance.descriptor.dependency_type.name.as_str();
+    let package: usize = instance.id.rsplit_once("of pkg-").expect("id names the package").1.parse().unwrap();
+    let in_fifth = package.is_multiple_of(5);
+
+    // Instances stay grouped by dependency type, in package order
+    if let Some((previous_type, previous_package)) = &previous_package_in_type
+      && previous_type == dependency_type
+    {
+      assert!(*previous_package <= package, "{} follows package {previous_package}", instance.id);
+    }
+    previous_package_in_type = Some((dependency_type.to_string(), package));
+
+    let expected_group = if name == "alpha-3" {
+      "ignored alpha"
+    } else if dependency_type == "dev" && in_fifth {
+      "dev in every fifth"
+    } else if name == "beta" {
+      "beta"
+    } else {
+      "Default Version Group"
+    };
+    assert_eq!(group_of[idx].as_deref(), Some(expected_group), "version group of {}", instance.id);
+
+    let expects_range = name == "beta" && in_fifth;
+    assert_eq!(
+      instance.preferred_semver_range.is_some(),
+      expects_range,
+      "semver group of {}",
+      instance.id
+    );
+  }
+}
+
+/// A dependency group's label takes the place of a name: an instance in the
+/// group is matched and gathered under the label, whether or not a
+/// dependency of that very name exists.
+mod dependency_group_labels {
+  use {crate::test::builder::TestBuilder, serde_json::json};
+
+  fn dependencies_of_groups(label: &str) -> Vec<(String, Vec<String>)> {
+    let ctx = TestBuilder::new()
+      .with_config(json!({
+        "dependencyGroups": [{ "aliasName": label, "dependencies": ["react-dom", "react-native"] }],
+        "versionGroups": [{ "dependencies": [label], "pinVersion": "18.0.0" }]
+      }))
+      .with_packages(vec![
+        json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "react": "17.0.0", "react-dom": "17.0.0" } }),
+        json!({ "name": "pkg-b", "version": "0.0.0", "dependencies": { "react-native": "0.70.0", "lodash": "4.0.0" } }),
+      ])
+      .build_and_visit_packages();
+    let mut found: Vec<(String, Vec<String>)> = ctx
+      .version_groups
+      .iter()
+      .filter(|group| group.variant_label() == "Pinned")
+      .flat_map(|group| group.dependencies().values())
+      .map(|dependency| {
+        let mut names: Vec<String> = dependency
+          .instances
+          .iter()
+          .map(|idx| ctx.instances[idx.0].descriptor.name.to_string())
+          .collect();
+        names.sort();
+        assert!(
+          dependency
+            .instances
+            .iter()
+            .all(|idx| ctx.instances[idx.0].descriptor.internal_name == dependency.internal_name)
+        );
+        (dependency.internal_name.clone(), names)
+      })
+      .collect();
+    found.sort();
+    found
+  }
+
+  #[test]
+  fn a_label_which_is_no_dependency_gathers_the_group() {
+    assert_eq!(
+      dependencies_of_groups("react-family"),
+      vec![(
+        "react-family".to_string(),
+        vec!["react-dom".to_string(), "react-native".to_string()]
+      )]
+    );
+  }
+
+  #[test]
+  fn a_label_which_is_also_a_dependency_gathers_both() {
+    assert_eq!(
+      dependencies_of_groups("react"),
+      vec![(
+        "react".to_string(),
+        vec!["react".to_string(), "react-dom".to_string(), "react-native".to_string()]
+      )]
+    );
+  }
+}

@@ -1,9 +1,9 @@
 use {
-  super::{DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, PreferVersion, add_instance_to_dependencies},
+  super::{DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, PreferVersion},
   crate::{
     context::Context,
     group_selector::GroupSelector,
-    instance::{FixableInstance, Instance, InstanceIdx, UnfixableInstance, ValidInstance, severity::SeverityMap},
+    instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance, severity::SeverityMap},
     registry::updates::RegistryUpdates,
     semver_range::SemverRange,
     specifier::Specifier,
@@ -29,10 +29,6 @@ fn is_safe_range(range: &SemverRange) -> bool {
 }
 
 impl SameMinorGroup {
-  pub fn add_instance(&mut self, idx: InstanceIdx, instance: &Instance) {
-    add_instance_to_dependencies(&mut self.dependencies, idx, instance);
-  }
-
   pub fn get_highest_or_lowest_minor_specifier(&self, dep: &DependencyCore, arena: &[Instance]) -> Option<Rc<Specifier>> {
     let prefer_highest = match &self.prefer_version {
       Some(PreferVersion::HighestSemver) => true,

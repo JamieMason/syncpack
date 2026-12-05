@@ -14,6 +14,8 @@ mod read_instances;
 #[path = "sources_test.rs"]
 mod sources_test;
 
+pub use read_instances::InstancesRead;
+
 /// Index into the `Sources.all` arena.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SourceIdx(pub usize);

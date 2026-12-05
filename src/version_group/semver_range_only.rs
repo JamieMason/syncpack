@@ -1,9 +1,9 @@
 use {
-  super::{DependencyCore, L1, L2, L3, L4, add_instance_to_dependencies, highest_eligible_for, sort_updates_desc},
+  super::{DependencyCore, L1, L2, L3, L4, highest_eligible_for, sort_updates_desc},
   crate::{
     context::Context,
     group_selector::GroupSelector,
-    instance::{FixableInstance, Instance, InstanceIdx, ValidInstance, severity::SeverityMap},
+    instance::{FixableInstance, ValidInstance, severity::SeverityMap},
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
     semver_range::SemverRange,
@@ -24,10 +24,6 @@ pub struct SemverRangeOnlyGroup {
 }
 
 impl SemverRangeOnlyGroup {
-  pub fn add_instance(&mut self, idx: InstanceIdx, instance: &Instance) {
-    add_instance_to_dependencies(&mut self.dependencies, idx, instance);
-  }
-
   pub fn visit(&self, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
     let arena = &ctx.instances;
     for dep in self.dependencies.values() {

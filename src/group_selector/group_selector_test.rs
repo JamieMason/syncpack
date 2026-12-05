@@ -87,3 +87,62 @@ fn dollar_local_literal_not_matched_as_pattern() {
   assert!(!s.can_add(&descriptor("$LOCAL", false), PKG_NAME));
   assert!(s.can_add(&descriptor("some-local-pkg", true), PKG_NAME));
 }
+
+/// A prepared selector has to agree with matching the patterns directly, for
+/// every combination of filters.
+#[test]
+fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
+  use crate::group_selector::Candidate;
+
+  let names = ["react", "react-dom", "@aws-sdk/client-s3", "ts-loader", "owner-pkg", "lodash", ""];
+  let packages = ["owner-pkg", "@scope/app", "docs", "tools-build"];
+  let dependency_filters: [&[&str]; 9] = [
+    &[],
+    &["**"],
+    &["react"],
+    &["react**", "!react-dom"],
+    &["@aws-sdk/**"],
+    &["**-loader"],
+    &["$LOCAL"],
+    &["!$LOCAL", "!lodash"],
+    &["$LOCAL", "lodash", "!react"],
+  ];
+  let package_filters: [&[&str]; 5] = [&[], &["**"], &["owner-pkg"], &["@scope/**", "!docs"], &["!tools-**"]];
+  let dependency_type_filters: [&[&str]; 3] = [&[], &["prod"], &["!prod"]];
+  let specifier_type_filters: [&[&str]; 3] = [&[], &["exact"], &["!exact"]];
+  let strings = |values: &[&str]| values.iter().map(|value| value.to_string()).collect::<Vec<String>>();
+
+  let mut compared = 0;
+  for dependencies in dependency_filters {
+    for package_filter in package_filters {
+      for dependency_types in dependency_type_filters {
+        for specifier_types in specifier_type_filters {
+          let selector = GroupSelector::new(
+            strings(dependencies),
+            strings(dependency_types),
+            "test".to_string(),
+            strings(package_filter),
+            strings(specifier_types),
+          );
+          let prepared = selector.prepare(&names, &packages);
+          for (name_position, name) in names.iter().enumerate() {
+            for (package_position, package) in packages.iter().enumerate() {
+              for is_local in [false, true] {
+                let descriptor = descriptor(name, is_local);
+                let candidate = Candidate::new(&descriptor, package);
+                assert_eq!(
+                  prepared.matches(&candidate, name_position, package_position),
+                  selector.matches(&candidate),
+                  "dependencies {dependencies:?} packages {package_filter:?} types {dependency_types:?} \
+                   specifiers {specifier_types:?} for '{name}' (local: {is_local}) in '{package}'"
+                );
+                compared += 1;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert_eq!(compared, 9 * 5 * 3 * 3 * 7 * 4 * 2);
+}

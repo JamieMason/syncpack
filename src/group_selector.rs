@@ -115,28 +115,93 @@ impl GroupSelector {
     Ok(())
   }
 
+  /// Does this instance belong to the group?
+  #[cfg(test)]
   pub fn can_add(&self, descriptor: &InstanceDescriptor, package_name: &str) -> bool {
+    self.matches(&Candidate::new(descriptor, package_name))
+  }
+
+  /// Does the instance this `Candidate` was taken from belong to the group?
+  /// Matches the patterns directly: `prepare` is the way to ask about many.
+  #[cfg(test)]
+  pub fn matches(&self, candidate: &Candidate) -> bool {
+    self.decide(
+      candidate,
+      || matches_any_pattern(candidate.internal_name, &self.exclude_dependencies),
+      || matches_any_pattern(candidate.internal_name, &self.include_dependencies),
+      || self.matches_packages(candidate.package_name),
+    )
+  }
+
+  /// The decision `matches` makes, given how to answer the three questions
+  /// which need a pattern matching against a name: is the dependency's name
+  /// excluded, is it included, and does the package's name match.
+  #[inline]
+  fn decide(
+    &self,
+    candidate: &Candidate,
+    name_is_excluded: impl FnOnce() -> bool,
+    name_is_included: impl FnOnce() -> bool,
+    package_matches: impl FnOnce() -> bool,
+  ) -> bool {
     // Ordered cheapest/most-likely-to-fail first: specifier types, dep types,
     // dep patterns, package patterns.
-    if self.has_specifier_type_filters && !self.matches_specifier_types(descriptor) {
+    if self.has_specifier_type_filters && !self.matches_specifier_types(candidate) {
       return false;
     }
-    if self.has_dependency_type_filters && !self.matches_dependency_types(descriptor) {
+    if self.has_dependency_type_filters && !self.matches_dependency_types(candidate) {
       return false;
     }
-    if self.has_dependency_filters && !self.matches_dependencies(descriptor) {
-      return false;
+    if self.has_dependency_filters {
+      let is_local = candidate.is_local_dependency;
+      let is_excluded = (!self.exclude_dependencies.is_empty() && name_is_excluded()) || (self.exclude_local && is_local);
+      if is_excluded {
+        return false;
+      }
+      let is_included = (self.include_dependencies.is_empty() && !self.match_local)
+        || (!self.include_dependencies.is_empty() && name_is_included())
+        || (self.match_local && is_local);
+      if !is_included {
+        return false;
+      }
     }
-    if self.has_package_filters && !self.matches_packages(package_name) {
+    if self.has_package_filters && !package_matches() {
       return false;
     }
     true
   }
 
+  /// Work out in advance which of `names` and `packages` this selector's
+  /// patterns match. A monorepo has far fewer distinct dependency and
+  /// package names than it has instances, so matching each name once and
+  /// looking the answer up per instance replaces most pattern matching.
+  ///
+  /// `PreparedSelector::matches` then takes the positions in `names` and
+  /// `packages` of an instance's dependency name and package name.
+  pub fn prepare(&self, names: &[&str], packages: &[&str]) -> PreparedSelector<'_> {
+    let answers = |patterns: &[PatternMatcher], values: &[&str]| -> Vec<bool> {
+      if patterns.is_empty() {
+        vec![]
+      } else {
+        values.iter().map(|value| matches_any_pattern(value, patterns)).collect()
+      }
+    };
+    PreparedSelector {
+      selector: self,
+      name_is_excluded: answers(&self.exclude_dependencies, names),
+      name_is_included: answers(&self.include_dependencies, names),
+      package_matches: if self.has_package_filters {
+        packages.iter().map(|package| self.matches_packages(package)).collect()
+      } else {
+        vec![]
+      },
+    }
+  }
+
   #[inline]
-  fn matches_dependency_types(&self, descriptor: &InstanceDescriptor) -> bool {
+  fn matches_dependency_types(&self, candidate: &Candidate) -> bool {
     matches_identifiers(
-      &descriptor.dependency_type.name,
+      candidate.dependency_type_name,
       &self.include_dependency_types,
       &self.exclude_dependency_types,
     )
@@ -150,25 +215,70 @@ impl GroupSelector {
   }
 
   #[inline]
-  fn matches_dependencies(&self, descriptor: &InstanceDescriptor) -> bool {
-    let is_local = descriptor.is_local_dependency;
-    let is_excluded = (!self.exclude_dependencies.is_empty() && matches_any_pattern(&descriptor.internal_name, &self.exclude_dependencies))
-      || (self.exclude_local && is_local);
-    if is_excluded {
-      return false;
-    }
-    (self.include_dependencies.is_empty() && !self.match_local)
-      || matches_any_pattern(&descriptor.internal_name, &self.include_dependencies)
-      || (self.match_local && is_local)
-  }
-
-  #[inline]
-  fn matches_specifier_types(&self, descriptor: &InstanceDescriptor) -> bool {
+  fn matches_specifier_types(&self, candidate: &Candidate) -> bool {
     matches_identifiers(
-      descriptor.specifier.get_config_identifier(),
+      candidate.specifier_type,
       &self.include_specifier_types,
       &self.exclude_specifier_types,
     )
+  }
+}
+
+/// A `GroupSelector` with its patterns already matched against every
+/// dependency name and package name it will be asked about. See
+/// `GroupSelector::prepare`.
+#[derive(Debug)]
+pub struct PreparedSelector<'a> {
+  selector: &'a GroupSelector,
+  /// Per name: does an exclude pattern match? Empty if there are none.
+  name_is_excluded: Vec<bool>,
+  /// Per name: does an include pattern match? Empty if there are none.
+  name_is_included: Vec<bool>,
+  /// Per package: do the package patterns accept it? Empty if there are none.
+  package_matches: Vec<bool>,
+}
+
+impl PreparedSelector<'_> {
+  /// `GroupSelector::matches`, for a candidate whose `internal_name` is at
+  /// `name` and whose `package_name` is at `package` in the lists given to
+  /// `GroupSelector::prepare`.
+  pub fn matches(&self, candidate: &Candidate, name: usize, package: usize) -> bool {
+    self.selector.decide(
+      candidate,
+      || self.name_is_excluded[name],
+      || self.name_is_included[name],
+      || self.package_matches[package],
+    )
+  }
+}
+
+/// The parts of an instance which a `GroupSelector` matches against, as
+/// plain borrowed data. An `InstanceDescriptor` holds `Rc`s and so cannot be
+/// shared between threads; a `Candidate` taken from it can.
+#[derive(Clone, Copy, Debug)]
+pub struct Candidate<'a> {
+  pub dependency_type_name: &'a str,
+  /// The dependency's name, or the label of its dependency group. Only
+  /// `GroupSelector::matches` reads it: a `PreparedSelector` is told where
+  /// the name is among the names it was prepared with.
+  #[cfg(test)]
+  pub internal_name: &'a str,
+  pub is_local_dependency: bool,
+  pub package_name: &'a str,
+  /// See `Specifier::get_config_identifier`
+  pub specifier_type: &'static str,
+}
+
+impl<'a> Candidate<'a> {
+  pub fn new(descriptor: &'a InstanceDescriptor, package_name: &'a str) -> Self {
+    Self {
+      dependency_type_name: &descriptor.dependency_type.name,
+      #[cfg(test)]
+      internal_name: &descriptor.internal_name,
+      is_local_dependency: descriptor.is_local_dependency,
+      package_name,
+      specifier_type: descriptor.specifier.get_config_identifier(),
+    }
   }
 }
 

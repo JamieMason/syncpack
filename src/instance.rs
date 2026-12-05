@@ -100,6 +100,7 @@ pub struct Instance {
 }
 
 impl Instance {
+  #[cfg(test)]
   pub fn new(
     descriptor: InstanceDescriptor,
     package_name: &str,
