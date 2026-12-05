@@ -58,3 +58,79 @@ fn falls_back_to_default_when_no_pnpm_yaml() {
   let disk = empty_disk();
   assert_eq!(resolve_minimum_release_age(None, &disk), DEFAULT_MINIMUM_RELEASE_AGE);
 }
+
+/// A config file which cannot be read must not fall back to the defaults:
+/// https://github.com/JamieMason/syncpack/issues/351
+mod a_config_file_which_cannot_be_read {
+  use {crate::test::builder::TestBuilder, serde_json::json};
+
+  async fn error_of(builder: TestBuilder) -> String {
+    builder
+      .with_package(json!({ "name": "pkg-a", "version": "0.0.0" }))
+      .try_run_with_updates()
+      .await
+      .err()
+      .expect("the config file cannot be read")
+      .to_string()
+  }
+
+  #[tokio::test]
+  async fn is_an_error_when_a_value_has_the_wrong_type() {
+    let error = error_of(TestBuilder::new().with_config(json!({ "sortAz": "nope" }))).await;
+    assert!(error.contains("sortAz") || error.contains("invalid type"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn is_an_error_when_it_is_not_valid_json() {
+    let error = error_of(TestBuilder::new().with_text_file(".syncpackrc", "{ \"sortAz\": [ }")).await;
+    assert!(!error.is_empty(), "{error}");
+  }
+
+  #[tokio::test]
+  async fn names_the_file_which_is_not_valid_json() {
+    let error = error_of(TestBuilder::new().with_text_file(".syncpackrc.json", "{ \"sortAz\": [ }")).await;
+    assert!(error.starts_with("Could not load config from .syncpackrc.json:"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn names_the_file_which_fails_validation() {
+    let error = error_of(TestBuilder::new().with_config(json!({ "valueGroups": [{ "packages": ["a"] }] }))).await;
+    assert!(error.starts_with("Could not load config from .syncpackrc:"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn names_the_package_json_property_which_cannot_be_read() {
+    let package_json = json!({ "name": "root", "config": { "syncpack": { "sortAz": "nope" } } });
+    let error = error_of(TestBuilder::new().with_text_file("package.json", &package_json.to_string())).await;
+    assert!(
+      error.starts_with("Could not load config from the config.syncpack property of package.json:"),
+      "{error}"
+    );
+  }
+}
+
+mod a_javascript_config_file_which_throws {
+  use crate::rcfile::from_disk::JsRcfileError;
+
+  fn message(import_error: &str, require_error: &str) -> String {
+    JsRcfileError::ImportError {
+      import_error: import_error.to_string(),
+      require_error: require_error.to_string(),
+    }
+    .to_string()
+  }
+
+  #[test]
+  fn shows_an_error_thrown_by_both_import_and_require_once() {
+    let message = message("Error: boom\n    at import (a.js:1:7)", "Error: boom\n    at require (a.js:1:7)");
+    assert_eq!(message.matches("Error: boom").count(), 1, "{message}");
+    assert!(message.contains("at import (a.js:1:7)"), "{message}");
+  }
+
+  #[test]
+  fn shows_both_errors_when_they_differ() {
+    let message = message("SyntaxError: Cannot use import statement", "Error: boom");
+    assert!(message.contains("SyntaxError: Cannot use import statement"), "{message}");
+    assert!(message.contains("Error: boom"), "{message}");
+  }
+}
