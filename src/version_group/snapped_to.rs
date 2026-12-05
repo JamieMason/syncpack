@@ -1,5 +1,8 @@
 use {
-  super::{DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, L10},
+  super::{
+    DependencyCore, L1, L2, L4, L5, L6, L7,
+    preferred_range::{Wanted, its_own_specifier, mark_by_preferred_range},
+  },
   crate::{
     context::Context,
     group_selector::GroupSelector,
@@ -24,6 +27,14 @@ pub struct SnappedToGroup {
   pub severity: SeverityMap,
 }
 
+const THE_TARGET_VERSION: Wanted = Wanted {
+  name: "the target version",
+  satisfied: ValidInstance::SatisfiesSnapTarget,
+  expected_when_satisfied: its_own_specifier,
+  match_conflicts: SemverGroupAndVersionConflict::MatchConflictsWithSnapTarget,
+  mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithSnapTarget,
+};
+
 impl SnappedToGroup {
   pub fn get_snapped_to_specifier(&self, dep: &DependencyCore, all_instances: &[Instance]) -> Option<Rc<Specifier>> {
     for instance in all_instances {
@@ -47,10 +58,7 @@ impl SnappedToGroup {
       if let Some(snapped_to_specifier) = self.get_snapped_to_specifier(dep, arena) {
         debug!("{L2}a target version was found ({snapped_to_specifier:?})");
         dep.set_expected_specifier(&snapped_to_specifier);
-        for &idx in &dep.instances {
-          let instance = &arena[idx.0];
-          let actual_specifier = &instance.descriptor.specifier;
-          debug!("{L3}visit instance '{}' ({actual_specifier:?})", instance.id);
+        for instance in dep.visit_instances(arena, 3) {
           if instance.is_local_instance && !instance.already_equals(&snapped_to_specifier) {
             debug!("{L4}it is the local instance of a package developed locally in this monorepo");
             debug!("{L5}refuse to change it");
@@ -74,34 +82,11 @@ impl SnappedToGroup {
           debug!("{L6}is the same as the target version");
           let range_of_snapped_to_specifier = snapped_to_specifier.get_semver_range().unwrap();
           if instance.must_match_preferred_semver_range_which_is_not(&range_of_snapped_to_specifier) {
-            let preferred_semver_range = &instance.preferred_semver_range.clone().unwrap();
-            debug!("{L7}it is in a semver group which prefers a different semver range to the target version ({preferred_semver_range:?})");
-            if instance.matches_preferred_semver_range() {
-              debug!("{L8}its semver range matches its semver group");
-              if instance.specifier_with_preferred_semver_range_will_satisfy(&snapped_to_specifier) {
-                debug!("{L9}the semver range satisfies the target version");
-                debug!("{L10}mark as suspect (the config is asking for an inexact match)");
-                instance.mark_valid(ValidInstance::SatisfiesSnapTarget, &instance.descriptor.specifier);
-              } else {
-                debug!("{L9}the preferred semver range will not satisfy the target version");
-                debug!("{L10}mark as unfixable error");
-                instance.mark_conflict(SemverGroupAndVersionConflict::MatchConflictsWithSnapTarget);
-              }
-            } else {
-              debug!("{L8}its semver range does not match its semver group");
-              if instance.specifier_with_preferred_semver_range_will_satisfy(&snapped_to_specifier) {
-                debug!("{L9}the preferred semver range will satisfy the target version");
-                debug!("{L10}mark as fixable error");
-                instance.mark_fixable(
-                  FixableInstance::SemverRangeMismatch,
-                  &instance.get_specifier_with_preferred_semver_range().unwrap(),
-                );
-              } else {
-                debug!("{L9}the preferred semver range will not satisfy the target version");
-                debug!("{L10}mark as unfixable error");
-                instance.mark_conflict(SemverGroupAndVersionConflict::MismatchConflictsWithSnapTarget);
-              }
-            }
+            debug!(
+              "{L7}it is in a semver group which prefers a different semver range to the target version ({:?})",
+              instance.preferred_semver_range.as_ref().unwrap()
+            );
+            mark_by_preferred_range(instance, &snapped_to_specifier, &THE_TARGET_VERSION, 8);
           } else {
             debug!("{L5}it is not in a semver group which prefers a different semver range to the target version");
             if instance.already_equals(&snapped_to_specifier) {

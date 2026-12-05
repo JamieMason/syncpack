@@ -48,6 +48,7 @@ mod dependencies_by_position;
 mod dependency_core;
 mod ignored;
 mod pinned;
+mod preferred_range;
 mod preferred_semver;
 mod registry_updates;
 mod same_minor;
@@ -116,6 +117,12 @@ pub(crate) const L7: &str = "              ";
 pub(crate) const L8: &str = "                ";
 pub(crate) const L9: &str = "                  ";
 pub(crate) const L10: &str = "                    ";
+
+/// The indent of a debug line `level` steps into a visit: `indent(3)` is
+/// `L3`. For a line whose depth depends on where it is logged from.
+pub(crate) fn indent(level: usize) -> &'static str {
+  &L10[..level * 2]
+}
 
 #[cfg(test)]
 #[path = "version_group/dependencies_by_position_test.rs"]

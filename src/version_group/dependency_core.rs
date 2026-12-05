@@ -2,6 +2,7 @@
 //! group's rules worked out for it as a whole.
 
 use {
+  super::indent,
   crate::{
     dependency::UpdateName,
     instance::{Instance, InstanceIdx, InstanceState},
@@ -9,6 +10,7 @@ use {
     specifier::Specifier,
   },
   log::debug,
+  node_semver::Version,
   std::{cell::RefCell, cmp::Ordering, rc::Rc},
 };
 
@@ -87,10 +89,6 @@ impl DependencyCore {
     !self.internal_name.contains('>') && self.internal_name.rfind('@').unwrap_or(0) == 0
   }
 
-  pub fn has_local_instance(&self) -> bool {
-    self.local_instance.borrow().is_some()
-  }
-
   pub fn has_local_instance_with_invalid_specifier(&self, arena: &[Instance]) -> bool {
     self
       .get_local_specifier(arena)
@@ -106,6 +104,58 @@ impl DependencyCore {
     } else {
       false
     }
+  }
+
+  /// The `catalog:` specifier of the first instance which has one.
+  pub fn get_catalog_protocol_specifier(&self, arena: &[Instance]) -> Option<Rc<Specifier>> {
+    self
+      .instances
+      .iter()
+      .map(|idx| &arena[idx.0].descriptor.specifier)
+      .find(|specifier| specifier.is_catalog())
+      .map(Rc::clone)
+  }
+
+  /// Does any instance have a specifier with a semver version in it?
+  pub fn any_has_semver(&self, arena: &[Instance]) -> bool {
+    self.instances.iter().any(|idx| semver_of(&arena[idx.0]).is_some())
+  }
+
+  /// Does every instance have a semver version, all with the same major
+  /// number? Semver ranges are not taken into account.
+  pub fn all_share_major(&self, arena: &[Instance]) -> bool {
+    self.all_versions_agree(arena, |a, b| a.major == b.major)
+  }
+
+  /// Does every instance have a semver version, all with the same major and
+  /// minor numbers? Semver ranges are not taken into account.
+  pub fn all_share_minor(&self, arena: &[Instance]) -> bool {
+    self.all_versions_agree(arena, |a, b| a.major == b.major && a.minor == b.minor)
+  }
+
+  /// Does every instance have a semver version which `agrees` with that of
+  /// the first? Not so for a dependency with no instances.
+  fn all_versions_agree(&self, arena: &[Instance], agrees: impl Fn(&Version, &Version) -> bool) -> bool {
+    let mut versions = self.instances.iter().map(|idx| semver_of(&arena[idx.0]));
+    match versions.next() {
+      Some(Some(first)) => versions.all(|version| version.is_some_and(|version| agrees(&first, &version))),
+      _ => false,
+    }
+  }
+
+  /// The instances in the order they were added, each named in the debug
+  /// log `level` steps in as it is reached.
+  pub fn visit_instances<'a>(&'a self, arena: &'a [Instance], level: usize) -> impl Iterator<Item = &'a Instance> {
+    self.instances.iter().map(move |idx| {
+      let instance = &arena[idx.0];
+      debug!(
+        "{}visit instance '{}' ({:?})",
+        indent(level),
+        instance.id,
+        instance.descriptor.specifier
+      );
+      instance
+    })
   }
 
   pub fn get_instances<'a>(&'a self, arena: &'a [Instance]) -> impl Iterator<Item = (InstanceIdx, &'a Instance)> {
@@ -187,6 +237,11 @@ impl DependencyCore {
       .collect::<Vec<_>>()
       .into_iter()
   }
+}
+
+/// The semver version in the specifier of an instance, if it has one.
+fn semver_of(instance: &Instance) -> Option<Rc<Version>> {
+  instance.descriptor.specifier.get_node_version()
 }
 
 #[cfg(test)]

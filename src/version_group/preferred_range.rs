@@ -1,0 +1,73 @@
+//! What becomes of an instance which has the version its version group
+//! wants, but whose semver group prefers a semver range other than the one
+//! that version is written with.
+
+use {
+  super::indent,
+  crate::{
+    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, ValidInstance},
+    specifier::Specifier,
+  },
+  log::debug,
+  std::rc::Rc,
+};
+
+/// The version a kind of version group wants, and the states it gives an
+/// instance according to whether that instance's semver group can be
+/// followed as well.
+pub(super) struct Wanted {
+  /// How the debug log refers to the version which is wanted.
+  pub name: &'static str,
+  /// The instance follows its semver group, and still satisfies the version.
+  pub satisfied: ValidInstance,
+  /// The specifier an instance in the `satisfied` state should have.
+  pub expected_when_satisfied: fn(&Instance) -> Rc<Specifier>,
+  /// The instance follows its semver group, which rules the version out.
+  pub match_conflicts: SemverGroupAndVersionConflict,
+  /// The instance does not follow its semver group, and doing so would rule
+  /// the version out.
+  pub mismatch_conflicts: SemverGroupAndVersionConflict,
+}
+
+/// The specifier the instance already has.
+pub(super) fn its_own_specifier(instance: &Instance) -> Rc<Specifier> {
+  Rc::clone(&instance.descriptor.specifier)
+}
+
+/// The specifier the instance has, written with the semver range its semver
+/// group prefers.
+pub(super) fn its_specifier_with_preferred_range(instance: &Instance) -> Rc<Specifier> {
+  instance.get_specifier_with_preferred_semver_range().unwrap()
+}
+
+/// Mark an instance which has the wanted version, and is in a semver group
+/// which prefers a different semver range to the one `wanted_specifier` has.
+/// Following the semver group is right if the result still satisfies the
+/// wanted version, and otherwise the two groups ask for things which cannot
+/// both be had. Debug lines start `level` steps in.
+pub(super) fn mark_by_preferred_range(instance: &Instance, wanted_specifier: &Rc<Specifier>, wanted: &Wanted, level: usize) {
+  let name = wanted.name;
+  if instance.matches_preferred_semver_range() {
+    debug!("{}its semver range matches its semver group", indent(level));
+    if instance.specifier_with_preferred_semver_range_will_satisfy(wanted_specifier) {
+      debug!("{}the semver range satisfies {name}", indent(level + 1));
+      debug!("{}mark as suspect (the config is asking for an inexact match)", indent(level + 2));
+      instance.mark_valid(wanted.satisfied.clone(), &(wanted.expected_when_satisfied)(instance));
+    } else {
+      debug!("{}the preferred semver range will not satisfy {name}", indent(level + 1));
+      debug!("{}mark as unfixable error", indent(level + 2));
+      instance.mark_conflict(wanted.match_conflicts.clone());
+    }
+  } else {
+    debug!("{}its semver range does not match its semver group", indent(level));
+    if instance.specifier_with_preferred_semver_range_will_satisfy(wanted_specifier) {
+      debug!("{}the preferred semver range will satisfy {name}", indent(level + 1));
+      debug!("{}mark as fixable error", indent(level + 2));
+      instance.mark_fixable(FixableInstance::SemverRangeMismatch, &its_specifier_with_preferred_range(instance));
+    } else {
+      debug!("{}the preferred semver range will not satisfy {name}", indent(level + 1));
+      debug!("{}mark as unfixable error", indent(level + 2));
+      instance.mark_conflict(wanted.mismatch_conflicts.clone());
+    }
+  }
+}

@@ -416,48 +416,6 @@ impl Instance {
       )
   }
 
-  /// Does this instance have the same major version as all other instances?
-  /// Semver ranges are not taken into account.
-  pub fn already_has_same_major_as_all(&self, indices: &[InstanceIdx], arena: &[Instance]) -> bool {
-    if matches!(&*self.descriptor.specifier, Specifier::None) {
-      return false;
-    }
-    match self.descriptor.specifier.get_node_version() {
-      None => false,
-      Some(a) => indices.iter().all(|idx| {
-        let other_instance = &arena[idx.0];
-        if matches!(&*other_instance.descriptor.specifier, Specifier::None) {
-          return false;
-        }
-        match other_instance.descriptor.specifier.get_node_version() {
-          None => false,
-          Some(b) => a.major == b.major,
-        }
-      }),
-    }
-  }
-
-  /// Does this instance have the same major.minor version as all other
-  /// instances? Semver ranges are not taken into account.
-  pub fn already_has_same_minor_number_as_all(&self, indices: &[InstanceIdx], arena: &[Instance]) -> bool {
-    if matches!(&*self.descriptor.specifier, Specifier::None) {
-      return false;
-    }
-    match self.descriptor.specifier.get_node_version() {
-      None => false,
-      Some(a) => indices.iter().all(|idx| {
-        let other_instance = &arena[idx.0];
-        if matches!(&*other_instance.descriptor.specifier, Specifier::None) {
-          return false;
-        }
-        match other_instance.descriptor.specifier.get_node_version() {
-          None => false,
-          Some(b) => a.major == b.major && a.minor == b.minor,
-        }
-      }),
-    }
-  }
-
   /// Will this instance's specifier, once fixed to match its semver group,
   /// satisfy the given specifier?
   pub fn specifier_with_preferred_semver_range_will_satisfy(&self, other: &Rc<Specifier>) -> bool {
