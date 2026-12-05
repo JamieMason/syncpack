@@ -2418,7 +2418,7 @@ fn a_path_names_a_file_when_both_are_the_same_once_dot_segments_are_folded_as_wr
     ("the parent directory file", cwd.join("..").join(".npmrc"), false),
   ];
   for (label, path, expected) in rows {
-    assert_eq!(super::same_path(path, &file), *expected, "{label}");
+    assert_eq!(super::load::same_path(path, &file), *expected, "{label}");
   }
 }
 
