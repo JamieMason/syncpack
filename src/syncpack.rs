@@ -2,9 +2,7 @@ use {
   crate::{
     catalogs,
     cli::{Cli, Inspection, Subcommand},
-    commands::{
-      fix, fix_mismatches, format, json, lint, lint_semver_ranges, list, list_mismatches, prompt, reporter, set_semver_ranges, update,
-    },
+    commands::{deprecated, fix, format, json, lint, list, reporter, update},
     context::{Config, Context},
     disk::{Disk, DiskIo, PackageManager},
     env::Env,
@@ -116,15 +114,15 @@ pub fn run<D: DiskIo>(ctx: Context, registry_updates: Option<RegistryUpdates>, i
   let _batch = subcommand.prints_its_report_at_once().then(logger::batch);
   match subcommand {
     Subcommand::Fix => fix::run(ctx, reporter::for_fix(reporter), io),
-    Subcommand::FixMismatches => fix_mismatches::run(ctx),
+    Subcommand::FixMismatches => deprecated::run(ctx, &deprecated::FIX_MISMATCHES),
     Subcommand::Format => format::run(ctx, reporter::for_format(reporter), io),
     Subcommand::Json => json::run(ctx),
     Subcommand::Lint => lint::run(ctx),
-    Subcommand::LintSemverRanges => lint_semver_ranges::run(ctx),
+    Subcommand::LintSemverRanges => deprecated::run(ctx, &deprecated::LINT_SEMVER_RANGES),
     Subcommand::List => list::run(ctx),
-    Subcommand::ListMismatches => list_mismatches::run(ctx),
-    Subcommand::Prompt => prompt::run(ctx),
-    Subcommand::SetSemverRanges => set_semver_ranges::run(ctx),
+    Subcommand::ListMismatches => deprecated::run(ctx, &deprecated::LIST_MISMATCHES),
+    Subcommand::Prompt => deprecated::run(ctx, &deprecated::PROMPT),
+    Subcommand::SetSemverRanges => deprecated::run(ctx, &deprecated::SET_SEMVER_RANGES),
     Subcommand::Update => update::run(ctx, registry_updates.expect("registry_updates is None"), io, tui),
   }
 }
