@@ -1,9 +1,16 @@
 use {
-  crate::{commands::ui, context::Context},
+  crate::{
+    commands::ui,
+    context::Context,
+    logger::{self, info_line},
+  },
   colored::*,
   itertools::Itertools,
-  log::info,
 };
+
+#[cfg(test)]
+#[path = "util_test.rs"]
+mod util_test;
 
 /// Join lines that are not empty with a space separator
 pub fn join_line(lines: Vec<&String>) -> String {
@@ -27,28 +34,44 @@ pub fn count_column(count: usize) -> String {
   .to_string()
 }
 
+/// Where each status code is documented: `{STATUS_BASE_URL}/{kebab-case-name}`
+const STATUS_BASE_URL: &str = "https://syncpack.dev/status";
+
 /// Render the reason code as a clickable link
 pub fn get_status_code_link(ctx: &Context, pascal_case: &str) -> String {
-  let base_url = "https://syncpack.dev/status";
-  let kebab_case = pascal_case
-    .chars()
-    .enumerate()
-    .map(|(i, c)| {
-      if i == 0 {
-        c.to_lowercase().to_string()
-      } else if c.is_uppercase() {
-        format!("-{}", c.to_lowercase())
-      } else {
-        c.to_string()
-      }
-    })
-    .collect::<String>();
-  get_link(ctx, format!("{base_url}/{kebab_case}"), pascal_case)
+  status_code_link(is_without_ansi(ctx), pascal_case)
 }
 
-/// Render a clickable link
-pub fn get_link(ctx: &Context, url: impl Into<String>, text: impl Into<ColoredString>) -> String {
-  if ctx.config.cli.disable_ansi {
+/// `get_status_code_link` for callers which cannot hold a `Context`
+pub fn status_code_link(without_ansi: bool, pascal_case: &str) -> String {
+  if without_ansi {
+    // only the text of a link is printed: its address is never looked at
+    return link(true, "", pascal_case);
+  }
+  let mut url = String::with_capacity(STATUS_BASE_URL.len() + pascal_case.len() + 8);
+  url.push_str(STATUS_BASE_URL);
+  url.push('/');
+  for (i, c) in pascal_case.chars().enumerate() {
+    if i == 0 {
+      url.extend(c.to_lowercase());
+    } else if c.is_uppercase() {
+      url.push('-');
+      url.extend(c.to_lowercase());
+    } else {
+      url.push(c);
+    }
+  }
+  link(false, url, pascal_case)
+}
+
+/// Should links be printed as plain text?
+pub fn is_without_ansi(ctx: &Context) -> bool {
+  ctx.config.cli.disable_ansi || logger::strips_ansi()
+}
+
+/// Render a clickable link, or its text alone when `without_ansi`
+pub fn link(without_ansi: bool, url: impl Into<String>, text: impl Into<ColoredString>) -> String {
+  if without_ansi {
     text.into().to_string()
   } else {
     format!("\u{1b}]8;;{}\u{1b}\\{}\u{1b}]8;;\u{1b}\\", url.into(), text.into())
@@ -62,5 +85,5 @@ pub fn get_formatted_path(path: &str) -> String {
 
 pub fn print_no_issues_found() {
   let icon = ui::icon::ok();
-  info!("{icon} No issues found");
+  info_line!("{icon} No issues found");
 }

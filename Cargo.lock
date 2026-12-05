@@ -1898,6 +1898,7 @@ dependencies = [
 name = "syncpack"
 version = "15.4.0"
 dependencies = [
+ "anstream",
  "async-trait",
  "base64 0.22.1",
  "clap",

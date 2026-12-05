@@ -117,6 +117,14 @@ fn inspect(ctx: Context, registry_updates: &Option<RegistryUpdates>) -> Context 
 
 /// Run the side-effects of the chosen subcommand
 pub fn run<D: DiskIo>(ctx: Context, registry_updates: Option<RegistryUpdates>, io: &D, tui: &dyn Tui) -> Result<Context, SyncpackError> {
+  // These commands print their report and return, so its lines can be
+  // written together. `update` and `prompt` draw to the terminal and wait
+  // for the user, and print as they go.
+  let _batch = matches!(
+    ctx.config.cli.subcommand,
+    Subcommand::Fix | Subcommand::Format | Subcommand::Lint | Subcommand::List
+  )
+  .then(logger::batch);
   match ctx.config.cli.subcommand {
     Subcommand::Fix => {
       let pretty = PrettyFixReporter;

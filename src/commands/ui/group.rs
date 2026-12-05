@@ -1,10 +1,14 @@
 use {
-  crate::{context::Context, version_group::VersionGroup},
+  crate::{context::Context, logger::info_line, version_group::VersionGroup},
   colored::*,
-  log::info,
 };
 
 pub fn print_header(_ctx: &Context, group: &VersionGroup) {
+  info_line!("{}", header(group));
+}
+
+/// The line `print_header` prints for a group, without its line break.
+pub fn header(group: &VersionGroup) -> String {
   let print_width = 80;
   let label = &group.selector().label;
   let header = format!("= {label} ");
@@ -14,5 +18,5 @@ pub fn print_header(_ctx: &Context, group: &VersionGroup) {
     "".to_string()
   };
   let full_header = format!("{header}{divider}");
-  info!("{}", full_header.blue());
+  full_header.blue().to_string()
 }

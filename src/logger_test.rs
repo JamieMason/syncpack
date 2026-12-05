@@ -44,3 +44,34 @@ fn a_level_which_is_printed_is_never_above_the_most_verbose_level() {
     }
   }
 }
+
+mod is_plain {
+  use crate::logger::report_lines::is_plain;
+
+  #[test]
+  fn printable_text_and_line_breaks_are_plain() {
+    assert!(is_plain(""));
+    assert!(is_plain("= Default Version Group\n   3x react ^18.0.0\n"));
+    // characters of more than one byte, among them U+00A0 whose first byte
+    // is also the first byte of the C1 control characters
+    assert!(is_plain("      \u{2718} 1.0.0 \u{2192} 2.0.0 caf\u{e9}\u{a0}\u{1f600}\n"));
+    assert!(is_plain("\u{c0}\n"));
+  }
+
+  #[test]
+  fn an_escape_is_not_plain() {
+    assert!(!is_plain("\u{1b}[31mred\u{1b}[0m\n"));
+    assert!(!is_plain("\u{1b}]8;;file:/a\u{1b}\\a\u{1b}]8;;\u{1b}\\\n"));
+    assert!(!is_plain("a line\nthen \u{1b} alone\n"));
+  }
+
+  #[test]
+  fn any_other_control_character_is_not_plain() {
+    for control in [
+      '\u{0}', '\u{7}', '\t', '\r', '\u{1f}', '\u{7f}', '\u{80}', '\u{85}', '\u{9b}', '\u{9f}',
+    ] {
+      assert!(!is_plain(&format!("a{control}b\n")), "{control:?}");
+      assert!(!is_plain(&format!("{control}")), "{control:?}");
+    }
+  }
+}

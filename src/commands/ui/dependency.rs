@@ -3,33 +3,44 @@ use {
     commands::ui,
     context::Context,
     instance::{InstanceState, Severity, ValidInstance},
+    logger::info_line,
     version_group::DependencyCore,
   },
   colored::*,
   itertools::Itertools,
-  log::{error, info},
+  log::error,
 };
 
 pub fn print(ctx: &Context, dependency: &DependencyCore, group_variant: &str) {
-  match &dependency.get_state(&ctx.instances) {
-    InstanceState::Valid(ValidInstance::IsIgnored) => print_ignored(ctx, dependency, group_variant),
-    InstanceState::Valid(_) => print_valid(ctx, dependency, group_variant),
-    InstanceState::Invalid(_) => match max_severity(ctx, dependency) {
-      // Every Invalid instance downgraded to Warn → render the rollup yellow
-      // instead of red so the dep line matches the instance lines below.
-      Some(Severity::Warn) | Some(Severity::None) | None => print_suspect(ctx, dependency, group_variant),
-      _ => print_invalid(ctx, dependency, group_variant),
-    },
-    InstanceState::Suspect(_) => match max_severity(ctx, dependency) {
-      Some(Severity::Error) | Some(Severity::Fix) => print_invalid(ctx, dependency, group_variant),
-      _ => print_suspect(ctx, dependency, group_variant),
-    },
-    InstanceState::Unknown => {
+  match line(ctx, dependency, group_variant) {
+    Some(line) => info_line!("{line}"),
+    None => {
       let name = &dependency.internal_name;
       error!("Dependency '{name}' has an unknown state, this is a bug in syncpack");
       unreachable!("Unknown Dependency State");
     }
   }
+}
+
+/// The line `print` prints for a dependency, without its line break.
+/// `None` for a dependency whose state was never assigned.
+pub fn line(ctx: &Context, dependency: &DependencyCore, group_variant: &str) -> Option<String> {
+  let line = match &dependency.get_state(&ctx.instances) {
+    InstanceState::Valid(ValidInstance::IsIgnored) => ignored_line(ctx, dependency, group_variant),
+    InstanceState::Valid(_) => valid_line(ctx, dependency, group_variant),
+    InstanceState::Invalid(_) => match max_severity(ctx, dependency) {
+      // Every Invalid instance downgraded to Warn → render the rollup yellow
+      // instead of red so the dep line matches the instance lines below.
+      Some(Severity::Warn) | Some(Severity::None) | None => suspect_line(ctx, dependency, group_variant),
+      _ => invalid_line(ctx, dependency, group_variant),
+    },
+    InstanceState::Suspect(_) => match max_severity(ctx, dependency) {
+      Some(Severity::Error) | Some(Severity::Fix) => invalid_line(ctx, dependency, group_variant),
+      _ => suspect_line(ctx, dependency, group_variant),
+    },
+    InstanceState::Unknown => return None,
+  };
+  Some(line)
 }
 
 /// Highest resolved severity across this dependency's instances, ranked
@@ -51,25 +62,23 @@ fn severity_rank(severity: Severity) -> u8 {
   }
 }
 
-pub fn print_ignored(ctx: &Context, dependency: &DependencyCore, group_variant: &str) {
+fn ignored_line(ctx: &Context, dependency: &DependencyCore, group_variant: &str) -> String {
   let (count_column, name, local_hint, alias_hint, _, _) = get_common_parts(ctx, dependency, group_variant);
   let name = name.dimmed().to_string();
-  let line = ui::util::join_line(vec![&count_column, &name, &local_hint, &alias_hint]);
-  info!("{line}");
+  ui::util::join_line(vec![&count_column, &name, &local_hint, &alias_hint])
 }
 
-pub fn print_valid(ctx: &Context, dependency: &DependencyCore, group_variant: &str) {
+fn valid_line(ctx: &Context, dependency: &DependencyCore, group_variant: &str) -> String {
   let (count_column, name, local_hint, alias_hint, expected_specifier, _) = get_common_parts(ctx, dependency, group_variant);
   let expected_specifier = if !expected_specifier.is_empty() {
     expected_specifier.dimmed().to_string()
   } else {
     expected_specifier
   };
-  let line = ui::util::join_line(vec![&count_column, &name, &expected_specifier, &local_hint, &alias_hint]);
-  info!("{line}");
+  ui::util::join_line(vec![&count_column, &name, &expected_specifier, &local_hint, &alias_hint])
 }
 
-pub fn print_invalid(ctx: &Context, dependency: &DependencyCore, group_variant: &str) {
+fn invalid_line(ctx: &Context, dependency: &DependencyCore, group_variant: &str) -> String {
   let (count_column, name, local_hint, alias_hint, expected_specifier, status_codes) = get_common_parts(ctx, dependency, group_variant);
   let expected_specifier = if !expected_specifier.is_empty() {
     expected_specifier.red().to_string()
@@ -81,18 +90,17 @@ pub fn print_invalid(ctx: &Context, dependency: &DependencyCore, group_variant: 
   } else {
     status_codes
   };
-  let line = ui::util::join_line(vec![
+  ui::util::join_line(vec![
     &count_column,
     &name,
     &expected_specifier,
     &local_hint,
     &alias_hint,
     &status_codes,
-  ]);
-  info!("{line}");
+  ])
 }
 
-pub fn print_suspect(ctx: &Context, dependency: &DependencyCore, group_variant: &str) {
+fn suspect_line(ctx: &Context, dependency: &DependencyCore, group_variant: &str) -> String {
   let (count_column, name, local_hint, alias_hint, expected_specifier, status_codes) = get_common_parts(ctx, dependency, group_variant);
   // let name = name.yellow().to_string();
   let expected_specifier = if !expected_specifier.is_empty() {
@@ -105,15 +113,14 @@ pub fn print_suspect(ctx: &Context, dependency: &DependencyCore, group_variant: 
   } else {
     status_codes
   };
-  let line = ui::util::join_line(vec![
+  ui::util::join_line(vec![
     &count_column,
     &name,
     &expected_specifier,
     &local_hint,
     &alias_hint,
     &status_codes,
-  ]);
-  info!("{line}");
+  ])
 }
 
 pub fn print_fixed(ctx: &Context, dependency: &DependencyCore, group_variant: &str) {
@@ -129,7 +136,7 @@ pub fn print_fixed(ctx: &Context, dependency: &DependencyCore, group_variant: &s
     expected_specifier
   };
   let line = ui::util::join_line(vec![&count_column, &icon, &name, &expected_specifier, &local_hint, &alias_hint]);
-  info!("{line}");
+  info_line!("{line}");
 }
 
 fn get_invalid_status_codes_in_brackets(ctx: &Context, dependency: &DependencyCore) -> String {
