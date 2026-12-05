@@ -2,7 +2,7 @@ use {
   crate::{
     commands::ui::{self, text::printable, update_row},
     context::Context,
-    disk::{DiskIo, PackageManager, copy_expected_specifier_json, copy_expected_specifier_yaml},
+    disk::{DiskIo, PackageManager},
     errors::SyncpackError,
     instance::InstanceIdx,
     registry::{
@@ -10,7 +10,6 @@ use {
       config::{ConfigWarning, RegistryConfig, RequestError},
       updates::{Failure, FailureReason, Outcome, RegistryUpdates},
     },
-    source::Source,
     tui::{Tui, TuiReadiness, UpdateRow},
     version_group::VersionGroup,
   },
@@ -326,25 +325,9 @@ pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &
   let counts = update_row::count_diffs(display_rows);
   update_row::render_summary(counts);
 
-  // Apply selected rows by copying expected → actual through the
-  // existing per-source dispatch.
-  let mut copy_actions: Vec<InstanceIdx> = vec![];
-  for &row_idx in &applying {
-    copy_actions.extend(rows[row_idx].instance_indices.iter().copied());
-  }
-
-  for inst_idx in copy_actions {
-    let source_idx = ctx.instances[inst_idx.0].source_idx();
-    let consumer_file_idx: Option<usize> = match &ctx.sources.all[source_idx.0] {
-      Source::Package { file_idx, .. } => Some(*file_idx),
-      Source::PnpmYaml => None,
-    };
-    let instance = &ctx.instances[inst_idx.0];
-    if let Some(fi) = consumer_file_idx {
-      copy_expected_specifier_json(&mut ctx.disk.package_json_files[fi], instance);
-    } else if let Some(yaml) = ctx.disk.pnpm_workspace.as_mut() {
-      copy_expected_specifier_yaml(yaml, instance);
-    }
+  let instances_to_update = applying.iter().flat_map(|&row_idx| rows[row_idx].instance_indices.iter().copied());
+  for idx in instances_to_update {
+    ctx.write_expected_specifier(idx);
   }
 
   if !failures.is_empty() {

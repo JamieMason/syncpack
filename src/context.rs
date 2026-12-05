@@ -29,6 +29,7 @@ mod assemble;
 mod context_test;
 mod groups;
 mod memberships;
+mod write;
 
 use {
   assemble::assemble_instances,

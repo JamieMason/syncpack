@@ -196,6 +196,21 @@ pub fn copy_expected_specifier_json(file: &mut File<JsonValue>, instance: &Insta
   };
 }
 
+/// Remove an instance from the package.json: the property itself when the
+/// dependency type holds one version, or the instance's name from the object
+/// of versions by name.
+pub fn remove_instance_json(file: &mut File<JsonValue>, instance: &Instance) {
+  let path = &instance.descriptor.dependency_type.path;
+  match instance.descriptor.dependency_type.strategy {
+    Strategy::NameAndVersionProps | Strategy::NamedVersionString | Strategy::UnnamedVersionString => {
+      if let Some((parent_pointer, prop_name)) = path.rsplit_once('/') {
+        remove_prop(file, parent_pointer, prop_name);
+      }
+    }
+    Strategy::VersionsByName => remove_prop(file, path, &instance.descriptor.name),
+  }
+}
+
 /// Persist a JSON file when dirty. Returns `Ok(true)` on actual write,
 /// `Ok(false)` when no-op. Resets `dirty = false` post-write.
 #[cfg(test)]

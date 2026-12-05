@@ -4,19 +4,14 @@ mod fix_test;
 
 use {
   crate::{
-    catalogs::detect_bun_catalogs,
     commands::reporter::FixReporter,
     context::Context,
-    disk::{
-      DiskIo, PackageManager, copy_expected_specifier_json, empty_yaml_file, ensure_object_path, insert_catalog_definition, set_nested_prop,
-    },
+    disk::DiskIo,
     errors::SyncpackError,
-    instance::{FixableInstance, InstanceIdx, InstanceState, InvalidInstance, Severity},
-    source::Source,
+    instance::{FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, Severity},
     specifier::Specifier,
     version_group::InstanceAction,
   },
-  serde_json::Value as JsonValue,
   std::rc::Rc,
 };
 
@@ -24,8 +19,7 @@ pub fn run<D: DiskIo>(mut ctx: Context, reporter: &dyn FixReporter, io: &D) -> R
   let mut contains_unfixable_issues = false;
   let mut was_invalid = false;
   let strict = ctx.config.rcfile.strict;
-  // Apply-time dispatch reads `instance.descriptor.source_idx`; no SourceIdx
-  // is duplicated into the action tuple.
+  // Each instance to fix, and whether it is banned and so is removed
   let mut fix_actions: Vec<(InstanceIdx, bool)> = vec![];
 
   ctx
@@ -100,113 +94,31 @@ pub fn run<D: DiskIo>(mut ctx: Context, reporter: &dyn FixReporter, io: &D) -> R
   }
 }
 
-/// Apply the recorded fix actions in the order they were collected.
-/// `MissingFromCatalog` consumers ALSO trigger an upstream insert into the
-/// target catalog source (pnpm yaml on Disk, or Bun root pkg.json via
-/// `disk.package_json_root_idx`).
+/// Apply the recorded fix actions in the order they were collected. An
+/// instance which should use a catalog its dependency is missing from is
+/// defined there first, so that an empty pnpm-workspace.yaml can be created
+/// on the way through.
 fn apply_fix_actions(ctx: &mut Context, actions: &[(InstanceIdx, bool)]) {
-  for &(inst_idx, is_banned) in actions {
-    let state = ctx.instances[inst_idx.0].state.borrow().clone();
+  for &(idx, is_banned) in actions {
+    if let Some((catalog_name, winning_specifier)) = missing_catalog_definition(&ctx.instances[idx.0]) {
+      ctx.define_in_catalog(idx, &catalog_name, &winning_specifier);
+    }
+    if is_banned {
+      ctx.remove_instance(idx);
+    } else {
+      ctx.write_expected_specifier(idx);
+    }
+  }
+}
 
-    // `MissingFromCatalog` insert runs BEFORE the consumer rewrite so an
-    // empty pnpm-workspace.yaml can be auto-created on the way through.
-    if let InstanceState::Invalid(InvalidInstance::Fixable(FixableInstance::MissingFromCatalog {
+/// The catalog this instance's dependency should be defined in and is not,
+/// and the specifier to define it as.
+fn missing_catalog_definition(instance: &Instance) -> Option<(String, Rc<Specifier>)> {
+  match &*instance.state.borrow() {
+    InstanceState::Invalid(InvalidInstance::Fixable(FixableInstance::MissingFromCatalog {
       catalog_name,
       winning_specifier,
-    })) = &state
-    {
-      apply_missing_from_catalog_insert(ctx, inst_idx, catalog_name, winning_specifier);
-    }
-
-    let consumer_source_idx = ctx.instances[inst_idx.0].source_idx();
-    // Copy the file_idx (Package) out of the source under an immutable
-    // borrow; the borrow ends before we mutate ctx.disk below.
-    let consumer_file_idx: Option<usize> = match &ctx.sources.all[consumer_source_idx.0] {
-      Source::Package { file_idx, .. } => Some(*file_idx),
-      Source::PnpmYaml => None,
-    };
-    if is_banned {
-      if let Some(fi) = consumer_file_idx {
-        let file = &mut ctx.disk.package_json_files[fi];
-        let instance = &ctx.instances[inst_idx.0];
-        remove_instance_from_disk(file, instance);
-      } else if let Some(yaml) = ctx.disk.pnpm_workspace.as_mut() {
-        crate::disk::remove_instance_yaml(yaml, &ctx.instances[inst_idx.0]);
-      }
-    } else if let Some(fi) = consumer_file_idx {
-      let file = &mut ctx.disk.package_json_files[fi];
-      let instance = &ctx.instances[inst_idx.0];
-      copy_expected_specifier_json(file, instance);
-    } else {
-      // PnpmYaml source — route through disk.pnpm_workspace.
-      if let Some(yaml) = ctx.disk.pnpm_workspace.as_mut() {
-        let instance = &ctx.instances[inst_idx.0];
-        crate::disk::copy_expected_specifier_yaml(yaml, instance);
-      }
-    }
-  }
-}
-
-/// Insert `dep_name → winning_specifier` into the right catalog source
-/// before the consumer rewrite runs. Auto-creates the implicit default
-/// catalog file when none exists and PM=Pnpm/Bun. Routing follows
-/// `ctx.disk.package_manager`.
-fn apply_missing_from_catalog_insert(ctx: &mut Context, inst_idx: InstanceIdx, catalog_name: &str, winning_specifier: &Rc<Specifier>) {
-  let dep_name = ctx.instances[inst_idx.0].descriptor.name.clone();
-
-  match ctx.disk.package_manager {
-    Some(PackageManager::Pnpm) => {
-      if ctx.disk.pnpm_workspace.is_none() {
-        let path = ctx.disk.cwd.join("pnpm-workspace.yaml");
-        ctx.disk.pnpm_workspace = Some(empty_yaml_file(path));
-      }
-      let yaml = ctx.disk.pnpm_workspace.as_mut().unwrap();
-      insert_catalog_definition(yaml, catalog_name, &dep_name, winning_specifier);
-    }
-    Some(PackageManager::Bun) => {
-      let Some(idx) = ctx.disk.package_json_root_idx else {
-        return;
-      };
-      // Bun prefix detection: shared with discovery via the same helper.
-      // Falls back to "" when no Bun catalogs exist yet (auto-create-default).
-      let prefix = detect_bun_catalogs(&ctx.disk.package_json_files[idx].contents)
-        .ok()
-        .flatten()
-        .map(|(p, _)| p)
-        .unwrap_or("");
-      let pkg = &mut ctx.disk.package_json_files[idx];
-      let parent_pointer = if catalog_name == "default" {
-        format!("{prefix}/catalog")
-      } else {
-        format!("{prefix}/catalogs/{catalog_name}")
-      };
-      ensure_object_path(pkg, &parent_pointer);
-      set_nested_prop(
-        pkg,
-        &parent_pointer,
-        &dep_name,
-        JsonValue::String(winning_specifier.get_raw().to_string()),
-      );
-    }
-    _ => {}
-  }
-}
-
-/// Remove an instance's prop from the underlying file.
-fn remove_instance_from_disk(file: &mut crate::disk::File<JsonValue>, instance: &crate::instance::Instance) {
-  use crate::dependency::Strategy;
-  match instance.descriptor.dependency_type.strategy {
-    Strategy::NameAndVersionProps | Strategy::NamedVersionString | Strategy::UnnamedVersionString => {
-      let path_to_prop = &instance.descriptor.dependency_type.path;
-      if let Some(parent_path) = path_to_prop.rfind('/') {
-        let parent_pointer = &path_to_prop[..parent_path];
-        let prop_name = &path_to_prop[parent_path + 1..];
-        crate::disk::remove_prop(file, parent_pointer, prop_name);
-      }
-    }
-    Strategy::VersionsByName => {
-      let path_to_obj = &instance.descriptor.dependency_type.path;
-      crate::disk::remove_prop(file, path_to_obj, &instance.descriptor.name);
-    }
+    })) => Some((catalog_name.clone(), Rc::clone(winning_specifier))),
+    _ => None,
   }
 }

@@ -1,9 +1,10 @@
 use {
   crate::{
     dependency::{DependencyType, Strategy},
-    disk::{Disk, PackageManager, YamlFile},
+    disk::{Disk, File, PackageManager, YamlFile, ensure_object_path, set_nested_prop},
     errors::SyncpackError,
     source::SourceKind,
+    specifier::Specifier,
   },
   log::debug,
   serde_json::Value as JsonValue,
@@ -129,4 +130,19 @@ pub fn pnpm_catalog_names(file: &YamlFile) -> Vec<String> {
     }
   }
   names
+}
+
+/// Define `dep_name` as `specifier` in the Bun catalog called `catalog_name`,
+/// which lives in the root package.json. Bun reads catalogs from the top of
+/// that file or from under `/workspaces`: the definition goes wherever the
+/// project already keeps them, or at the top when it has none yet.
+pub fn insert_bun_catalog_definition(root: &mut File<JsonValue>, catalog_name: &str, dep_name: &str, specifier: &Specifier) {
+  let prefix = detect_bun_catalogs(&root.contents).ok().flatten().map_or("", |(prefix, _)| prefix);
+  let catalog_pointer = if catalog_name == "default" {
+    format!("{prefix}/catalog")
+  } else {
+    format!("{prefix}/catalogs/{catalog_name}")
+  };
+  ensure_object_path(root, &catalog_pointer);
+  set_nested_prop(root, &catalog_pointer, dep_name, JsonValue::String(specifier.get_raw().to_string()));
 }
