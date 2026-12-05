@@ -1,6 +1,9 @@
 //! Choosing among the versions of a dependency which the registry has.
 
-use {crate::specifier::Specifier, std::rc::Rc, syncpack_specifier::update_target::UpdateTarget};
+use {
+  crate::specifier::{Specifier, update_target::UpdateTarget},
+  std::rc::Rc,
+};
 
 /// Sort registry updates DESC by node version. Pre-computed once per
 /// dependency so per-instance lookups can early-exit on first match.

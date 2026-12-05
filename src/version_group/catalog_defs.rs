@@ -63,7 +63,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
 fn pick_outdated_target(
   instance: &Instance,
   sorted_desc: &[Rc<crate::specifier::Specifier>],
-  target: syncpack_specifier::update_target::UpdateTarget,
+  target: crate::specifier::update_target::UpdateTarget,
 ) -> Option<Rc<crate::specifier::Specifier>> {
   let actual_specifier = &instance.descriptor.specifier;
   let highest_update = highest_eligible_for(sorted_desc, actual_specifier, &target)?;

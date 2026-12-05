@@ -20,7 +20,7 @@ pub enum SortBy {
   Name,
 }
 
-pub use syncpack_specifier::update_target::UpdateTarget;
+pub use crate::specifier::update_target::UpdateTarget;
 
 #[derive(Clone, Copy, Debug)]
 pub enum ReporterKind {

@@ -1,9 +1,8 @@
 use {
-  crate::{errors::UnsupportedConfigError, group_selector::GroupSelector},
+  crate::{errors::UnsupportedConfigError, group_selector::GroupSelector, specifier::update_target::UpdateTarget},
   serde::Deserialize,
   serde_json::Value,
   std::collections::HashMap,
-  syncpack_specifier::update_target::UpdateTarget,
 };
 
 #[derive(Debug)]

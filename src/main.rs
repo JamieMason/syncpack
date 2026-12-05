@@ -40,7 +40,7 @@ mod sources;
 #[cfg(test)]
 #[path = "test/test.rs"]
 mod test;
-pub use syncpack_specifier::{self as specifier, semver_range};
+pub use ::syncpack::specifier::{self, semver_range};
 mod syncpack;
 mod tui;
 mod version_group;

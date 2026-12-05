@@ -2039,6 +2039,7 @@ dependencies = [
  "clap",
  "color-print",
  "colored",
+ "criterion",
  "crossterm",
  "detect-indent",
  "env_logger",
@@ -2052,7 +2053,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "syncpack-specifier",
  "thiserror 2.0.21",
  "tokio",
  "toml",
@@ -2061,14 +2061,6 @@ dependencies = [
  "yaml_serde",
  "yamlpatch",
  "yamlpath",
-]
-
-[[package]]
-name = "syncpack-specifier"
-version = "15.4.0"
-dependencies = [
- "criterion",
- "node-semver",
 ]
 
 [[package]]

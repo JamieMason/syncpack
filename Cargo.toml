@@ -1,6 +1,3 @@
-[workspace]
-members = ["crates/syncpack-specifier"]
-
 [package]
 name = "syncpack"
 version = "15.4.0"
@@ -38,7 +35,6 @@ reqwest = { version = "0.13", features = [
 detect-indent = "0.1.0"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-syncpack-specifier = { path = "crates/syncpack-specifier" }
 thiserror = "2.0.21"
 yaml_serde = "0.10"
 yamlpatch = "1.33"
@@ -48,6 +44,13 @@ toml = { version = "1.2", default-features = false, features = ["std", "parse", 
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
 anstream = "1.0.1"
+
+[dev-dependencies]
+criterion = { version = "0.8.2", features = ["html_reports"] }
+
+[[bench]]
+name = "specifier_parsing"
+harness = false
 
 [features]
 default = []

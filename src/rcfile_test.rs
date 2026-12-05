@@ -6,10 +6,10 @@ use {
       semver_group::AnySemverGroup,
       update_group::{AnyUpdateGroup, UpdateGroup, UpdatePolicy},
     },
+    specifier::update_target::UpdateTarget,
     version_group::{AnyVersionGroup, VersionGroup},
   },
   serde_json::json,
-  syncpack_specifier::update_target::UpdateTarget,
 };
 
 #[test]
