@@ -145,7 +145,7 @@ impl Auth {
 
   /// Sensitive, so neither its Debug output nor HTTP/2 header compression exposes the credentials
   pub fn header_value(&self) -> Result<HeaderValue, InvalidHeaderValue> {
-    HeaderValue::from_str(&self.header_text()).map(|mut value| {
+    HeaderValue::from_bytes(self.header_text().as_bytes()).map(|mut value| {
       value.set_sensitive(true);
       value
     })

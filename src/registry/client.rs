@@ -169,20 +169,13 @@ impl LiveRegistryClient {
           .ok()
           .and_then(|mut builder| builder.take())
           .unwrap_or_else(Client::builder);
-        configure(builder)
-          .build()
-          // Every native cert being invalid fails the build; the bundled roots alone still reach public registries
-          .or_else(|err| {
-            debug!("Using bundled root certificates only, the system ones failed to load: {err:?}");
-            configure(Client::builder()).tls_built_in_native_certs(false).build()
-          })
-          .map_err(Arc::new)
+        configure(builder).build().map_err(Arc::new)
       })
       .await
   }
 }
 
-/// Settings every client built here must have, the fallback included
+/// Settings every client built here must have
 fn configure(builder: ClientBuilder) -> ClientBuilder {
   builder
     .connect_timeout(Duration::from_secs(5))

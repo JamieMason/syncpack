@@ -16,7 +16,7 @@ include = ["src/**/*.rs"]
 
 [dependencies]
 async-trait = "0.1.92"
-base64 = "0.22"
+base64 = "0.23"
 clap = { version = "4.6.10", features = ["cargo"] }
 color-print = "0.3.7"
 colored = "3.1.1"
@@ -29,12 +29,11 @@ itertools = "0.15.0"
 log = "0.4.35"
 node-semver = "2.2.0"
 percent-encoding = "2.3"
-reqwest = { version = "0.12", features = [
+reqwest = { version = "0.13", features = [
   "brotli",
   "gzip",
   "json",
-  "rustls-tls",
-  "rustls-tls-native-roots",
+  "rustls",
 ], default-features = false }
 detect-indent = "0.1.0"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
@@ -48,7 +47,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde", "preserve_order"] }
 unicode-segmentation = "1.13"
 unicode-width = "0.2"
-anstream = "1.0.0"
+anstream = "1.0.1"
 
 [features]
 default = []
