@@ -12,12 +12,14 @@ use {
     cli::Cli,
     dependency::DependencyType,
     disk::{Disk, PackageManager},
+    errors::SyncpackError,
     instance::Instance,
     rcfile::{Rcfile, from_disk::RcfileError},
     registry::config::{ConfigWarning, RegistryConfig},
     sources::Sources,
     version_group::VersionGroup,
   },
+  std::mem,
   thiserror::Error,
 };
 
@@ -102,6 +104,23 @@ impl Context {
       sources,
       version_groups: groups.version,
     })
+  }
+
+  /// Let go of the `Context` without freeing what it owns. For use when a
+  /// command has finished and the process is about to exit: freeing every
+  /// package.json, instance and group one allocation at a time takes
+  /// milliseconds on a big monorepo, and the operating system reclaims the
+  /// memory at exit regardless. Nothing a `Context` owns needs its
+  /// destructor to run: files are written before a command returns.
+  pub fn release(self) {
+    mem::forget(self);
+  }
+
+  /// `release` the `Context` and return the error for a command which found
+  /// issues.
+  pub fn issues_found(self) -> SyncpackError {
+    self.release();
+    SyncpackError::IssuesFound
   }
 
   /// Detected package manager (lives on Disk; accessor preserves call-site

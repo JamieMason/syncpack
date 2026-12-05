@@ -81,7 +81,7 @@ pub fn run<D: DiskIo>(mut ctx: Context, reporter: &dyn FixReporter, io: &D) -> R
   }
 
   if contains_unfixable_issues {
-    Err(SyncpackError::IssuesFound)
+    Err(ctx.issues_found())
   } else {
     Ok(ctx)
   }

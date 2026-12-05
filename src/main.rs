@@ -1,6 +1,7 @@
 use {
   crate::{
     cli::{Cli, Subcommand},
+    context::Context,
     disk::LiveDiskIo,
     env::Env,
     errors::SyncpackError,
@@ -81,7 +82,8 @@ async fn run(cli: Result<Cli, SyncpackError>) -> Result<(), SyncpackError> {
   let (ctx, registry_updates) = syncpack::syncpack(cli, &*io, &env, registry_client.clone()).await?;
   debug!("config: {:#?}", ctx.config);
   debug!("registry config: {:#?}", ctx.registry_config);
-  syncpack::run(ctx, registry_updates, &*io, &tui).map(drop)
+  // The process exits next, so the `Context` is not freed piece by piece
+  syncpack::run(ctx, registry_updates, &*io, &tui).map(Context::release)
 }
 
 /// What `update` asks the npm registry through, which remembers answers on

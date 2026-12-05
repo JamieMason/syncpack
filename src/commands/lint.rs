@@ -35,7 +35,7 @@ pub fn run(ctx: Context) -> Result<Context, SyncpackError> {
   });
 
   if is_invalid {
-    Err(SyncpackError::IssuesFound)
+    Err(ctx.issues_found())
   } else {
     ui::util::print_no_issues_found();
     Ok(ctx)
