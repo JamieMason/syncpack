@@ -33,6 +33,10 @@ mod instance;
 mod json_pointer;
 mod logger;
 mod parallel;
+mod pnpm_override_key;
+#[cfg(test)]
+#[path = "pnpm_override_key_test.rs"]
+mod pnpm_override_key_test;
 mod rcfile;
 mod registry;
 mod source;
