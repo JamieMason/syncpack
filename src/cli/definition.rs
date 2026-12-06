@@ -188,22 +188,10 @@ fn config_option(_command: &str) -> Arg {
     ))
 }
 
+/// The path as given: whether it exists is checked when the config is loaded,
+/// through the injected disk.
 fn parse_config_path(raw: &str) -> Result<PathBuf, String> {
-  let path = PathBuf::from(raw);
-  let resolved = if path.is_absolute() {
-    path.clone()
-  } else {
-    env::current_dir()
-      .map_err(|e| format!("could not resolve current directory: {e}"))?
-      .join(&path)
-  };
-  if !resolved.exists() {
-    return Err(format!("file not found: {}", path.display()));
-  }
-  if !resolved.is_file() {
-    return Err(format!("not a file: {}", path.display()));
-  }
-  Ok(path)
+  Ok(PathBuf::from(raw))
 }
 
 fn dependencies_option(command: &str) -> Arg {

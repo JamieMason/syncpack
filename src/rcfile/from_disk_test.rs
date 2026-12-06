@@ -99,6 +99,57 @@ mod a_config_file_which_cannot_be_read {
   }
 
   #[tokio::test]
+  async fn a_javascript_config_file_is_found_through_the_injected_disk() {
+    let error = error_of(TestBuilder::new().with_text_file("syncpack.config.js", "module.exports = {};")).await;
+    assert!(error.starts_with("Could not load config from syncpack.config.js:"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn is_an_error_when_the_config_flag_names_a_file_which_does_not_exist() {
+    let error = error_of(TestBuilder::new().with_flag("--config").with_flag("missing.json")).await;
+    assert!(error.starts_with("Could not load config from missing.json:"), "{error}");
+    assert!(error.contains("file not found"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn is_an_error_when_the_config_flag_names_a_directory() {
+    let error = error_of(
+      TestBuilder::new()
+        .with_text_file("config/custom.json", "{}")
+        .with_flag("--config")
+        .with_flag("config"),
+    )
+    .await;
+    assert!(error.starts_with("Could not load config from config:"), "{error}");
+    assert!(error.contains("not a config file"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn the_config_flag_reads_a_file_named_syncpackrc_as_json() {
+    let error = error_of(
+      TestBuilder::new()
+        .with_text_file("config/.syncpackrc", r#"{ "sortAz": "nope" }"#)
+        .with_flag("--config")
+        .with_flag("config/.syncpackrc"),
+    )
+    .await;
+    assert!(error.starts_with("Could not load config from config/.syncpackrc:"), "{error}");
+    assert!(error.contains("Failed to parse JSON"), "{error}");
+  }
+
+  #[tokio::test]
+  async fn the_config_flag_reads_the_file_it_names_through_the_injected_disk() {
+    let error = error_of(
+      TestBuilder::new()
+        .with_text_file("config/custom.json", r#"{ "sortAz": "nope" }"#)
+        .with_flag("--config")
+        .with_flag("config/custom.json"),
+    )
+    .await;
+    assert!(error.starts_with("Could not load config from config/custom.json:"), "{error}");
+  }
+
+  #[tokio::test]
   async fn names_the_package_json_property_which_cannot_be_read() {
     let package_json = json!({ "name": "root", "config": { "syncpack": { "sortAz": "nope" } } });
     let error = error_of(TestBuilder::new().with_text_file("package.json", &package_json.to_string())).await;

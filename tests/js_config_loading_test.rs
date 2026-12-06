@@ -109,3 +109,23 @@ mod sources {
     }
   }
 }
+
+#[test]
+fn config_flag_naming_a_missing_file_is_an_error() {
+  let (stdout, stderr, code) = run_syncpack(&["list", "--config", "definitely-not-a-real-file.json"]);
+  assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+  assert!(
+    format!("{stdout}{stderr}").contains("Could not load config from definitely-not-a-real-file.json:"),
+    "stdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+}
+
+#[test]
+fn config_flag_naming_a_directory_is_an_error() {
+  let (stdout, stderr, code) = run_syncpack(&["list", "--config", "."]);
+  assert_eq!(code, 1, "stdout:\n{stdout}\nstderr:\n{stderr}");
+  assert!(
+    format!("{stdout}{stderr}").contains("not a config file"),
+    "stdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+}

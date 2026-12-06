@@ -1,53 +1,26 @@
-use {
-  crate::cli::Cli,
-  std::{env, fs, path::PathBuf},
-};
+use crate::cli::Cli;
 
-fn write_temp_config(name: &str) -> PathBuf {
-  let path = env::temp_dir().join(format!("syncpack-cli-test-{}-{name}", std::process::id()));
-  fs::write(&path, "{}").expect("write temp config");
-  path
+fn args(extra: &[&str]) -> Vec<String> {
+  ["syncpack", "lint"].iter().chain(extra).map(|s| s.to_string()).collect()
 }
 
 #[test]
-fn config_flag_accepts_existing_file() {
-  let temp = write_temp_config("ok.json");
-  let args = ["syncpack", "lint", "--config", temp.to_str().unwrap()]
-    .iter()
-    .map(|s| s.to_string())
-    .collect::<Vec<_>>();
-
-  let cli = Cli::parse(&args).expect("--config should parse");
-  let config_path = cli.config_path.expect("config_path should be Some");
-  assert!(config_path.is_absolute());
-  assert_eq!(config_path, temp);
-
-  let _ = fs::remove_file(&temp);
+fn config_flag_is_resolved_against_the_working_directory() {
+  let cli = Cli::parse(&args(&["--config", "config/custom.json"])).expect("--config should parse");
+  assert_eq!(cli.config_path, Some(cli.cwd.join("config/custom.json")));
 }
 
 #[test]
-fn config_flag_rejects_missing_file_with_clap_error() {
-  let args = ["syncpack", "lint", "--config", "definitely-not-a-real-file.ts"]
-    .iter()
-    .map(|s| s.to_string())
-    .collect::<Vec<_>>();
-
-  let err = Cli::parse(&args).expect_err("missing file must be rejected");
-  let msg = format!("{err:?}");
-  assert!(msg.contains("file not found"), "expected clap-style error, got: {msg}");
+fn config_flag_keeps_an_absolute_path() {
+  let absolute = std::env::current_dir().unwrap().join("custom.json");
+  let cli = Cli::parse(&args(&["--config", absolute.to_str().unwrap()])).expect("--config should parse");
+  assert_eq!(cli.config_path, Some(absolute));
 }
 
 #[test]
-fn config_flag_rejects_directory_with_clap_error() {
-  let dir = env::temp_dir();
-  let args = ["syncpack", "lint", "--config", dir.to_str().unwrap()]
-    .iter()
-    .map(|s| s.to_string())
-    .collect::<Vec<_>>();
-
-  let err = Cli::parse(&args).expect_err("directory must be rejected");
-  let msg = format!("{err:?}");
-  assert!(msg.contains("not a file"), "expected clap-style error, got: {msg}");
+fn config_flag_does_not_look_at_the_disk() {
+  let cli = Cli::parse(&args(&["--config", "definitely-not-a-real-file.ts"])).expect("existence is checked when the config is loaded");
+  assert!(cli.config_path.is_some());
 }
 
 mod source_mode {

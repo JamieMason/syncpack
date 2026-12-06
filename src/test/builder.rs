@@ -71,6 +71,7 @@ pub struct TestBuilder {
   without_registry_client: bool,
   text_files: Vec<(PathBuf, String)>,
   unreadable_files: Vec<PathBuf>,
+  cli_flags: Vec<String>,
 }
 
 impl TestBuilder {
@@ -99,6 +100,7 @@ impl TestBuilder {
       without_registry_client: false,
       text_files: vec![],
       unreadable_files: vec![],
+      cli_flags: vec![],
     }
   }
 
@@ -249,6 +251,12 @@ impl TestBuilder {
   /// Inject a `MockTui` for interactive `update` runs.
   pub fn with_tui(mut self, tui: MockTui) -> Self {
     self.tui = Some(tui);
+    self
+  }
+
+  /// Pass `flag`, such as `--check`, to the simulated CLI invocation.
+  pub fn with_flag(mut self, flag: &str) -> Self {
+    self.cli_flags.push(flag.to_string());
     self
   }
 
@@ -410,6 +418,7 @@ impl TestBuilder {
     if self.interactive {
       args.push("--interactive".into());
     }
+    args.extend(self.cli_flags.iter().cloned());
 
     let mut mock = if let Some(ref updates) = self.registry_updates {
       MockRegistryClient::from_json(updates.clone())

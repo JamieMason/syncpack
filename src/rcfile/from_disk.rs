@@ -49,6 +49,12 @@ fn thrown(import_error: &str, require_error: &str) -> String {
 pub enum RcfileError {
   #[error("Could not load config from {config}:\n\n{error}")]
   InConfig { config: String, error: Box<RcfileError> },
+  #[error("file not found")]
+  ConfigFileNotFound,
+  #[error(
+    "not a config file: give the path of a .syncpackrc file, or of a file with an extension such as .json, .yaml, .yml, .js, .ts, .mjs or .cjs"
+  )]
+  NotAConfigFile,
   #[error(transparent)]
   DiskIoError(DiskIoError),
   #[error(transparent)]
@@ -77,7 +83,7 @@ impl Rcfile {
     };
 
     let from_javascript_path = |filepath: &Path| -> Option<Loaded> {
-      Some(filepath).filter(|filepath| filepath.exists()).map(|filepath| {
+      Some(filepath).filter(|filepath| io.path_exists(filepath)).map(|filepath| {
         let nodejs_script = get_javascript_contents(filepath);
         let is_typescript = filepath.to_string_lossy().ends_with("ts");
         let mut args = vec![];
@@ -124,6 +130,9 @@ impl Rcfile {
     };
 
     let from_any_path = |filepath: &Path| -> Option<Loaded> {
+      if filepath.file_name().is_some_and(|name| name == ".syncpackrc") {
+        return from_json_path(filepath);
+      }
       filepath.extension().and_then(|ext| ext.to_str()).and_then(|ext| match ext {
         "syncpackrc" | "json" => from_json_path(filepath),
         "yaml" | "yml" => from_yaml_path(filepath),
@@ -135,7 +144,10 @@ impl Rcfile {
     let from_cli_option = || -> Option<Loaded> {
       cli.config_path.as_ref().and_then(|config_path| {
         debug!("Using config file from CLI option: {config_path:?}");
-        from_any_path(config_path)
+        if !io.path_exists(config_path) {
+          return Some((name_of(config_path), Err(RcfileError::ConfigFileNotFound)));
+        }
+        from_any_path(config_path).or_else(|| Some((name_of(config_path), Err(RcfileError::NotAConfigFile))))
       })
     };
 
