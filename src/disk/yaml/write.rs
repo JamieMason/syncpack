@@ -14,8 +14,8 @@ use {
 ///
 /// - **Empty `raw` (auto-created file) OR no patches recorded**: serialize `contents` fresh via `yaml_serde::to_string`. Nothing exists to
 ///   preserve.
-/// - **Non-empty `raw` AND patches recorded**: build a `yamlpath::Document` from the original text, replay each `PendingYamlOp` as a
-///   `yamlpatch::Patch`, and return the resulting `.source()` text. Comments, blank lines, key order, and indent are preserved.
+/// - **Non-empty `raw` AND patches recorded**: build a `yamlpath::Document` from the original text, replay each `PendingYamlOp` onto it,
+///   and return the resulting `.source()` text. Comments, blank lines, key order, and indent are preserved.
 ///
 /// Patches apply one at a time against the previous result. A `Remove`
 /// whose route no longer resolves is skipped, because `yamlpath` collapses
@@ -31,44 +31,104 @@ pub fn render_yaml_bytes(file: &YamlFile) -> Result<Vec<u8>, DiskIoError> {
       .map_err(DiskIoError::YamlSerialize)
       .map(|yaml| normalise_newlines(&yaml, &file.formatting.newline).into_bytes());
   }
-  let mut document = yamlpath::Document::new(file.raw.clone()).map_err(DiskIoError::YamlPatchParse)?;
-  for patch in file.patches.iter().map(pending_op_to_patch) {
-    match yamlpatch::apply_yaml_patches(&document, std::slice::from_ref(&patch)) {
-      Ok(patched) => document = patched,
-      // Parent already pruned by the child's removal; nothing left to do.
-      Err(yamlpatch::Error::Query(_)) if matches!(patch.operation, yamlpatch::Op::Remove) => {}
-      Err(err) => return Err(DiskIoError::YamlPatchApply(err)),
-    }
-  }
-  Ok(normalise_newlines(document.source(), &file.formatting.newline).into_bytes())
+  yamlpath::Document::new(file.raw.clone())
+    .map_err(DiskIoError::YamlPatchParse)
+    .and_then(|document| {
+      file
+        .patches
+        .iter()
+        .try_fold(document, apply_pending_op)
+        .map_err(DiskIoError::YamlPatchApply)
+    })
+    .map(|document| normalise_newlines(document.source(), &file.formatting.newline).into_bytes())
 }
 
-/// Convert a syncpack-side `PendingYamlOp` into a `yamlpatch::Patch`
-/// using owned segment strings (so the resulting `Patch` does not
-/// borrow from the source `PendingYamlOp`).
-pub(in crate::disk) fn pending_op_to_patch(op: &PendingYamlOp) -> yamlpatch::Patch<'static> {
+/// Replay one `PendingYamlOp` onto `document`, returning the patched document.
+fn apply_pending_op(document: yamlpath::Document, op: &PendingYamlOp) -> Result<yamlpath::Document, yamlpatch::Error> {
   match op {
-    PendingYamlOp::Replace { segments, value } => yamlpatch::Patch {
-      route: route_from_segments(segments),
-      operation: yamlpatch::Op::Replace(value.clone()),
-    },
-    PendingYamlOp::Add { segments, key, value } => yamlpatch::Patch {
-      route: route_from_segments(segments),
-      operation: yamlpatch::Op::Add {
+    PendingYamlOp::Replace { segments, value } => {
+      let route = route_in(&document, segments);
+      replace_value(document, route, value)
+    }
+    PendingYamlOp::Add { segments, key, value } => apply_patch(
+      &document,
+      route_in(&document, segments),
+      yamlpatch::Op::Add {
         key: yaml_quote_key(key),
         value: value.clone(),
       },
-    },
-    PendingYamlOp::Remove { segments } => yamlpatch::Patch {
-      route: route_from_segments(segments),
-      operation: yamlpatch::Op::Remove,
+    ),
+    PendingYamlOp::Remove { segments } => match apply_patch(&document, route_in(&document, segments), yamlpatch::Op::Remove) {
+      // Parent already pruned by the child's removal; nothing left to do.
+      Err(yamlpatch::Error::Query(_)) => Ok(document),
+      result => result,
     },
   }
 }
 
-pub(in crate::disk) fn route_from_segments(segments: &[String]) -> yamlpath::Route<'static> {
-  let components: Vec<yamlpath::Component<'static>> = segments.iter().cloned().map(yamlpath::Component::from).collect();
-  yamlpath::Route::from(components)
+fn apply_patch(
+  document: &yamlpath::Document,
+  route: yamlpath::Route<'static>,
+  operation: yamlpatch::Op<'static>,
+) -> Result<yamlpath::Document, yamlpatch::Error> {
+  yamlpatch::apply_yaml_patches(document, &[yamlpatch::Patch { route, operation }])
+}
+
+/// Overwrite only the value's own span, leaving its key and any comment untouched.
+fn replace_value(
+  document: yamlpath::Document,
+  route: yamlpath::Route<'static>,
+  value: &YamlValue,
+) -> Result<yamlpath::Document, yamlpatch::Error> {
+  // yamlpatch's `Op::Replace` splits the entry at its first `:`, which corrupts keys such as `zoo:prod`.
+  match document.query_exact(&route)? {
+    Some(feature) => {
+      let value_span = alias_span_at(&document, &route).unwrap_or(feature.location.byte_span.0..feature.location.byte_span.1);
+      yaml_serde::to_string(value)
+        .map_err(yamlpatch::Error::from)
+        .and_then(|replacement| {
+          let mut source = document.source().to_string();
+          source.replace_range(value_span, replacement.trim_end());
+          yamlpath::Document::new(source).map_err(yamlpatch::Error::from)
+        })
+    }
+    None => apply_patch(&document, route, yamlpatch::Op::Replace(value.clone())),
+  }
+}
+
+/// The span of the `*alias` token written as the value at `route`, which `query_exact` would follow to its anchor.
+fn alias_span_at(document: &yamlpath::Document, route: &yamlpath::Route<'static>) -> Option<std::ops::Range<usize>> {
+  document.query_key_only(route).ok().and_then(|key| {
+    let source = document.source();
+    source[key.location.byte_span.1..]
+      .trim_start()
+      .strip_prefix(':')
+      .map(str::trim_start)
+      .filter(|value| value.starts_with('*'))
+      .map(|value| {
+        let start = source.len() - value.len();
+        let length = value
+          .find(|character: char| character.is_whitespace() || ",[]{}".contains(character))
+          .unwrap_or(value.len());
+        start..start + length
+      })
+  })
+}
+
+/// Build the route to `segments` as the keys are written in `document`.
+fn route_in(document: &yamlpath::Document, segments: &[String]) -> yamlpath::Route<'static> {
+  segments.iter().fold(yamlpath::Route::default(), |route, segment| {
+    // yamlpath compares a quoted key by the raw text between its quotes, escapes included.
+    let written = [
+      segment.clone(),
+      segment.replace('\'', "''"),
+      segment.replace('\\', "\\\\").replace('"', "\\\""),
+    ]
+    .into_iter()
+    .find(|candidate| document.query_exists(&route.with_key(candidate.clone())))
+    .unwrap_or_else(|| segment.clone());
+    route.with_key(written)
+  })
 }
 
 /// Render a string as a YAML mapping key, adding quotes when the key

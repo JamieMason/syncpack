@@ -2056,3 +2056,113 @@ mod nodejs {
     assert_eq!(eval(script).unwrap(), "closed\n");
   }
 }
+
+#[test]
+fn render_yaml_bytes_replaces_and_removes_any_mapping_key_as_written() {
+  let keys = [
+    ("zoo:prod", "zoo:prod"),
+    ("zoo:prod", "\"zoo:prod\""),
+    ("qar>zoo:dev", "'qar>zoo:dev'"),
+    ("a: b", "'a: b'"),
+    ("a:", "\"a:\""),
+    (":a", ":a"),
+    ("a #b", "'a #b'"),
+    ("a#b", "a#b"),
+    ("a [b]", "a [b]"),
+    ("[a]", "\"[a]\""),
+    ("{a}", "'{a}'"),
+    ("a\"b", "a\"b"),
+    ("a\"b", "\"a\\\"b\""),
+    ("a'b", "'a''b'"),
+    ("a\\b", "\"a\\\\b\""),
+    ("@scope/zoo@^1", "\"@scope/zoo@^1\""),
+    ("a|b", "a|b"),
+    ("*a", "'*a'"),
+    ("a b", "a b"),
+    ("-a", "-a"),
+    ("?a", "\"?a\""),
+  ];
+  for (key, written) in keys {
+    let raw = format!("overrides:\n  {written}: 0.8.0 # note\n  keep: 1.0.0\n");
+    let segments = vec!["overrides".to_string(), key.to_string()];
+    let mut replaced = yaml_from(&raw);
+    replaced.patches.push(PendingYamlOp::Replace {
+      segments: segments.clone(),
+      value: yaml_serde::Value::String("^1.0.0".to_string()),
+    });
+    assert_eq!(
+      render(&replaced),
+      format!("overrides:\n  {written}: ^1.0.0 # note\n  keep: 1.0.0\n"),
+      "replace {key:?} written as {written}"
+    );
+    let mut removed = yaml_from(&raw);
+    removed.patches.push(PendingYamlOp::Remove { segments });
+    assert_eq!(
+      render(&removed),
+      "overrides:\n  keep: 1.0.0\n",
+      "remove {key:?} written as {written}"
+    );
+  }
+}
+
+#[test]
+fn render_yaml_bytes_adds_any_mapping_key_as_valid_yaml() {
+  for key in [
+    "zoo:prod",
+    "qar>zoo:dev",
+    "a: b",
+    "a:",
+    "a #b",
+    "[a]",
+    "{a}",
+    "a\"b",
+    "a'b",
+    "a\\b",
+    "@scope/zoo",
+    "*a",
+    "-a",
+    "?a",
+    "- a",
+    "? a",
+  ] {
+    let mut yaml = yaml_from("overrides:\n  keep: 1.0.0\n");
+    yaml.patches.push(PendingYamlOp::Add {
+      segments: vec!["overrides".to_string()],
+      key: key.to_string(),
+      value: yaml_serde::Value::String("^1.0.0".to_string()),
+    });
+    let out = yaml_serde::from_str::<yaml_serde::Value>(&render(&yaml)).expect("output must be valid YAML");
+    assert_eq!(
+      out["overrides"][key],
+      yaml_serde::Value::String("^1.0.0".to_string()),
+      "add {key:?}"
+    );
+  }
+}
+
+#[test]
+fn render_yaml_bytes_replaces_an_alias_without_touching_its_anchor() {
+  let cases = [
+    (
+      "catalog:\n  react: &v 1.0.0\n  zoo: *v # note\n",
+      "catalog:\n  react: &v 1.0.0\n  zoo: 3.0.0 # note\n",
+    ),
+    ("catalog: {react: &v 1.0.0, zoo: *v}\n", "catalog: {react: &v 1.0.0, zoo: 3.0.0}\n"),
+    (
+      "catalog: {react: &v 1.0.0, zoo: *v, b: 2}\n",
+      "catalog: {react: &v 1.0.0, zoo: 3.0.0, b: 2}\n",
+    ),
+    (
+      "catalog: {react: &v 1.0.0, \"zoo\" : *v}\n",
+      "catalog: {react: &v 1.0.0, \"zoo\" : 3.0.0}\n",
+    ),
+  ];
+  for (raw, expected) in cases {
+    let mut yaml = yaml_from(raw);
+    yaml.patches.push(PendingYamlOp::Replace {
+      segments: vec!["catalog".to_string(), "zoo".to_string()],
+      value: yaml_serde::Value::String("3.0.0".to_string()),
+    });
+    assert_eq!(render(&yaml), expected, "replace zoo in {raw:?}");
+  }
+}
