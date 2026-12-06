@@ -22,7 +22,7 @@ fn keys_are_in_the_documented_order() {
   assert_eq!(
     line,
     format!(
-      r#"{{"dependency":"foo","dependencyGroup":"foo","dependencyType":"prod","package":{package},"property":["dependencies"],"strategy":"VersionsByName","versionGroup":"HighestSemver","preferredSemverRange":null,"statusCode":"DiffersToHighestOrLowestSemver","statusType":"Fixable","severity":"fix","actual":{{"raw":"1.0.0","type":"exact"}},"expected":{{"raw":"2.0.0","type":"exact"}}}}"#
+      r#"{{"dependency":"foo","key":"foo","dependencyGroup":"foo","dependencyType":"prod","package":{package},"property":["dependencies"],"strategy":"VersionsByName","versionGroup":"HighestSemver","preferredSemverRange":null,"statusCode":"DiffersToHighestOrLowestSemver","statusType":"Fixable","severity":"fix","actual":{{"raw":"1.0.0","type":"exact"}},"expected":{{"raw":"2.0.0","type":"exact"}}}}"#
     )
   );
   // The `Value` used by the JSON reporters has the same content and key order
@@ -147,4 +147,47 @@ fn property_lists_each_part_of_a_nested_path() {
     .find(|instance| instance.descriptor.name == "pkg-a")
     .expect("instance exists");
   assert_eq!(instance_to_json(&ctx, local, "HighestSemver")["property"], json!(["version"]));
+}
+
+#[test]
+fn key_is_the_key_as_written_while_dependency_stays_the_name() {
+  let mut ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "zoo": "1.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  let idx = ctx
+    .instances
+    .iter()
+    .position(|instance| instance.descriptor.name == "zoo")
+    .expect("instance exists");
+  ctx.instances[idx].descriptor.key = "qar@1>zoo".into();
+  let line = instance_to_json(&ctx, &ctx.instances[idx], "HighestSemver");
+  assert_eq!(line["dependency"], "zoo");
+  assert_eq!(line["key"], "qar@1>zoo");
+}
+
+#[test]
+fn instances_alike_but_for_their_key_have_lines_of_their_own() {
+  let mut ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "zoo": "1.0.0" } }),
+      json!({ "name": "pkg-b", "version": "0.0.0", "dependencies": { "zoo": "1.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  let idx = ctx
+    .instances
+    .iter()
+    .position(|instance| instance.id == "zoo in /dependencies of pkg-b")
+    .expect("instance exists");
+  ctx.instances[idx].descriptor.key = "qar@1>zoo".into();
+  let (text, _) = render(&ctx);
+  let mut keys: Vec<String> = text
+    .lines()
+    .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+    .filter(|line| line["dependency"] == "zoo")
+    .map(|line| line["key"].as_str().unwrap().to_string())
+    .collect();
+  keys.sort();
+  assert_eq!(keys, vec!["qar@1>zoo", "zoo"]);
 }

@@ -24,6 +24,7 @@ mod json_test;
 #[serde(rename_all = "camelCase")]
 pub struct JsonInstance<'a> {
   dependency: &'a str,
+  key: &'a str,
   dependency_group: &'a str,
   dependency_type: &'a str,
   package: Cow<'a, str>,
@@ -53,6 +54,7 @@ impl<'a> JsonInstance<'a> {
     let dependency_type = &instance.descriptor.dependency_type;
     Self {
       dependency: &instance.descriptor.name,
+      key: &instance.descriptor.key,
       dependency_group: &instance.descriptor.internal_name,
       dependency_type: &dependency_type.name,
       package,

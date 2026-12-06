@@ -58,6 +58,7 @@ pub struct InstanceLine<'a> {
   /// The raw specifier it should have, for a line which shows one
   expected: Option<String>,
   name: &'a str,
+  key: &'a str,
   internal_name: &'a str,
   dependency_type_path: &'a str,
   /// The package.json the instance is in, or `None` for the pnpm yaml
@@ -102,6 +103,7 @@ impl<'a> InstanceLine<'a> {
       actual: instance.descriptor.specifier.get_raw(),
       expected: shows_expected.then(|| instance.expected_specifier.borrow().as_ref().unwrap().get_raw().to_string()),
       name: &instance.descriptor.name,
+      key: &instance.descriptor.key,
       internal_name: &instance.descriptor.internal_name,
       dependency_type_path: &instance.descriptor.dependency_type.path,
       file: match &ctx.sources.all[instance.source_idx().0] {
@@ -185,7 +187,9 @@ impl<'a> InstanceLine<'a> {
   }
 
   fn location(&self, file_link: &str) -> String {
-    let alias_info = if self.name != self.internal_name {
+    let alias_info = if self.key != self.name {
+      format!("of {}", self.key)
+    } else if self.name != self.internal_name {
       format!("of {}", self.name)
     } else {
       "".to_string()

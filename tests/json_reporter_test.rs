@@ -320,3 +320,15 @@ fn fix_json_package_contains_real_path() {
     );
   }
 }
+
+#[test]
+fn json_key_equals_dependency_for_ordinary_dependencies() {
+  let (stdout, _stderr, _code) = run_syncpack(&["json"]);
+  let lines = parse_ndjson_lines(&stdout);
+  assert!(!lines.is_empty());
+  for line in &lines {
+    let key = line.get("key").unwrap_or_else(|| panic!("missing 'key' field: {line}"));
+    assert!(key.is_string(), "'key' should be a string: {line}");
+    assert_eq!(key, &line["dependency"], "{line}");
+  }
+}

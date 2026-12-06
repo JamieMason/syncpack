@@ -287,6 +287,8 @@ type AnyString = string & {};
 /** Each Instance printed by `syncpack json` and `syncpack fix --reporter json` */
 export type JsonOutput = {
   dependency: string;
+  /** The key as written in the file, e.g. `qar@1>zoo` for a pnpm override; equal to `dependency` otherwise. */
+  key: string;
   dependencyGroup: string;
   dependencyType: DependencyType;
   package: string;

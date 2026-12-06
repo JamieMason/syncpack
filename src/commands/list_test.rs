@@ -197,3 +197,84 @@ fn an_instance_whose_state_was_never_assigned_has_no_reused_line_either() {
   ctx.disk.cwd = PathBuf::from("/");
   assert!(InstanceLines::new(&ctx).line(&ctx.instances[0]).is_none());
 }
+
+fn rendered_line_after_setting_key(key: &str, config: serde_json::Value) -> String {
+  let mut ctx = TestBuilder::new()
+    .with_config(config)
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "zoo": "1.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  ctx.disk.cwd = PathBuf::from("/");
+  for group in &ctx.version_groups {
+    for dependency in group.dependencies().values() {
+      for idx in &dependency.instances {
+        group.resolve_action(&ctx.instances[idx.0], false);
+      }
+    }
+  }
+  let idx = ctx
+    .instances
+    .iter()
+    .position(|instance| instance.descriptor.name == "zoo")
+    .expect("instance exists");
+  ctx.instances[idx].descriptor.key = key.into();
+  without_colours(&InstanceLine::new(&ctx, &ctx.instances[idx]).expect("state is known").render())
+}
+
+#[test]
+fn an_instance_line_shows_the_key_when_it_differs_from_the_name() {
+  assert_eq!(
+    rendered_line_after_setting_key("qar@1>zoo", json!({})),
+    "      - 1.0.0 of qar@1>zoo in packages/pkg-a/package.json at .dependencies"
+  );
+}
+
+/// The key already contains the name, so when a dependency group also renames
+/// the dependency the line shows the key once and not the name as well
+#[test]
+fn an_instance_line_shows_only_the_key_when_a_dependency_group_alias_also_applies() {
+  let line = rendered_line_after_setting_key(
+    "qar@1>zoo",
+    json!({ "dependencyGroups": [{ "aliasName": "animals", "dependencies": ["zoo"] }] }),
+  );
+  assert_eq!(line, "      - 1.0.0 of qar@1>zoo in packages/pkg-a/package.json at .dependencies");
+}
+
+#[test]
+fn instances_alike_but_for_their_key_have_lines_of_their_own() {
+  let mut ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "zoo": "1.0.0" } }),
+      json!({ "name": "pkg-b", "version": "0.0.0", "dependencies": { "zoo": "1.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  ctx.disk.cwd = PathBuf::from("/");
+  let idx = ctx
+    .instances
+    .iter()
+    .position(|instance| instance.id == "zoo in /dependencies of pkg-b")
+    .expect("instance exists");
+  ctx.instances[idx].descriptor.key = "qar@1>zoo".into();
+  let mut lines = InstanceLines::new(&ctx);
+  let mut rendered: Vec<String> = vec![];
+  for group in &ctx.version_groups {
+    for dependency in group.dependencies().values() {
+      lines.next_dependency();
+      for (_, instance) in dependency.get_sorted_instances(&ctx.instances, &ctx.sources.all) {
+        group.resolve_action(instance, false);
+        if instance.descriptor.name == "zoo" {
+          rendered.push(without_colours(&lines.line(instance).expect("state is known")));
+        }
+      }
+    }
+  }
+  rendered.sort();
+  assert_eq!(
+    rendered,
+    vec![
+      "      - 1.0.0 in packages/pkg-a/package.json at .dependencies",
+      "      - 1.0.0 of qar@1>zoo in packages/pkg-b/package.json at .dependencies",
+    ]
+  );
+}
