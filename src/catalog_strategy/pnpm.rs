@@ -23,11 +23,12 @@ pub fn dep_types(disk: &Disk) -> Vec<DependencyType> {
 
 /// Define `dep_name` in pnpm-workspace.yaml, which is created if the project
 /// has none.
-pub fn define(disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) {
+pub fn define(disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
   let yaml = disk
     .pnpm_workspace
     .get_or_insert_with(|| empty_yaml_file(disk.cwd.join("pnpm-workspace.yaml")));
   insert_catalog_definition(yaml, catalog_name, dep_name, specifier);
+  true
 }
 
 /// The catalog names (default + named) defined in a pnpm-workspace.yaml.

@@ -1623,6 +1623,53 @@ fn assert_unfixable_and_nothing_written(ctx: Context) {
   );
 }
 
+#[tokio::test]
+async fn bun_fix_without_root_package_json_leaves_consumers_and_returns_issues_found() {
+  let run = TestBuilder::new()
+    .with_subcommand("fix")
+    .with_bun_package_manager()
+    .with_packages(vec![
+      json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"zod": "^3.0.0", "react": "18.0.0"},
+      }),
+      json!({
+        "name": "pkg-b",
+        "version": "0.0.0",
+        "dependencies": {"zod": "^3.0.0", "react": "18.2.0"},
+      }),
+    ])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["zod"],
+      "policy": "catalog",
+    }))
+    .run_command()
+    .await;
+
+  assert!(
+    matches!(run.result, Err(SyncpackError::IssuesFound)),
+    "expected IssuesFound, got {:?}",
+    run.result
+  );
+
+  let written = |relative: &str| run.disk.written_text(&run.disk.root().join(relative));
+  let pkg_a: serde_json::Value =
+    serde_json::from_str(&written("packages/pkg-a/package.json").expect("the react fix is written to pkg-a")).expect("pkg-a is valid json");
+  assert_eq!(
+    pkg_a.pointer("/dependencies/react").and_then(|v| v.as_str()),
+    Some("18.2.0"),
+    "an unrelated fix is still written"
+  );
+  assert_eq!(
+    pkg_a.pointer("/dependencies/zod").and_then(|v| v.as_str()),
+    Some("^3.0.0"),
+    "the consumer must not point at a catalog that was never written"
+  );
+  assert!(written("package.json").is_none(), "the root package.json must not be created");
+}
+
 #[test]
 fn fix_cannot_infer_catalog_file_when_zero_catalogs_yarn() {
   assert_unfixable_and_nothing_written(cannot_infer_catalog_file_fixture(TestBuilder::new().with_yarn_package_manager()));

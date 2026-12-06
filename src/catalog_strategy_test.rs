@@ -674,8 +674,18 @@ fn bun_define_falls_back_to_the_top_level_when_both_catalog_locations_have_conte
     "catalog": {"react": "^18.0.0"},
     "workspaces": {"catalog": {"react": "^17.0.0"}}
   }));
-  CatalogStrategy::Bun.define(&mut disk, &CatalogName::Default, "vue", &Specifier::new("^3.0.0"));
+  let wrote = CatalogStrategy::Bun.define(&mut disk, &CatalogName::Default, "vue", &Specifier::new("^3.0.0"));
+  assert!(wrote);
   let root = &disk.package_json_files[0].contents;
   assert_eq!(root.pointer("/catalog/vue"), Some(&json!("^3.0.0")));
   assert_eq!(root.pointer("/workspaces/catalog/vue"), None);
+}
+
+#[test]
+fn bun_define_reports_nothing_written_when_there_is_no_root_package_json() {
+  let mut disk = empty_disk();
+  disk.package_manager = Some(PackageManager::Bun);
+  let wrote = CatalogStrategy::Bun.define(&mut disk, &CatalogName::Default, "zod", &Specifier::new("^3.0.0"));
+  assert!(!wrote, "no root package.json exists to hold the catalog");
+  assert!(disk.package_json_files.is_empty());
 }

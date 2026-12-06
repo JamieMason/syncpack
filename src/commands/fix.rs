@@ -18,23 +18,19 @@ use {
 pub fn run<D: DiskIo>(mut ctx: Context, reporter: &dyn FixReporter, io: &D) -> Result<Context, SyncpackError> {
   let found = find_and_report_fixes(&ctx, reporter);
 
-  apply_fix_actions(&mut ctx, &found.fixes);
+  let has_unfixable_issues = found.has_unfixable_issues | apply_fix_actions(&mut ctx, &found.fixes);
 
   if !ctx.config.cli.dry_run {
     ctx.disk.write_dirty(io, ctx.config.rcfile.indent.as_deref())?;
   }
 
-  if found.has_unfixable_issues {
+  if has_unfixable_issues {
     reporter.on_unfixable_warning();
   } else if found.fixes.is_empty() {
     reporter.on_no_issues();
   }
 
-  if found.has_unfixable_issues {
-    Err(ctx.issues_found())
-  } else {
-    Ok(ctx)
-  }
+  if has_unfixable_issues { Err(ctx.issues_found()) } else { Ok(ctx) }
 }
 
 /// What `fix` found to do in the project.
@@ -97,11 +93,16 @@ fn find_and_report_fixes(ctx: &Context, reporter: &dyn FixReporter) -> Found {
 /// Apply the recorded fix actions in the order they were collected. An
 /// instance which should use a catalog its dependency is missing from is
 /// defined there first, so that an empty pnpm-workspace.yaml can be created
-/// on the way through.
-fn apply_fix_actions(ctx: &mut Context, actions: &[(InstanceIdx, bool)]) {
+/// on the way through. An instance whose catalog has no file to be defined
+/// in is left as it is, and reported by returning true.
+fn apply_fix_actions(ctx: &mut Context, actions: &[(InstanceIdx, bool)]) -> bool {
+  let mut has_unfixable_catalogs = false;
   for &(idx, is_banned) in actions {
-    if let Some((catalog_name, winning_specifier)) = missing_catalog_definition(&ctx.instances[idx.0]) {
-      ctx.define_in_catalog(idx, &catalog_name, &winning_specifier);
+    if let Some((catalog_name, winning_specifier)) = missing_catalog_definition(&ctx.instances[idx.0])
+      && !ctx.define_in_catalog(idx, &catalog_name, &winning_specifier)
+    {
+      has_unfixable_catalogs = true;
+      continue;
     }
     if is_banned {
       ctx.remove_instance(idx);
@@ -109,6 +110,7 @@ fn apply_fix_actions(ctx: &mut Context, actions: &[(InstanceIdx, bool)]) {
       ctx.write_expected_specifier(idx);
     }
   }
+  has_unfixable_catalogs
 }
 
 /// The catalog this instance's dependency should be defined in and is not,

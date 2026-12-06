@@ -51,11 +51,11 @@ impl Context {
 
   /// Define this instance's dependency as `specifier` in the catalog called
   /// `catalog_name`, in whichever file the package manager keeps it.
-  pub fn define_in_catalog(&mut self, idx: InstanceIdx, catalog_name: &CatalogName, specifier: &Rc<Specifier>) {
+  pub fn define_in_catalog(&mut self, idx: InstanceIdx, catalog_name: &CatalogName, specifier: &Rc<Specifier>) -> bool {
     let dependency_name = &self.instances[idx.0].descriptor.name;
     self
       .catalog_strategy
-      .define(&mut self.disk, catalog_name, dependency_name, specifier);
+      .define(&mut self.disk, catalog_name, dependency_name, specifier)
   }
 
   fn file_of(&self, instance: &Instance) -> FileOf {

@@ -29,14 +29,15 @@ pub fn dep_types(disk: &Disk) -> Result<Vec<DependencyType>, SyncpackError> {
 
 /// Define `dep_name` in the root package.json, wherever the project already
 /// keeps its catalogs, or at the top when it has none yet.
-pub fn define(disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) {
-  if let Some(root_idx) = disk.package_json_root_idx {
+pub fn define(disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
+  disk.package_json_root_idx.is_some_and(|root_idx| {
     let root = &mut disk.package_json_files[root_idx];
     let prefix = detect_catalogs(&root.contents).ok().flatten().map_or("", |(prefix, _)| prefix);
     let catalog_pointer = catalog_name.json_pointer(prefix);
     ensure_object_path(root, &catalog_pointer);
     set_nested_prop(root, &catalog_pointer, dep_name, JsonValue::String(specifier.get_raw().to_string()));
-  }
+    true
+  })
 }
 
 /// Scan top-level (`""`) and `/workspaces` for catalog blocks. Returns the

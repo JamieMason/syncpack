@@ -56,10 +56,11 @@ impl CatalogStrategy {
     matches!(self, Self::Pnpm | Self::Bun)
   }
 
-  /// Define `dep_name` as `specifier` in the catalog called `catalog_name`.
-  pub fn define(self, disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) {
+  /// Define `dep_name` as `specifier` in the catalog called `catalog_name`,
+  /// returning whether there was a file to write it to.
+  pub fn define(self, disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
     match self {
-      Self::None => {}
+      Self::None => false,
       Self::Pnpm => pnpm::define(disk, catalog_name, dep_name, specifier),
       Self::Bun => bun::define(disk, catalog_name, dep_name, specifier),
     }
