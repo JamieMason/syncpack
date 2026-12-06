@@ -10,6 +10,15 @@ allowBuilds:
 ignoredBuiltDependencies:
   - sharp
 
+# Starlight depends on satteri ^0.10 while Astro depends on ^0.11. Astro inlines
+# Starlight's copy into its build output, where it then loads whichever native
+# satteri binary pnpm hoisted. When that binary is 0.11 (as on Netlify's Linux
+# builders) the 0.10 reader decodes it wrongly and the build crashes with
+# "RangeError: Invalid typed array length". One version means one binary.
+# Remove once Starlight depends on satteri ^0.11.
+overrides:
+  satteri: ^0.11.7
+
 peerDependencyRules:
   allowedVersions:
     satori-astro>astro: "7"
