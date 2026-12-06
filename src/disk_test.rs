@@ -1110,6 +1110,14 @@ mod disk_ops {
   }
 
   #[test]
+  fn remove_prop_keeps_the_order_of_the_other_keys() {
+    let mut file = file_from_raw("{\"name\": \"pkg\", \"dependencies\": {\"a\": \"1\", \"banned\": \"1\", \"c\": \"1\", \"d\": \"1\"}}");
+    remove_prop(&mut file, "/dependencies", "banned");
+    let deps = file.contents.pointer("/dependencies").unwrap().as_object().unwrap();
+    assert_eq!(deps.keys().collect::<Vec<_>>(), ["a", "c", "d"]);
+  }
+
+  #[test]
   fn remove_prop_does_not_mark_dirty_when_key_missing() {
     let mut file = file_from_raw("{\"name\": \"pkg\", \"dependencies\": {\"react\": \"17.0.0\"}}");
     remove_prop(&mut file, "/dependencies", "lodash");

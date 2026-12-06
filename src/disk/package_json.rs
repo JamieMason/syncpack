@@ -151,7 +151,7 @@ pub fn set_nested_prop(file: &mut File<JsonValue>, parent_pointer: &str, key: &s
 /// Remove a key from a parent object. Marks dirty only when the key existed.
 pub fn remove_prop(file: &mut File<JsonValue>, parent_pointer: &str, key: &str) {
   if let Some(JsonValue::Object(obj)) = file.contents.pointer_mut(parent_pointer)
-    && obj.remove(key).is_some()
+    && obj.shift_remove(key).is_some()
   {
     file.dirty = true;
   }
