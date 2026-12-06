@@ -30,6 +30,7 @@ mod env;
 mod errors;
 mod group_selector;
 mod instance;
+mod json_pointer;
 mod logger;
 mod parallel;
 mod rcfile;

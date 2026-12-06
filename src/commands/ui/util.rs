@@ -2,6 +2,7 @@ use {
   crate::{
     commands::ui,
     context::Context,
+    json_pointer,
     logger::{self, info_line},
   },
   colored::*,
@@ -67,9 +68,15 @@ pub fn link(without_ansi: bool, url: impl Into<String>, text: impl Into<ColoredS
   }
 }
 
-/// Convert eg. "/dependencies/react" to ".dependencies.react"
+/// The JSON pointer `path` as a dotted path, written as it would be in
+/// `valueGroups`: `\` before each `.` or `\` within a key.
 pub fn get_formatted_path(path: &str) -> String {
-  if path == "/" { "root".to_string() } else { path.replace("/", ".") }
+  if path == "/" {
+    return "root".to_string();
+  }
+  json_pointer::keys(path)
+    .map(|key| format!(".{}", key.replace('\\', "\\\\").replace('.', "\\.")))
+    .collect()
 }
 
 pub fn print_no_issues_found() {

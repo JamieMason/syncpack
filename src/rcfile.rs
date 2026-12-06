@@ -14,6 +14,7 @@ use {
     mem,
   },
   update_group::{AnyUpdateGroup, UpdateGroup},
+  value_group::{AnyValueGroup, ValueGroup},
 };
 
 pub mod from_disk;
@@ -22,6 +23,7 @@ pub mod from_disk;
 mod rcfile_test;
 pub mod semver_group;
 pub mod update_group;
+pub mod value_group;
 
 pub fn compute_all_dependency_types(custom_types: &BTreeMap<String, CustomType>) -> Result<Vec<DependencyType>, UnsupportedConfigError> {
   let default_types = BTreeMap::from([
@@ -253,6 +255,8 @@ pub(crate) struct RawRcfile {
   #[serde(default)]
   pub strict: bool,
   #[serde(default)]
+  pub value_groups: Vec<AnyValueGroup>,
+  #[serde(default)]
   pub version_groups: Vec<AnyVersionGroup>,
   #[serde(flatten)]
   pub unknown_fields: HashMap<String, Value>,
@@ -335,6 +339,9 @@ impl RawRcfile {
         }
       });
     });
+    self.value_groups.iter().enumerate().for_each(|(index, value)| {
+      errors.extend(value.unknown_field_errors(index));
+    });
     self.version_groups.iter().enumerate().for_each(|(index, value)| {
       value.unknown_fields.iter().for_each(|(key, _)| {
         if !key.starts_with("//") {
@@ -387,6 +394,13 @@ impl TryFrom<RawRcfile> for Rcfile {
       update_groups.push(UpdateGroup::from_config(group_config)?);
     }
 
+    let value_groups = raw
+      .value_groups
+      .into_iter()
+      .enumerate()
+      .map(|(index, group_config)| ValueGroup::from_config(group_config, index))
+      .collect::<Result<_, _>>()?;
+
     Ok(Rcfile {
       dependency_groups,
       format_bugs: raw.format_bugs,
@@ -406,6 +420,7 @@ impl TryFrom<RawRcfile> for Rcfile {
       source_mode: raw.source_mode,
       strict: raw.strict,
       update_groups,
+      value_groups,
       version_groups: raw.version_groups,
       all_dependency_types,
     })
@@ -432,6 +447,9 @@ pub struct Rcfile {
   pub source_mode: SourceMode,
   pub strict: bool,
   pub update_groups: Vec<UpdateGroup>,
+  /// Applied in order to each package they match, later groups overwriting
+  /// earlier ones.
+  pub value_groups: Vec<ValueGroup>,
   pub version_groups: Vec<AnyVersionGroup>,
   /// All dependency types (built-in + custom). Computed after deserialization.
   pub all_dependency_types: Vec<DependencyType>,

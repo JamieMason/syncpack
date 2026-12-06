@@ -75,6 +75,14 @@ pub enum UnsupportedConfigError {
   MissingNamePath { name: String },
   #[error("Config property '{path}' is not recognised")]
   UnrecognisedProperty { path: String },
+  #[error("Config property '{path}' is not supported by value groups\n{hint}")]
+  UnsupportedValueGroupProperty { path: String, hint: String },
+  #[error("valueGroups[{index}].values: '{key}' is not a valid path, {reason}")]
+  InvalidValueGroupKey { index: usize, key: String, reason: &'static str },
+  #[error("valueGroups[{index}].values.{key}: a key cannot be empty")]
+  EmptyKeyInValueGroupValue { index: usize, key: String },
+  #[error("valueGroups[{index}] has no values")]
+  ValueGroupHasNoValues { index: usize },
 }
 
 #[derive(Debug, Error)]

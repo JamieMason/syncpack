@@ -1,5 +1,5 @@
 use {
-  crate::errors::UnsupportedConfigError,
+  crate::{errors::UnsupportedConfigError, instance::Severity, json_pointer},
   serde::{Deserialize, Serialize},
   serde_json::Value,
 };
@@ -42,6 +42,29 @@ pub struct FormatMismatch {
   pub property_path: String,
   /// The broken linting rule
   pub variant: FormatMismatchVariant,
+  /// How `format --check` treats this mismatch. `format` fixes every
+  /// mismatch, whatever its severity.
+  pub severity: Severity,
+  /// Is the property within an object which is removed with it? When it is,
+  /// each object its removal leaves empty is removed too.
+  pub is_within_removed_object: bool,
+}
+
+impl FormatMismatch {
+  /// Change `contents` so that it no longer has this mismatch.
+  pub fn apply_to(&self, contents: &mut Value) {
+    match self.variant {
+      FormatMismatchVariant::PropertyIsBannedByValueGroup | FormatMismatchVariant::PropertyIsNotInValueGroup
+        if self.is_within_removed_object =>
+      {
+        json_pointer::remove_with_emptied_parents(contents, &self.property_path)
+      }
+      FormatMismatchVariant::PropertyIsBannedByValueGroup | FormatMismatchVariant::PropertyIsNotInValueGroup => {
+        json_pointer::remove(contents, &self.property_path)
+      }
+      _ => json_pointer::set(contents, &self.property_path, self.expected.clone()),
+    }
+  }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -61,6 +84,15 @@ pub enum FormatMismatchVariant {
   /// - ✓ `rcFile.sortExports` is enabled
   /// - ✘ The `exports` property is not sorted
   ExportsPropertyIsNotSorted,
+  /// - ✓ A `rcFile.valueGroups` group applies to this package
+  /// - ✘ This property does not have the value the group gives it
+  PropertyDiffersFromValueGroup,
+  /// - ✓ A `rcFile.valueGroups` group applies to this package
+  /// - ✘ This property exists, but the group gives it the value `null`
+  PropertyIsBannedByValueGroup,
+  /// - ✓ A `rcFile.valueGroups` group with `strategy: "replace"` applies to this package
+  /// - ✘ This property is within an object the group gives, but is not one of the keys the group gives that object
+  PropertyIsNotInValueGroup,
 }
 
 /// A file containing dependency declarations. Either a `package.json`

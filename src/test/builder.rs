@@ -74,6 +74,15 @@ pub struct TestBuilder {
   cli_flags: Vec<String>,
 }
 
+/// What `TestBuilder::run_command` leaves behind: the outcome of the
+/// command, and the disk it wrote to.
+pub struct CommandRun {
+  /// The `Context` after the command ran, or the error `syncpack` exits with
+  pub result: Result<Context, SyncpackError>,
+  /// Every file the command wrote is captured here
+  pub disk: MockDiskIo,
+}
+
 impl TestBuilder {
   pub fn new() -> Self {
     Self {
@@ -343,11 +352,26 @@ impl TestBuilder {
 
   /// Like `run_with_updates`, but hands back the error `syncpack` returns.
   pub async fn try_run_with_updates(self) -> Result<(Context, Option<RegistryUpdates>), SyncpackError> {
-    use {
-      crate::{cli::Cli, registry::client::RegistryClient, syncpack, test::registry_client::MockRegistryClient},
-      std::sync::Arc,
-    };
+    let disk = self.mock_disk();
+    self.try_run_in(&disk).await
+  }
 
+  /// Run the whole command as `syncpack` does, from reading the config file
+  /// to the side-effects of the subcommand, such as writing files. Unlike
+  /// `run`, which only inspects. Pass `--dry-run`, `--check` and other flags
+  /// with `with_flag`.
+  pub async fn run_command(mut self) -> CommandRun {
+    let disk = self.mock_disk();
+    let tui = self.tui.take().unwrap_or_else(MockTui::select_all);
+    let result = match self.try_run_in(&disk).await {
+      Ok((ctx, registry_updates)) => crate::syncpack::run(ctx, registry_updates, &disk, &tui),
+      Err(error) => Err(error),
+    };
+    CommandRun { result, disk }
+  }
+
+  /// The files of the project, as `syncpack` finds them on disk.
+  fn mock_disk(&self) -> MockDiskIo {
     let mut disk = MockDiskIo::new();
 
     // Add package.json files at packages/{name}/package.json
@@ -398,6 +422,14 @@ impl TestBuilder {
     if config != json!({}) {
       disk.add_json(".syncpackrc", &config);
     }
+    disk
+  }
+
+  async fn try_run_in(self, disk: &MockDiskIo) -> Result<(Context, Option<RegistryUpdates>), SyncpackError> {
+    use {
+      crate::{cli::Cli, registry::client::RegistryClient, syncpack, test::registry_client::MockRegistryClient},
+      std::sync::Arc,
+    };
 
     let subcommand = self
       .subcommand
@@ -437,7 +469,7 @@ impl TestBuilder {
     let env = self.env.unwrap_or_else(|| Env::from_pairs("linux", Vec::<(String, String)>::new()));
 
     let cli = Cli::parse(&args).expect("Cli::parse failed");
-    syncpack::syncpack(cli, &disk, &env, registry_client).await
+    syncpack::syncpack(cli, disk, &env, registry_client).await
   }
 
   pub fn build(self) -> Context {

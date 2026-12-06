@@ -81,6 +81,15 @@ mod a_config_file_which_cannot_be_read {
   }
 
   #[tokio::test]
+  async fn is_an_error_when_a_value_group_has_an_unknown_strategy() {
+    let error = error_of(TestBuilder::new().with_config(json!({
+      "valueGroups": [{ "strategy": "overwrite", "values": { "license": "MIT" } }]
+    })))
+    .await;
+    assert!(error.contains("overwrite"), "{error}");
+  }
+
+  #[tokio::test]
   async fn is_an_error_when_it_is_not_valid_json() {
     let error = error_of(TestBuilder::new().with_text_file(".syncpackrc", "{ \"sortAz\": [ }")).await;
     assert!(!error.is_empty(), "{error}");

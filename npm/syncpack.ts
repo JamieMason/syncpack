@@ -41,6 +41,8 @@ export interface RcFile {
   sourceMode?: 'replace' | 'extend';
   /** @see https://syncpack.dev/config/strict */
   strict?: boolean;
+  /** @see https://syncpack.dev/value-groups */
+  valueGroups?: ValueGroup[];
   /** @see https://syncpack.dev/version-groups */
   versionGroups?: VersionGroup.Any[];
 
@@ -82,6 +84,19 @@ export interface DependencyGroup {
   packages?: string[];
   /** @see https://syncpack.dev/config/dependency-groups/#specifiertypes */
   specifierTypes?: SpecifierType[];
+}
+
+export interface ValueGroup {
+  /** @see https://syncpack.dev/value-groups/#label */
+  label?: string;
+  /** @see https://syncpack.dev/value-groups/#packages */
+  packages?: string[];
+  /** @see https://syncpack.dev/value-groups/#severity */
+  severity?: { PropertyIsNotInValueGroup?: Severity };
+  /** @see https://syncpack.dev/value-groups/#strategy */
+  strategy?: 'merge' | 'replace';
+  /** @see https://syncpack.dev/value-groups/#values */
+  values: { [path: string]: unknown };
 }
 
 namespace SemverGroup {
@@ -299,7 +314,10 @@ export type FormatStatusCode =
   | 'RepositoryPropertyIsNotFormatted'
   | 'PropertyIsNotSortedAz'
   | 'PackagePropertiesAreNotSorted'
-  | 'ExportsPropertyIsNotSorted';
+  | 'ExportsPropertyIsNotSorted'
+  | 'PropertyDiffersFromValueGroup'
+  | 'PropertyIsBannedByValueGroup'
+  | 'PropertyIsNotInValueGroup';
 
 export type VersionGroupVariant =
   | 'Banned'

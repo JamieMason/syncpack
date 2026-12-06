@@ -1,4 +1,11 @@
-use crate::{commands::reporter::FormatReporter, context::Context, disk::DiskIo, errors::SyncpackError, source::Source};
+use crate::{
+  commands::reporter::FormatReporter,
+  context::Context,
+  disk::{self, DiskIo},
+  errors::SyncpackError,
+  instance::Severity,
+  source::Source,
+};
 
 pub fn run<D: DiskIo>(ctx: Context, reporter: &dyn FormatReporter, io: &D) -> Result<Context, SyncpackError> {
   if ctx.config.cli.check {
@@ -9,6 +16,7 @@ pub fn run<D: DiskIo>(ctx: Context, reporter: &dyn FormatReporter, io: &D) -> Re
 }
 
 fn check_formatting(ctx: Context, reporter: &dyn FormatReporter) -> Result<Context, SyncpackError> {
+  let mut has_mismatches = false;
   let mut is_invalid = false;
   for source in ctx.sources.all.iter() {
     let Source::Package {
@@ -22,14 +30,16 @@ fn check_formatting(ctx: Context, reporter: &dyn FormatReporter) -> Result<Conte
     if formatting_mismatches.is_empty() {
       continue;
     }
-    is_invalid = true;
+    has_mismatches = true;
+    is_invalid |= formatting_mismatches.iter().any(|mismatch| mismatch.severity != Severity::Warn);
     let file = &ctx.disk.package_json_files[*file_idx];
     reporter.on_package_header(&ctx, name, &file.filepath, formatting_mismatches.len());
     formatting_mismatches.iter().for_each(|mismatch| {
-      reporter.on_mismatch_unfixed(&ctx, name, &file.filepath, mismatch);
+      let actual = file.contents.pointer(&mismatch.property_path);
+      reporter.on_mismatch_unfixed(&ctx, name, &file.filepath, mismatch, actual);
     });
   }
-  if !is_invalid {
+  if !has_mismatches {
     reporter.on_no_issues();
   }
   if is_invalid { Err(ctx.issues_found()) } else { Ok(ctx) }
@@ -73,9 +83,11 @@ fn fix_formatting<D: DiskIo>(mut ctx: Context, reporter: &dyn FormatReporter, io
       Source::PnpmYaml => continue,
     };
     let file = &mut ctx.disk.package_json_files[file_idx];
-    for mismatch in mismatches {
-      crate::disk::set_prop(file, &mismatch.property_path, mismatch.expected);
+    let mut fixed = file.contents.clone();
+    for mismatch in &mismatches {
+      mismatch.apply_to(&mut fixed);
     }
+    disk::set_prop(file, "/", fixed);
   }
 
   if !ctx.config.cli.dry_run {

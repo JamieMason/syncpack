@@ -1,6 +1,13 @@
 use {
-  crate::{commands::ui, context::Context, logger::info_line, source::FormatMismatch},
+  crate::{
+    commands::ui,
+    context::Context,
+    instance::Severity,
+    logger::info_line,
+    source::{FormatMismatch, FormatMismatchVariant},
+  },
   colored::*,
+  serde_json::Value,
   std::path::Path,
 };
 
@@ -11,14 +18,41 @@ pub fn print_invalid_package(ctx: &Context, name: &str, filepath: &Path, mismatc
   info_line!("{count_column} {name} {location}");
 }
 
-pub fn print_invalid(ctx: &Context, mismatch: &FormatMismatch) {
+/// `actual` is the value the property has, if it has one.
+pub fn print_invalid(ctx: &Context, mismatch: &FormatMismatch, actual: Option<&Value>) {
   let indent = " ".repeat(ui::DEFAULT_INDENT + 1);
-  let icon = ui::icon::err();
+  let is_warning = mismatch.severity == Severity::Warn;
+  let icon = if is_warning { ui::icon::warn() } else { ui::icon::err() };
   let status_code = format!("{:?}", mismatch.variant);
-  let status_code_link = ui::util::get_status_code_link(ctx, &status_code).red();
+  let status_code_link = ui::util::get_status_code_link(ctx, &status_code);
+  let status_code_link = if is_warning {
+    status_code_link.yellow()
+  } else {
+    status_code_link.red()
+  };
   let property_path = ui::util::get_formatted_path(&mismatch.property_path);
   let location = format!("at {property_path}").dimmed();
-  info_line!("{indent} {icon} {status_code_link} {location}");
+  match value_change(mismatch, actual) {
+    Some((actual, expected)) => {
+      let actual = if is_warning { actual.yellow() } else { actual.red() };
+      let arrow = ui::icon::dim_right_arrow();
+      let expected = expected.dimmed();
+      info_line!("{indent} {icon} {status_code_link} {location} {actual} {arrow} {expected}")
+    }
+    None => info_line!("{indent} {icon} {status_code_link} {location}"),
+  }
+}
+
+/// What a value group changes the property from and to, such as `"babel"`
+/// and `"tsc"`. `None` for a mismatch which is not a value group's.
+fn value_change(mismatch: &FormatMismatch, actual: Option<&Value>) -> Option<(String, String)> {
+  let expected = match mismatch.variant {
+    FormatMismatchVariant::PropertyDiffersFromValueGroup => mismatch.expected.to_string(),
+    FormatMismatchVariant::PropertyIsBannedByValueGroup | FormatMismatchVariant::PropertyIsNotInValueGroup => "(removed)".to_string(),
+    _ => return None,
+  };
+  let actual = actual.map_or_else(|| "(missing)".to_string(), Value::to_string);
+  Some((actual, expected))
 }
 
 pub fn print_fixed(ctx: &Context, mismatch: &FormatMismatch) {

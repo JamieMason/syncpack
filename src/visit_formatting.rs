@@ -1,6 +1,7 @@
 use {
   crate::{
     context::Context,
+    instance::Severity,
     parallel::par_map,
     rcfile::Rcfile,
     source::{
@@ -13,10 +14,15 @@ use {
 };
 
 mod format;
+mod values;
 
 #[cfg(test)]
 #[path = "visit_formatting_test.rs"]
 mod visit_formatting_test;
+
+#[cfg(test)]
+#[path = "visit_formatting/value_groups_test.rs"]
+mod value_groups_test;
 
 /// Fewest package.json files worth giving a thread of their own.
 const MIN_FILES_PER_THREAD: usize = 16;
@@ -42,6 +48,29 @@ pub fn visit_formatting(mut ctx: Context) -> Context {
 /// Every way in which a package.json is not formatted as the config asks,
 /// in the order they are reported and fixed.
 fn get_mismatches(rcfile: &Rcfile, contents: &Value) -> Vec<FormatMismatch> {
+  let Some(with_values) = values::with_values(rcfile, contents) else {
+    return get_format_mismatches(rcfile, contents);
+  };
+  // Formatting has the final say: each value is expected as formatting would
+  // leave it, so that fixing both values and formatting settles.
+  let formatted = fixed(&with_values, &get_format_mismatches(rcfile, &with_values));
+  let differs_from_value_groups = values::get_mismatches(rcfile, contents, &with_values, &formatted);
+  let not_formatted = get_format_mismatches(rcfile, &fixed(contents, &differs_from_value_groups));
+  differs_from_value_groups.into_iter().chain(not_formatted).collect()
+}
+
+/// `contents` once every one of `mismatches` is fixed.
+fn fixed(contents: &Value, mismatches: &[FormatMismatch]) -> Value {
+  let mut fixed = contents.clone();
+  for mismatch in mismatches {
+    mismatch.apply_to(&mut fixed);
+  }
+  fixed
+}
+
+/// Every way in which `contents` is not sorted or formatted as the config
+/// asks.
+fn get_format_mismatches(rcfile: &Rcfile, contents: &Value) -> Vec<FormatMismatch> {
   let sorts_properties = rcfile.sort_packages || !rcfile.sort_first.is_empty();
   let sorts_exports = !rcfile.sort_exports.is_empty();
 
@@ -82,5 +111,7 @@ fn mismatch(variant: FormatMismatchVariant, property_path: &str, expected: Value
     expected,
     property_path: property_path.to_string(),
     variant,
+    severity: Severity::Fix,
+    is_within_removed_object: false,
   }
 }

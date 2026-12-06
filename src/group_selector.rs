@@ -207,8 +207,9 @@ impl GroupSelector {
     )
   }
 
+  /// Do the `packages` patterns of this selector accept `package_name`?
   #[inline]
-  fn matches_packages(&self, package_name: &str) -> bool {
+  pub fn matches_packages(&self, package_name: &str) -> bool {
     let is_included = self.include_packages.is_empty() || matches_any_pattern(package_name, &self.include_packages);
     let is_excluded = !self.exclude_packages.is_empty() && matches_any_pattern(package_name, &self.exclude_packages);
     is_included && !is_excluded
