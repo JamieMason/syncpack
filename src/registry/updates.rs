@@ -5,6 +5,7 @@ use {
     registry::{
       client::{AllPackageVersions, RegistryClient, RegistryError, TransportKind},
       config::{RegistryConfig, RequestError, host_port},
+      release_age::ReleaseAgePolicy,
     },
     specifier::Specifier,
     version_group::VersionGroup,
@@ -90,7 +91,7 @@ impl RegistryUpdates {
     version_groups: &[VersionGroup],
     arena: &[Instance],
     max_concurrent_requests: usize,
-    minimum_release_age_minutes: u64,
+    release_age: &ReleaseAgePolicy,
   ) -> Self {
     let client = Arc::clone(client);
     let semaphore = Arc::new(Semaphore::new(max_concurrent_requests));
@@ -100,7 +101,7 @@ impl RegistryUpdates {
     let mut times_by_internal_name: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut untimed_hosts: BTreeSet<String> = BTreeSet::new();
     let (update_urls, mut failed) = get_unique_update_urls(version_groups, arena, registry_config);
-    let cutoff_unix_seconds = age_cutoff_unix_seconds(minimum_release_age_minutes);
+    let cutoff_unix_seconds = age_cutoff_unix_seconds(release_age.minutes);
 
     for (pending, update_url) in update_urls {
       let permit = Arc::clone(&semaphore).acquire_owned().await;
@@ -128,13 +129,15 @@ impl RegistryUpdates {
         Ok(Ok(package_meta)) => {
           let all_updates = updates_by_internal_name.entry(pending.internal_name.clone()).or_default();
           for version in package_meta.versions.iter() {
-            if !is_too_recent(version, &package_meta.times, cutoff_unix_seconds) {
+            if release_age.exclude.is_exempt(&pending.package_name, version)
+              || !is_too_recent(version, &package_meta.times, cutoff_unix_seconds)
+            {
               all_updates.push(Specifier::new(version));
             }
           }
           let is_untimed =
             !package_meta.versions.is_empty() && !package_meta.versions.iter().any(|version| package_meta.times.contains_key(version));
-          if minimum_release_age_minutes > 0 && is_untimed {
+          if release_age.minutes > 0 && is_untimed && !release_age.exclude.exempts_every_version(&pending.package_name) {
             untimed_hosts.insert(pending.host.clone());
           }
           times_by_internal_name.insert(pending.internal_name.clone(), package_meta.times.clone());
@@ -180,7 +183,8 @@ pub(crate) fn age_cutoff_unix_seconds(minimum_release_age_minutes: u64) -> Optio
     return None;
   }
   let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-  Some(now - (minimum_release_age_minutes as i64) * 60)
+  let minimum_release_age_seconds = i64::try_from(minimum_release_age_minutes).unwrap_or(i64::MAX).saturating_mul(60);
+  Some(now.saturating_sub(minimum_release_age_seconds))
 }
 
 /// `true` when the version was published after the cutoff and so should

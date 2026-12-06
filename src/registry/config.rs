@@ -47,6 +47,25 @@ pub struct RegistryConfig {
   pub withheld_keys: Vec<(String, String)>,
   /// pnpm's key walk: `{directory}@scope/` keys first, and the keys again without the port
   pub pnpm_keys: bool,
+  /// The package manager's release age settings as written, checked only once `update` knows the rcfile does not set them
+  pub raw_release_age: RawReleaseAge,
+}
+
+/// The release age and exclude lists a package manager's own files set, in that package manager's units
+#[derive(Debug, Default)]
+pub struct RawReleaseAge {
+  /// From the nearest file which sets it
+  pub age: Option<RawSetting<String>>,
+  /// Farthest file first, non-empty entries only; npm and Bun keep the nearest file's list, Yarn merges every file's
+  pub exclude: Vec<RawSetting<Vec<String>>>,
+}
+
+/// A value as written, or why it cannot be read, with the file and key which set it
+#[derive(Clone, Debug)]
+pub struct RawSetting<T> {
+  pub source: String,
+  pub key: String,
+  pub value: Result<T, String>,
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +125,8 @@ pub enum LoadError {
   Read { path: PathBuf, source: DiskIoError },
   #[error("Failed to parse {path}\n\n{reason}")]
   Parse { path: String, reason: String },
+  #[error("Invalid {key} in {path}\n\n{reason}")]
+  InvalidValue { path: String, key: String, reason: String },
 }
 
 #[derive(Debug)]
@@ -165,6 +186,7 @@ impl Default for RegistryConfig {
       helper_keys: vec![],
       withheld_keys: vec![],
       pnpm_keys: false,
+      raw_release_age: RawReleaseAge::default(),
     }
   }
 }

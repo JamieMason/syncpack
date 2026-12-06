@@ -5,6 +5,10 @@ description: High-level summary of changes to syncpack's public API and document
 
 import { Badge } from "@astrojs/starlight/components";
 
+## `update` inherits release age settings from your package manager <Badge text="15.6.0" variant="note" />
+
+[`minimumReleaseAge`](CONFIG_MINIMUM_RELEASE_AGE) is now read from `.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml` or `bunfig.toml` when the rcfile does not set it, and the new [`minimumReleaseAgeExclude`](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) exempts packages from it, also inherited from your package manager. Before, only `pnpm-workspace.yaml` was read, and not the exclude list. An invalid value fails `update` with `Invalid <key> in <source>`.
+
 ## Value groups keep any package.json value the same <Badge text="15.5.0" variant="note" />
 
 [`valueGroups`](CONFIG_VALUE_GROUPS) give the packages they match values which are not versions, such as `author`, `license`, `repository` or `scripts`. [`format --check`](COMMAND_FORMAT) reports a package which does not have them, as `PropertyDiffersFromValueGroup`, `PropertyIsBannedByValueGroup` or `PropertyIsNotInValueGroup`, with the value each property has and should have, and [`format`](COMMAND_FORMAT) writes them. A value group's own [`severity`](CONFIG_VALUE_GROUPS#severity) decides whether `PropertyIsNotInValueGroup` fails `format --check`. Every group which matches a package is applied in order, so broad defaults can be followed by more specific groups.

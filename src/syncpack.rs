@@ -12,6 +12,7 @@ use {
     registry::{
       client::RegistryClient,
       config::{ConfigWarning, RegistryConfig},
+      release_age::ReleaseAgePolicy,
       updates::RegistryUpdates,
     },
     source_patterns::get_source_patterns,
@@ -31,7 +32,7 @@ pub async fn syncpack<D: DiskIo>(
   registry_client: Option<Arc<dyn RegistryClient>>,
 ) -> Result<(Context, Option<RegistryUpdates>), SyncpackError> {
   let ctx = analyse(cli, io, env)?;
-  let registry_updates = fetch_updates(&ctx, registry_client).await;
+  let registry_updates = fetch_updates(&ctx, registry_client).await?;
   let ctx = inspect(ctx, &registry_updates);
   Ok((ctx, registry_updates))
 }
@@ -78,21 +79,25 @@ fn load_registry_config<D: DiskIo>(
 }
 
 /// Fetch updates from the npm registry, if applicable
-async fn fetch_updates(ctx: &Context, registry_client: Option<Arc<dyn RegistryClient>>) -> Option<RegistryUpdates> {
+async fn fetch_updates(ctx: &Context, registry_client: Option<Arc<dyn RegistryClient>>) -> Result<Option<RegistryUpdates>, SyncpackError> {
   if !ctx.config.cli.subcommand.asks_the_registry() {
-    return None;
+    return Ok(None);
   }
-  let registry_client = registry_client?;
+  let Some(registry_client) = registry_client else {
+    return Ok(None);
+  };
+  let release_age =
+    ReleaseAgePolicy::of_project(&ctx.config.rcfile, &ctx.disk, &ctx.registry_config).map_err(SyncpackError::RegistryConfigError)?;
   let registry_updates = RegistryUpdates::fetch(
     &registry_client,
     &ctx.registry_config,
     &ctx.version_groups,
     &ctx.instances,
     ctx.config.rcfile.max_concurrent_requests,
-    ctx.config.rcfile.minimum_release_age,
+    &release_age,
   )
   .await;
-  Some(registry_updates)
+  Ok(Some(registry_updates))
 }
 
 /// Inspect every instance of every dependency within every version group and

@@ -3,7 +3,7 @@
 //! and `pnpm`.
 
 use {
-  super::{ConfigWarning, LoadError, RegistryConfig, YARN_REGISTRY, bunfig, npmrc, pnpm, yarnrc},
+  super::{ConfigWarning, LoadError, RawReleaseAge, RawSetting, RegistryConfig, YARN_REGISTRY, bunfig, npmrc, pnpm, yarnrc},
   crate::{
     disk::{DiskIo, PackageManager},
     env::Env,
@@ -13,6 +13,9 @@ use {
     path::{Component, Path, PathBuf},
   },
 };
+
+const NPM_AGE_KEY: &str = "min-release-age";
+const NPM_EXCLUDE_KEY: &str = "min-release-age-exclude";
 
 /// Read the registry config from the files which this package manager reads
 pub(super) fn load(
@@ -48,18 +51,24 @@ fn load_npm(
     .map(|files| {
       let mut warnings = vec![];
       let mut withheld = vec![];
-      let mut layers: Vec<(&str, BTreeMap<String, String>)> = files
+      let files: Vec<(&str, &str, bool)> = files
         .iter()
         .zip([true, project_trusted])
-        .filter_map(|(file, trusted)| {
-          file.as_ref().map(|(source, text)| {
-            (
-              source.as_str(),
-              npmrc::layer(text, env, trusted, source, Some, &mut warnings, &mut withheld),
-            )
-          })
+        .filter_map(|(file, trusted)| file.as_ref().map(|(source, text)| (source.as_str(), text.as_str(), trusted)))
+        .collect();
+      let mut layers: Vec<(&str, BTreeMap<String, String>)> = files
+        .iter()
+        .map(|(source, text, trusted)| {
+          (
+            *source,
+            npmrc::layer(text, env, *trusted, source, Some, &mut warnings, &mut withheld),
+          )
         })
         .collect();
+      let release_age = match package_manager {
+        PackageManager::Npm => npm_release_age(&files, &layers, env),
+        _ => RawReleaseAge::default(),
+      };
       layers.extend(
         env
           .get_ignore_case("NPM_CONFIG_REGISTRY")
@@ -77,8 +86,36 @@ fn load_npm(
       let (mut config, npm_warnings) = npmrc::derive(&layers);
       warnings.extend(npm_warnings);
       config.withheld_keys = withheld;
+      config.raw_release_age = release_age;
       (config, warnings)
     })
+}
+
+/// The release age settings of the last file in `files` to set each, read from its `layers` entry or its lists
+fn npm_release_age(files: &[(&str, &str, bool)], layers: &[(&str, BTreeMap<String, String>)], env: &Env) -> RawReleaseAge {
+  RawReleaseAge {
+    age: layers.iter().rev().find_map(|(source, values)| {
+      values.get(NPM_AGE_KEY).map(|days| RawSetting {
+        source: source.to_string(),
+        key: NPM_AGE_KEY.to_string(),
+        value: Ok(days.clone()),
+      })
+    }),
+    exclude: files
+      .iter()
+      .rev()
+      .find_map(|(source, text, trusted)| {
+        npmrc::layer_lists(text, env, *trusted)
+          .remove(NPM_EXCLUDE_KEY)
+          .map(|entries| RawSetting {
+            source: source.to_string(),
+            key: NPM_EXCLUDE_KEY.to_string(),
+            value: Ok(entries.into_iter().filter(|entry| !entry.is_empty()).collect()),
+          })
+      })
+      .into_iter()
+      .collect(),
+  }
 }
 
 /// Yarn Berry's layers, nearer winning per key: the home file, each ancestor of `cwd` from the root down, then `cwd`'s own

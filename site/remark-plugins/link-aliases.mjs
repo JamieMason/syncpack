@@ -16,6 +16,7 @@ export function linkAliases() {
     CONFIG_INDENT: '/config/indent/',
     CONFIG_MAX_CONCURRENT_REQUESTS: '/config/max-concurrent-requests/',
     CONFIG_MINIMUM_RELEASE_AGE: '/config/minimum-release-age/',
+    CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE: '/config/minimum-release-age-exclude/',
     CONFIG_SEMVER_GROUPS: '/semver-groups/',
     CONFIG_SORT_AZ: '/config/sort-az/',
     CONFIG_SORT_EXPORTS: '/config/sort-exports/',

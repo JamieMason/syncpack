@@ -7,7 +7,30 @@ sidebar:
 
 When using the [update](COMMAND_UPDATE) command, the minimum age (in minutes) a published version must reach before syncpack will consider it as an available update. Reduces supply chain attack risk by ignoring versions that have been on the registry for less time than the configured window. Most malicious releases are detected and unpublished within an hour.
 
-When this option is omitted from the [rcfile](TERM_RCFILE), syncpack reads `minimumReleaseAge` from the project's `pnpm-workspace.yaml` if present. When neither is set, it defaults to `1440` (one day). Setting `0` disables the filter.
+When this option is omitted from the [rcfile](TERM_RCFILE), syncpack reads the setting from your package manager's config, then defaults to `1440` (one day). Setting `0` disables the filter. Values round up to whole minutes.
+
+Only the detected package manager's files are read, and only values set explicitly there are inherited. Per setting, the first of these wins:
+
+1. The [rcfile](TERM_RCFILE)
+2. The package manager's project file
+3. The package manager's user or global file
+4. `1440`
+
+| Package manager | Key                                         | Unit                                                      | Files                                                                                         |
+| --------------- | ------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| npm             | `min-release-age`                           | days, fractions allowed                                   | project `.npmrc`, then user `.npmrc` (`NPM_CONFIG_USERCONFIG` or `~/.npmrc`)                  |
+| pnpm            | `minimumReleaseAge`                         | minutes                                                   | `pnpm-workspace.yaml`                                                                         |
+| Yarn Berry      | `npmMinimalAgeGate`                         | bare number is minutes, or `ms`, `s`, `m`, `h`, `d`, `w`  | nearest `.yarnrc.yml`: project, its ancestors, then `~/.yarnrc.yml`                           |
+| Bun             | `minimumReleaseAge` under `[install]`       | number is seconds, or a string such as `"3d"`, `"1 week"` | project `bunfig.toml`, then global `$XDG_CONFIG_HOME/.bunfig.toml` or `~/.bunfig.toml`        |
+
+- Bun duration units are `s`/`sec`/`second(s)`, `m`/`min`/`minute(s)`, `h`/`hr`/`hour(s)`, `d`/`day(s)` and `w`/`week(s)`, in lower case.
+- `${VAR}` is expanded only in the user `.npmrc` and in `~/.yarnrc.yml`. It is refused in a project `.yarnrc.yml`, and Bun does not expand variables.
+- Environment variables such as `npm_config_*`, `YARN_NPM_*` and `BUN_CONFIG_*`, the global npmrc, and Yarn's `npmScopes.<scope>.npmMinimalAgeGate` are not read.
+- Yarn classic is not supported.
+- An unknown package manager uses the rcfile or the default only.
+- A very large value in the rcfile or `pnpm-workspace.yaml` filters every version which has a publish time. From `.npmrc`, `.yarnrc.yml` or `bunfig.toml`, a value too large to convert to minutes is invalid.
+
+An invalid value fails [update](COMMAND_UPDATE) with `Invalid <key> in <source>`, where the source is a file path or `rcfile`. A bad inherited value is ignored when the rcfile sets `minimumReleaseAge`. Other commands are unaffected.
 
 ## Default Value
 
@@ -41,6 +64,12 @@ Inherit the value already configured for [pnpm](HREF_PNPM_MINIMUM_RELEASE_AGE) b
 minimumReleaseAge: 1440
 ```
 
+Inherit a three day gate from npm, which counts in days:
+
+```ini title=".npmrc"
+min-release-age=3
+```
+
 ## Registries that send no publish times
 
 A version with no publish time is kept, as its age cannot be checked. GitHub Packages sends no publish times, and neither does GitLab by default. When a package comes back with no publish time for any of its versions, [update](COMMAND_UPDATE) prints one warning for that registry's host, with its port if it has one, before the update table, and prints nothing when `minimumReleaseAge` is `0`:
@@ -50,3 +79,7 @@ A version with no publish time is kept, as its age cannot be checked. GitHub Pac
 ```
 
 Publish times must end in `Z`. A time with an offset, such as `2024-01-15T10:30:00+00:00`, counts as no time for that version, so it is kept without a warning.
+
+## Exempting packages
+
+See [minimumReleaseAgeExclude](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) to exempt packages or versions from this filter.

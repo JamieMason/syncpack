@@ -31,10 +31,19 @@ fn raw_minimum_release_age_captures_user_value() {
 }
 
 #[test]
-fn try_from_falls_back_to_default_when_user_did_not_set() {
-  let raw: RawRcfile = serde_json::from_value(json!({})).unwrap();
+fn raw_minimum_release_age_exclude_captures_entries() {
+  let raw: RawRcfile = serde_json::from_value(json!({ "minimumReleaseAgeExclude": ["foo", "@myorg/*", "bar@1.0.0 || 1.0.1"] })).unwrap();
+  assert_eq!(
+    raw.minimum_release_age_exclude,
+    Some(vec!["foo".to_string(), "@myorg/*".to_string(), "bar@1.0.0 || 1.0.1".to_string()])
+  );
+}
+
+#[test]
+fn try_from_keeps_an_empty_minimum_release_age_exclude_list() {
+  let raw: RawRcfile = serde_json::from_value(json!({ "minimumReleaseAgeExclude": [] })).unwrap();
   let rcfile = Rcfile::try_from(raw).unwrap();
-  assert_eq!(rcfile.minimum_release_age, 1440);
+  assert_eq!(rcfile.minimum_release_age_exclude, Some(vec![]));
 }
 
 #[test]
@@ -42,6 +51,7 @@ fn raw_rcfile_defaults_when_every_key_is_omitted() {
   let raw: RawRcfile = serde_json::from_value(json!({})).unwrap();
   assert!(raw.custom_types.is_empty());
   assert_eq!(raw.indent, None);
+  assert_eq!(raw.minimum_release_age_exclude, None);
   assert!(raw.source.is_empty());
   assert!(!raw.strict);
 }
@@ -50,14 +60,14 @@ fn raw_rcfile_defaults_when_every_key_is_omitted() {
 fn try_from_uses_user_value_when_set() {
   let raw: RawRcfile = serde_json::from_value(json!({ "minimumReleaseAge": 60 })).unwrap();
   let rcfile = Rcfile::try_from(raw).unwrap();
-  assert_eq!(rcfile.minimum_release_age, 60);
+  assert_eq!(rcfile.minimum_release_age, Some(60));
 }
 
 #[test]
 fn try_from_preserves_zero_when_user_disables_filter() {
   let raw: RawRcfile = serde_json::from_value(json!({ "minimumReleaseAge": 0 })).unwrap();
   let rcfile = Rcfile::try_from(raw).unwrap();
-  assert_eq!(rcfile.minimum_release_age, 0);
+  assert_eq!(rcfile.minimum_release_age, Some(0));
 }
 
 #[test]

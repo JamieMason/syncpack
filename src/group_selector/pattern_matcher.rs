@@ -28,9 +28,14 @@ impl PatternMatcher {
   /// - "**-loader" → Suffix("-loader")
   /// - "**/test/**" → Glob(...)
   pub fn from_pattern(pattern: &str) -> Self {
+    Self::try_from_pattern(pattern).expect("invalid glob pattern")
+  }
+
+  /// Like `from_pattern`, but returns an error for an invalid glob instead of panicking.
+  pub fn try_from_pattern(pattern: &str) -> Result<Self, globset::Error> {
     // Exact match (no wildcards)
     if !pattern.contains('*') && !pattern.contains('?') && !pattern.contains('[') {
-      return Self::Exact(pattern.to_string());
+      return Ok(Self::Exact(pattern.to_string()));
     }
 
     // Prefix: "@aws-sdk/**", "foo/**"
@@ -40,7 +45,7 @@ impl PatternMatcher {
       && !prefix.contains('?')
       && !prefix.contains('[')
     {
-      return Self::Prefix(format!("{prefix}/"));
+      return Ok(Self::Prefix(format!("{prefix}/")));
     }
 
     // Suffix: "**-loader", "**/test"
@@ -50,7 +55,7 @@ impl PatternMatcher {
       && !suffix.contains('?')
       && !suffix.contains('[')
     {
-      return Self::Suffix(suffix.to_string());
+      return Ok(Self::Suffix(suffix.to_string()));
     }
     if let Some(suffix) = pattern.strip_prefix("**")
       && !suffix.is_empty()
@@ -58,11 +63,11 @@ impl PatternMatcher {
       && !suffix.contains('?')
       && !suffix.contains('[')
     {
-      return Self::Suffix(suffix.to_string());
+      return Ok(Self::Suffix(suffix.to_string()));
     }
 
     // Complex glob fallback
-    Self::Glob(Glob::new(pattern).expect("invalid glob pattern").compile_matcher())
+    Glob::new(pattern).map(|glob| Self::Glob(glob.compile_matcher()))
   }
 
   /// Check if a value matches this pattern.

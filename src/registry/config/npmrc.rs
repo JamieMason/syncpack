@@ -25,6 +25,43 @@ const PASSWORD: GeneralPurpose = GeneralPurpose::new(
 
 /// Every `key=value` before the first `[section]`, decoded as npm's ini parser does; unreadable lines are skipped
 pub fn parse(text: &str) -> BTreeMap<String, String> {
+  pairs(text).collect()
+}
+
+/// Every key as a list, as npm's ini parser reads `key[]=value`: a repeated plain key replaces a value, a `[]` key or one already a
+/// list appends to it
+pub fn parse_lists(text: &str) -> BTreeMap<String, Vec<String>> {
+  pairs(text)
+    .fold(BTreeMap::<String, (bool, Vec<String>)>::new(), |mut lists, (key, value)| {
+      let (key, bracketed) = match key.strip_suffix("[]").filter(|name| !name.is_empty()) {
+        Some(name) => (name.to_string(), true),
+        None => (key, false),
+      };
+      let (is_list, values) = lists.entry(key).or_default();
+      match bracketed || *is_list {
+        true => {
+          *is_list = true;
+          values.push(value);
+        }
+        false => *values = vec![value],
+      }
+      lists
+    })
+    .into_iter()
+    .map(|(key, (_, values))| (key, values))
+    .collect()
+}
+
+/// `parse_lists`, with `${}` expanded only when the file is trusted, as `layer` does
+pub(crate) fn layer_lists(text: &str, env: &Env, trusted: bool) -> BTreeMap<String, Vec<String>> {
+  let env = trusted.then_some(env);
+  parse_lists(text)
+    .into_iter()
+    .map(|(key, values)| (key, values.iter().map(|value| substitute(value, env)).collect()))
+    .collect()
+}
+
+fn pairs(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
   text
     .strip_prefix('\u{feff}')
     .unwrap_or(text)
@@ -34,7 +71,6 @@ pub fn parse(text: &str) -> BTreeMap<String, String> {
     .filter_map(|line| line.split_once('='))
     .filter(|(key, _)| !key.is_empty())
     .map(|(key, value)| (decode(key), decode(value)))
-    .collect()
 }
 
 /// Merges `(source, parsed)` layers so later layers win per key, then reads routes and auth from the result

@@ -6,14 +6,15 @@ use {
   crate::{
     env::Env,
     registry::config::{
-      Auth, AuthEntry, ConfigWarning, JSR_REGISTRY, MatchRule, RegistryConfig, Route, ScopeRoute, YARN_REGISTRY, registry_keys, trim_slash,
+      Auth, AuthEntry, ConfigWarning, JSR_REGISTRY, MatchRule, RawReleaseAge, RawSetting, RegistryConfig, Route, ScopeRoute, YARN_REGISTRY,
+      registry_keys, trim_slash,
     },
   },
   base64::{Engine, engine::general_purpose::STANDARD},
   reqwest::Url,
   serde::{
     Deserialize, Deserializer,
-    de::{Error as _, MapAccess, Visitor},
+    de::{DeserializeOwned, Error as _, MapAccess, Visitor},
   },
   std::{
     collections::{BTreeMap, BTreeSet},
@@ -39,8 +40,30 @@ struct Settings {
   npm_registries: BTreeMap<String, Settings>,
 }
 
+/// Read apart from `Settings`, so a value of the wrong type fails only `update`; set even when null
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct AgeGate {
+  #[serde(deserialize_with = "present")]
+  npm_minimal_age_gate: Option<Option<String>>,
+}
+
+/// Read apart from `Settings`, so a value of the wrong type fails only `update`; set even when null
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", bound = "T: Deserialize<'de> + Default")]
+struct Preapproved<T> {
+  #[serde(deserialize_with = "present")]
+  npm_preapproved_packages: Option<Option<Vec<T>>>,
+}
+
 /// A file's source with its settings, and whether it is the user's own
 type Layer<'a> = (&'a str, Settings, bool);
+
+/// A file's source and text, and whether it is the user's own
+type File<'a> = (&'a str, &'a str, bool);
+
+const AGE_GATE: &str = "npmMinimalAgeGate";
+const PREAPPROVED: &str = "npmPreapprovedPackages";
 
 /// Auth, where it came from, the key that set it, and whether that source is the user's own
 type Credential<'a> = (Auth, &'a str, String, bool);
@@ -120,7 +143,7 @@ impl Level<'_> {
 }
 
 /// Merges `(source, text, trusted)` layers, lowest first, so the closest layer wins per key, then reads routes and auth from the result
-pub fn derive(layers: &[(&str, &str, bool)], env: &Env) -> Result<(RegistryConfig, Vec<ConfigWarning>), (String, String)> {
+pub fn derive(layers: &[File], env: &Env) -> Result<(RegistryConfig, Vec<ConfigWarning>), (String, String)> {
   layers
     .iter()
     .map(|(source, text, trusted)| {
@@ -129,7 +152,86 @@ pub fn derive(layers: &[(&str, &str, bool)], env: &Env) -> Result<(RegistryConfi
         .map_err(|reason| (source.to_string(), reason))
     })
     .collect::<Result<Vec<_>, _>>()
-    .map(|layers| Rc { layers, env }.config())
+    .map(|parsed| {
+      let (mut config, warnings) = Rc { layers: parsed, env }.config();
+      config.raw_release_age = release_age(layers, env);
+      (config, warnings)
+    })
+}
+
+/// The nearest file's age gate, and every file's preapproved list, farthest first, as Yarn concatenates them
+fn release_age(files: &[File], env: &Env) -> RawReleaseAge {
+  RawReleaseAge {
+    age: files.iter().rev().find_map(|file| age_gate(file, env)),
+    exclude: files.iter().filter_map(|file| preapproved(file, env)).collect(),
+  }
+}
+
+fn age_gate(&(source, text, trusted): &File, env: &Env) -> Option<RawSetting<String>> {
+  let value = match read_alone::<AgeGate>(text) {
+    Some(AgeGate { npm_minimal_age_gate }) => npm_minimal_age_gate.map(|gate| gate.ok_or_else(|| "must not be empty".to_string())),
+    None => Some(Err("must be a duration, not a list or map".to_string())),
+  };
+  value.map(|value| RawSetting {
+    source: source.to_string(),
+    key: AGE_GATE.to_string(),
+    value: value.and_then(|gate| read_text(&gate, trusted, env)),
+  })
+}
+
+fn preapproved(&(source, text, trusted): &File, env: &Env) -> Option<RawSetting<Vec<String>>> {
+  let not_a_list = || "must be a list of package names".to_string();
+  let value = match read_alone::<Preapproved<String>>(text) {
+    Some(Preapproved { npm_preapproved_packages }) => npm_preapproved_packages.map(|entries| entries.ok_or_else(not_a_list)),
+    None => Some(Err(not_a_list())),
+  };
+  value.map(|value| RawSetting {
+    source: source.to_string(),
+    key: PREAPPROVED.to_string(),
+    value: value
+      .and_then(|entries| match has_null_entry(text, &entries) {
+        true => Err("has an empty entry".to_string()),
+        false => Ok(entries),
+      })
+      .and_then(|entries| {
+        entries
+          .iter()
+          .map(|entry| read_text(entry, trusted, env))
+          .filter(|entry| !entry.as_ref().is_ok_and(String::is_empty))
+          .collect()
+      }),
+  })
+}
+
+/// A bare `-` reads as empty text but is null to Yarn, while `- null` and `- ~` stay text under its failsafe schema
+fn has_null_entry(text: &str, entries: &[String]) -> bool {
+  read_alone::<Preapproved<Option<String>>>(text)
+    .and_then(|preapproved| preapproved.npm_preapproved_packages.flatten())
+    .is_some_and(|nullable| {
+      nullable
+        .iter()
+        .zip(entries)
+        .any(|(nullable, entry)| nullable.is_none() && entry.is_empty())
+    })
+}
+
+/// `None` when the one key `T` reads holds the wrong type, as `parse` has already checked the rest of the file
+fn read_alone<T: DeserializeOwned + Default>(text: &str) -> Option<T> {
+  yaml_serde::from_str::<Option<T>>(without_bom(text))
+    .ok()
+    .map(Option::unwrap_or_default)
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<Option<T>>, D::Error> {
+  Option::<T>::deserialize(deserializer).map(Some)
+}
+
+/// The text expanded, unless a file other than the user's own names a variable in it
+fn read_text(value: &str, trusted: bool, env: &Env) -> Result<String, String> {
+  match !trusted && holds_variable(value) {
+    true => Err(UNEXPANDED.to_string()),
+    false => expand(value, env),
+  }
 }
 
 /// Yarn's `${}` expansion: `${NAME}` must be set, `${NAME:-fallback}` also replaces an empty value and `${NAME-fallback}` only an unset one
@@ -167,8 +269,7 @@ fn expand(input: &str, env: &Env) -> Result<String, String> {
 
 /// Never quotes the text in an error, as it may hold a token; null text, such as only comments, has no settings
 fn parse(text: &str) -> Result<Settings, String> {
-  // Yarn's YAML parser ignores a leading byte order mark
-  let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+  let text = without_bom(text);
   // Checked whole first, so a key repeated where Settings skips it still fails as it does in Yarn
   yaml_serde::from_str::<yaml_serde::Value>(text)
     .and_then(|_| yaml_serde::from_str::<Option<Settings>>(text))
@@ -180,6 +281,11 @@ fn parse(text: &str) -> Result<Settings, String> {
         .unwrap_or_default();
       format!("It is not valid YAML, repeats a key, leaves a setting Yarn reads empty, or has a list or map where Yarn expects text{at}")
     })
+}
+
+/// Yarn's YAML parser ignores a leading byte order mark
+fn without_bom(text: &str) -> &str {
+  text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 /// Yarn rejects a read key left empty, so it never falls through to a lower layer or a default
@@ -432,14 +538,9 @@ impl<'a> Rc<'a> {
 
   /// The expanded text of `key` from the closest layer that sets it, or why it is not read, with its source and whether it is trusted
   fn get(&self, level: Level, key: &Key) -> Option<(Result<String, String>, &str, bool)> {
-    self.find(level, key).map(|found| {
-      let (value, source, trusted) = found;
-      let text = match Self::is_refused(&found) {
-        true => Err(UNEXPANDED.to_string()),
-        false => expand(value, self.env),
-      };
-      (text, source, trusted)
-    })
+    self
+      .find(level, key)
+      .map(|(value, source, trusted)| (read_text(value, trusted, self.env), source, trusted))
   }
 
   /// The source of a credential at the level which a file other than the user's own names by variable

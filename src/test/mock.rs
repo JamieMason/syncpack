@@ -6,7 +6,7 @@ use {
     dependency::DependencyType,
     disk::{Disk, File, YamlFile, detect_formatting, empty_yaml_file, parse_yaml_file},
     rcfile::Rcfile,
-    registry::{client::RegistryClient, updates::RegistryUpdates},
+    registry::{client::RegistryClient, release_age::ReleaseAgePolicy, updates::RegistryUpdates},
     sources::Sources,
   },
   log::LevelFilter,
@@ -130,7 +130,7 @@ pub async fn context_with_registry_updates(
     &ctx.version_groups,
     &ctx.instances,
     ctx.config.rcfile.max_concurrent_requests,
-    ctx.config.rcfile.minimum_release_age,
+    &ReleaseAgePolicy::of_project(&ctx.config.rcfile, &ctx.disk, &ctx.registry_config).expect("release age policy is valid"),
   )
   .await;
   (ctx, updates)

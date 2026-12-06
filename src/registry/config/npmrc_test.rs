@@ -758,3 +758,40 @@ fn route_accepts_a_url_without_a_placeholder_with_the_credentials_it_holds() {
   let (found, _) = route("https://r.example/\\${ID}/", "project-rc", "registry");
   assert!(invalid(&found).is_none(), "an escaped placeholder is literal text");
 }
+
+mod lists {
+  use crate::registry::config::npmrc::parse_lists;
+
+  fn list_of(text: &str, key: &str) -> Option<Vec<String>> {
+    parse_lists(text).get(key).cloned()
+  }
+
+  fn strings(items: &[&str]) -> Option<Vec<String>> {
+    Some(items.iter().map(|s| s.to_string()).collect())
+  }
+
+  #[test]
+  fn bracket_keys_collect_every_value_in_order() {
+    assert_eq!(list_of("k[]=a\nk[]=b\nk[]=c\n", "k"), strings(&["a", "b", "c"]));
+  }
+
+  #[test]
+  fn a_repeated_plain_key_keeps_the_last_value() {
+    assert_eq!(list_of("k=a\nk=b\n", "k"), strings(&["b"]));
+  }
+
+  #[test]
+  fn a_plain_key_then_bracket_keys_form_one_list() {
+    assert_eq!(list_of("k=a\nk[]=b\n", "k"), strings(&["a", "b"]));
+  }
+
+  #[test]
+  fn bracket_keys_then_a_plain_key_form_one_list() {
+    assert_eq!(list_of("k[]=a\nk=b\n", "k"), strings(&["a", "b"]));
+  }
+
+  #[test]
+  fn an_absent_key_has_no_list() {
+    assert_eq!(list_of("other[]=a\n", "k"), None);
+  }
+}

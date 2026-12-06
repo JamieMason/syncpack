@@ -322,3 +322,17 @@ fn a_project_yarnrc_cannot_send_an_environment_variable_to_the_registry_it_names
   assert!(line.contains("YARN_NPM_REGISTRY_SERVER"), "{stderr}");
   assert_eq!(code, Some(1), "{stderr}");
 }
+
+#[test]
+fn an_invalid_release_age_setting_fails_update_with_exit_code_1_naming_the_key_and_file() {
+  let workspace = Workspace::with_files(
+    "invalid-release-age",
+    &[(".npmrc", "min-release-age=abc\n"), ("package-lock.json", "{}")],
+  );
+
+  let (code, stderr) = workspace.update();
+
+  assert_eq!(code, Some(1), "{stderr}");
+  assert!(stderr.contains("Invalid min-release-age in"), "{stderr}");
+  assert!(stderr.contains(".npmrc"), "{stderr}");
+}

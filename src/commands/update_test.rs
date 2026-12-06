@@ -4,7 +4,10 @@ use {
     test::{builder::TestBuilder, mock_tui::MockTui},
   },
   serde_json::json,
-  std::collections::HashMap,
+  std::{
+    collections::HashMap,
+    time::{SystemTime, UNIX_EPOCH},
+  },
 };
 
 /// `2024-01-15T00:00:00Z` in Unix seconds — used as the frozen `now`
@@ -21,8 +24,36 @@ fn home_file(name: &str) -> String {
   std::path::Path::new(home_dir()).join(name).display().to_string()
 }
 
+fn pnpm_workspace_path() -> String {
+  TestBuilder::root().join("pnpm-workspace.yaml").display().to_string()
+}
+
 fn times(pairs: &[(&str, &str)]) -> HashMap<String, String> {
   pairs.iter().map(|(v, t)| (v.to_string(), t.to_string())).collect()
+}
+
+/// An RFC 3339 timestamp for `minutes_ago`
+fn published(minutes_ago: u64) -> String {
+  let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+  let seconds = now - (minutes_ago as i64) * 60;
+  let days = seconds.div_euclid(86_400);
+  let rest = seconds.rem_euclid(86_400);
+  // Howard Hinnant's civil-from-days
+  let z = days + 719_468;
+  let era = z.div_euclid(146_097);
+  let doe = z.rem_euclid(146_097);
+  let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  let mp = (5 * doy + 2) / 153;
+  let day = doy - (153 * mp + 2) / 5 + 1;
+  let month = if mp < 10 { mp + 3 } else { mp - 9 };
+  let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+  format!(
+    "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+    rest / 3_600,
+    rest % 3_600 / 60,
+    rest % 60
+  )
 }
 
 #[tokio::test]
@@ -2109,6 +2140,144 @@ mod failure_output {
   }
 }
 
+/// Which `minimumReleaseAge` `update` applies, from the rcfile, `pnpm-workspace.yaml` or the default of one day
+mod effective_release_age {
+  use {
+    super::{pnpm_workspace_path, published},
+    crate::test::builder::TestBuilder,
+    serde_json::{Value, json},
+    std::collections::HashMap,
+  };
+
+  /// `foo` is on 1.0.0 and has 1.0.1, which was published `minutes_ago`
+  fn project(minutes_ago: u64) -> TestBuilder {
+    TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}))
+      .with_registry_updates(json!({"foo": ["1.0.0", "1.0.1"]}))
+      .with_registry_times(
+        "foo",
+        HashMap::from([
+          ("1.0.0".to_string(), "2000-01-01T00:00:00Z".to_string()),
+          ("1.0.1".to_string(), published(minutes_ago)),
+        ]),
+      )
+  }
+
+  const TWO_HOURS: u64 = 120;
+  const TEN_MINUTES: u64 = 10;
+
+  /// Whether 1.0.1 survived the release age filter
+  async fn offers_new_version(builder: TestBuilder) -> bool {
+    let (_, updates) = builder.run_with_updates().await;
+    let updates = updates.expect("update fetches updates");
+    updates.updates_by_internal_name["foo"].iter().any(|s| s.get_raw() == "1.0.1")
+  }
+
+  fn pnpm_workspace(value: Value) -> String {
+    format!("minimumReleaseAge: {value}\n")
+  }
+
+  #[tokio::test]
+  async fn an_enormous_rcfile_age_filters_every_timed_version() {
+    let builder = project(2 * 24 * 60).with_config(json!({"minimumReleaseAge": 18446744073709551615u64}));
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn an_enormous_pnpm_workspace_age_filters_every_timed_version() {
+    let builder = project(2 * 24 * 60)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_workspace(json!(18446744073709551615u64)));
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn pnpm_workspace_value_applies_when_the_rcfile_has_none() {
+    let kept = project(TWO_HOURS)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_workspace(json!(60)));
+    assert!(offers_new_version(kept).await, "120 minutes old passes a 60 minute age");
+
+    let filtered = project(TEN_MINUTES)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_workspace(json!(60)));
+    assert!(!offers_new_version(filtered).await, "10 minutes old fails a 60 minute age");
+  }
+
+  #[tokio::test]
+  async fn rcfile_zero_beats_the_pnpm_workspace_value() {
+    let builder = project(TEN_MINUTES)
+      .with_config(json!({"minimumReleaseAge": 0}))
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_workspace(json!(60)));
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn rcfile_value_beats_the_pnpm_workspace_value() {
+    let builder = project(TWO_HOURS)
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_workspace(json!(1440)));
+    assert!(
+      offers_new_version(builder).await,
+      "the rcfile's 60 minutes applies, not pnpm's 1440"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_pnpm_workspace_value_which_is_not_a_whole_number_of_minutes_fails_update() {
+    for value in ["\"60\"", "-60", "60.5", "true", "[1]", "1e3"] {
+      let builder = project(TWO_HOURS)
+        .with_pnpm_package_manager()
+        .with_text_file("pnpm-workspace.yaml", &format!("minimumReleaseAge: {value}\n"));
+      let Err(error) = builder.try_run_with_updates().await else {
+        panic!("{value}: update should fail");
+      };
+      let message = error.to_string();
+      assert!(message.contains("Invalid minimumReleaseAge in"), "{value}: {message}");
+      assert!(message.contains(&pnpm_workspace_path()), "{value}: {message}");
+      assert!(
+        message.contains("must be a whole number of minutes, 0 or more"),
+        "{value}: {message}"
+      );
+      assert!(!message.contains("Failed to parse"), "{value}: {message}");
+    }
+  }
+
+  #[tokio::test]
+  async fn an_invalid_pnpm_workspace_value_is_ignored_when_the_rcfile_sets_the_age() {
+    let builder = project(TWO_HOURS)
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", "minimumReleaseAge: abc\n");
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn a_null_pnpm_workspace_value_is_treated_as_absent() {
+    let builder = project(TWO_HOURS)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", "minimumReleaseAge: null\n");
+    assert!(!offers_new_version(builder).await, "falls back to 1440");
+  }
+
+  #[tokio::test]
+  async fn pnpm_without_a_release_age_uses_one_day() {
+    let builder = project(TWO_HOURS)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", "packages:\n  - 'packages/*'\n");
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn no_release_age_anywhere_uses_one_day() {
+    assert!(!offers_new_version(project(TWO_HOURS)).await);
+    let old = project(60 * 48);
+    assert!(offers_new_version(old).await, "two days old passes the default");
+  }
+}
+
 /// What `update` says about registries which send no publish times, so `minimumReleaseAge` cannot be applied
 mod untimed_host_lines {
   use {
@@ -2199,5 +2368,1119 @@ mod untimed_host_lines {
 
     assert!(result.is_ok(), "{:?}", result.err());
     assert!(log.contains(&warning(NPM_HOST)), "{log:?}");
+  }
+}
+
+mod release_age_exclude {
+  use {
+    super::{pnpm_workspace_path, published},
+    crate::test::builder::TestBuilder,
+    serde_json::{Value, json},
+    std::collections::HashMap,
+  };
+
+  fn recent_times() -> HashMap<String, String> {
+    HashMap::from([
+      ("1.0.0".to_string(), "2000-01-01T00:00:00Z".to_string()),
+      ("1.0.1".to_string(), published(10)),
+      ("1.0.2".to_string(), published(10)),
+    ])
+  }
+
+  /// `name` is a dependency of `a` on 1.0.0 and has 1.0.1 and 1.0.2, both published ten minutes ago
+  fn project_of(name: &str, specifier: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {name: specifier}}))
+      .with_registry_updates(json!({name: ["1.0.0", "1.0.1", "1.0.2"]}))
+      .with_registry_times(name, recent_times())
+  }
+
+  fn project() -> TestBuilder {
+    project_of("foo", "^1.0.0")
+  }
+
+  /// The versions of `name` which survived the release age filter
+  async fn offered(builder: TestBuilder, name: &str) -> Vec<String> {
+    let (_, updates) = builder.run_with_updates().await;
+    let updates = updates.expect("update fetches updates");
+    let mut offered: Vec<String> = updates.updates_by_internal_name[name]
+      .iter()
+      .map(|s| s.get_raw().to_string())
+      .filter(|raw| raw != "1.0.0")
+      .collect();
+    offered.sort();
+    offered
+  }
+
+  fn versions(list: &[&str]) -> Vec<String> {
+    list.iter().map(|v| v.to_string()).collect()
+  }
+
+  fn exclude(entries: Value) -> Value {
+    json!({"minimumReleaseAgeExclude": entries})
+  }
+
+  fn pnpm_exclude(entries: &str) -> String {
+    format!("minimumReleaseAgeExclude:\n{entries}")
+  }
+
+  async fn failure_message(builder: TestBuilder) -> String {
+    let Err(error) = builder.try_run_with_updates().await else {
+      panic!("update should fail");
+    };
+    let message = error.to_string();
+    assert!(!message.contains("not recognised"), "the key must be known: {message}");
+    message
+  }
+
+  #[tokio::test]
+  async fn without_an_exclude_recent_versions_are_filtered() {
+    assert_eq!(offered(project(), "foo").await, versions(&[]));
+  }
+
+  #[tokio::test]
+  async fn an_excluded_name_skips_the_age_filter() {
+    let builder = project().with_config(exclude(json!(["foo"])));
+    assert_eq!(offered(builder, "foo").await, versions(&["1.0.1", "1.0.2"]));
+  }
+
+  #[tokio::test]
+  async fn a_name_which_is_not_excluded_stays_filtered() {
+    let builder = project().with_config(exclude(json!(["bar"])));
+    assert_eq!(offered(builder, "foo").await, versions(&[]));
+  }
+
+  #[tokio::test]
+  async fn an_exact_version_exempts_only_that_version() {
+    let builder = project().with_config(exclude(json!(["foo@1.0.1"])));
+    assert_eq!(offered(builder, "foo").await, versions(&["1.0.1"]));
+  }
+
+  #[tokio::test]
+  async fn an_alias_is_matched_by_the_package_it_is_requested_as() {
+    let by_real_name = project_of("foo", "npm:@jsr/real@^1.0.0").with_config(exclude(json!(["@jsr/real"])));
+    assert_eq!(offered(by_real_name, "foo").await, versions(&["1.0.1", "1.0.2"]));
+
+    let by_alias = project_of("foo", "npm:@jsr/real@^1.0.0").with_config(exclude(json!(["foo"])));
+    assert_eq!(offered(by_alias, "foo").await, versions(&[]));
+  }
+
+  #[tokio::test]
+  async fn pnpm_workspace_list_applies_when_the_rcfile_has_none() {
+    let builder = project()
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_exclude("  - foo\n"));
+    assert_eq!(offered(builder, "foo").await, versions(&["1.0.1", "1.0.2"]));
+  }
+
+  #[tokio::test]
+  async fn an_empty_rcfile_list_overrides_the_pnpm_workspace_list() {
+    let builder = project()
+      .with_config(exclude(json!([])))
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_exclude("  - foo\n"));
+    assert_eq!(offered(builder, "foo").await, versions(&[]));
+  }
+
+  #[tokio::test]
+  async fn a_non_empty_rcfile_list_replaces_the_pnpm_workspace_list() {
+    let builder = project()
+      .with_config(exclude(json!(["bar"])))
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_exclude("  - foo\n"));
+    assert_eq!(offered(builder, "foo").await, versions(&[]));
+  }
+
+  #[tokio::test]
+  async fn an_invalid_rcfile_entry_fails_update_naming_the_rcfile_and_key() {
+    let message = failure_message(project().with_config(exclude(json!(["["])))).await;
+    assert!(message.contains("Invalid minimumReleaseAgeExclude in rcfile"), "{message}");
+    assert!(!message.contains("Failed to parse"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn an_invalid_pnpm_workspace_entry_fails_update_naming_the_file_and_key() {
+    let builder = project()
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", &pnpm_exclude("  - '['\n"));
+    let message = failure_message(builder).await;
+    assert!(message.contains("minimumReleaseAgeExclude"), "{message}");
+    assert!(message.contains(&pnpm_workspace_path()), "{message}");
+    assert!(!message.contains("Failed to parse"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn a_null_pnpm_workspace_exclude_is_treated_as_absent() {
+    let builder = project()
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", "minimumReleaseAgeExclude:\n  # - foo\n");
+    assert_eq!(offered(builder, "foo").await, versions(&[]));
+  }
+
+  #[tokio::test]
+  async fn a_pnpm_workspace_exclude_which_is_not_a_list_of_strings_fails_update() {
+    for yaml in [
+      "minimumReleaseAgeExclude: foo\n",
+      "minimumReleaseAgeExclude:\n  - 1\n",
+      "minimumReleaseAgeExclude:\n  key: value\n",
+    ] {
+      let builder = project().with_pnpm_package_manager().with_text_file("pnpm-workspace.yaml", yaml);
+      let message = failure_message(builder).await;
+      assert!(message.contains("minimumReleaseAgeExclude"), "{yaml:?}: {message}");
+      assert!(message.contains(&pnpm_workspace_path()), "{yaml:?}: {message}");
+      assert!(message.contains("must be a list of strings"), "{yaml:?}: {message}");
+    }
+  }
+}
+
+/// Only `update` asks the registry, so only `update` fails on a release age setting it cannot use
+mod invalid_release_age_outside_update {
+  use {crate::test::builder::TestBuilder, serde_json::json};
+
+  /// `foo` has an update, so a registry client exists for every command
+  fn project(subcommand: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}))
+      .with_registry_updates(json!({"foo": ["1.0.0", "1.0.1"]}))
+      .with_subcommand(subcommand)
+  }
+
+  fn invalid_settings(subcommand: &str) -> Vec<(&'static str, TestBuilder)> {
+    let pnpm = || project(subcommand).with_pnpm_package_manager();
+    vec![
+      ("pnpm age", pnpm().with_text_file("pnpm-workspace.yaml", "minimumReleaseAge: abc\n")),
+      (
+        "pnpm exclude",
+        pnpm().with_text_file("pnpm-workspace.yaml", "minimumReleaseAgeExclude:\n  - '['\n"),
+      ),
+      (
+        "rcfile exclude",
+        project(subcommand).with_config(json!({"minimumReleaseAgeExclude": ["["]})),
+      ),
+      (
+        "npmrc age",
+        project(subcommand)
+          .with_npm_package_manager()
+          .with_text_file(".npmrc", "min-release-age=abc\n"),
+      ),
+      (
+        "npmrc exclude",
+        project(subcommand)
+          .with_npm_package_manager()
+          .with_text_file(".npmrc", "min-release-age-exclude[]=[\n"),
+      ),
+      (
+        "yarnrc age",
+        project(subcommand)
+          .with_yarn_package_manager()
+          .with_text_file(".yarnrc.yml", "npmMinimalAgeGate: abc\n"),
+      ),
+      (
+        "bunfig age",
+        project(subcommand)
+          .with_bun_package_manager()
+          .with_text_file("bunfig.toml", "[install]\nminimumReleaseAge = \"abc\"\n"),
+      ),
+    ]
+  }
+
+  #[tokio::test]
+  async fn commands_which_do_not_ask_the_registry_ignore_an_invalid_release_age_setting() {
+    for subcommand in ["lint", "fix", "format", "list", "json"] {
+      for (label, builder) in invalid_settings(subcommand) {
+        let run = builder.run_command().await;
+        if let Err(error) = run.result {
+          panic!("{subcommand} with an invalid {label} should not fail: {error}");
+        }
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn update_fails_on_every_one_of_those_settings() {
+    for (label, builder) in invalid_settings("update") {
+      assert!(
+        builder.try_run_with_updates().await.is_err(),
+        "update with an invalid {label} should fail"
+      );
+    }
+  }
+}
+
+/// `min-release-age` and `min-release-age-exclude` in the user and project `.npmrc`, read when the package manager is npm
+mod npmrc_release_age {
+  use {
+    super::{home_dir, home_file, published},
+    crate::{env::Env, test::builder::TestBuilder},
+    serde_json::json,
+    std::collections::HashMap,
+  };
+
+  /// `foo` is on 1.0.0 and has 1.0.1, which was published `minutes_ago`; the package manager is npm
+  fn project(minutes_ago: u64) -> TestBuilder {
+    TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}))
+      .with_registry_updates(json!({"foo": ["1.0.0", "1.0.1"]}))
+      .with_registry_times(
+        "foo",
+        HashMap::from([
+          ("1.0.0".to_string(), "2000-01-01T00:00:00Z".to_string()),
+          ("1.0.1".to_string(), published(minutes_ago)),
+        ]),
+      )
+      .with_npm_package_manager()
+  }
+
+  fn with_user_npmrc(builder: TestBuilder, contents: &str) -> TestBuilder {
+    builder
+      .with_env(Env::from_pairs("linux", [("HOME", home_dir())]))
+      .with_text_file(home_file(".npmrc"), contents)
+  }
+
+  async fn offers_new_version(builder: TestBuilder) -> bool {
+    let (_, updates) = builder.run_with_updates().await;
+    let updates = updates.expect("update fetches updates");
+    updates.updates_by_internal_name["foo"].iter().any(|s| s.get_raw() == "1.0.1")
+  }
+
+  async fn failure_message(builder: TestBuilder) -> String {
+    let Err(error) = builder.try_run_with_updates().await else {
+      panic!("update should fail");
+    };
+    error.to_string()
+  }
+
+  /// About three minutes
+  const SHORT: &str = "min-release-age=0.0014\n";
+
+  #[tokio::test]
+  async fn project_npmrc_age_is_applied() {
+    assert!(offers_new_version(project(10).with_text_file(".npmrc", SHORT)).await);
+    let long = project(10).with_text_file(".npmrc", "min-release-age=1\n");
+    assert!(!offers_new_version(long).await);
+  }
+
+  #[tokio::test]
+  async fn user_npmrc_age_is_applied() {
+    assert!(offers_new_version(with_user_npmrc(project(10), SHORT)).await);
+  }
+
+  #[tokio::test]
+  async fn project_npmrc_age_beats_the_user_npmrc_age() {
+    let builder = with_user_npmrc(project(120), "min-release-age=1\n").with_text_file(".npmrc", SHORT);
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn rcfile_age_beats_the_npmrc_age() {
+    let builder = project(120)
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_text_file(".npmrc", "min-release-age=1\n");
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn an_empty_npmrc_exclude_entry_is_skipped_without_exempting_anything() {
+    let builder = project(10).with_text_file(".npmrc", "min-release-age-exclude[]=\n");
+    assert!(!offers_new_version(builder).await);
+    let with_named = project(10).with_text_file(".npmrc", "min-release-age-exclude[]=\nmin-release-age-exclude[]=foo\n");
+    assert!(offers_new_version(with_named).await);
+  }
+
+  #[tokio::test]
+  async fn only_npm_reads_the_npmrc_release_age() {
+    let npmrc = "min-release-age=0\n";
+    assert!(offers_new_version(project(10).with_text_file(".npmrc", npmrc)).await);
+    let others = [
+      project(10).with_unknown_package_manager(),
+      project(10).with_bun_package_manager(),
+      project(10).with_yarn_package_manager(),
+      project(10).with_pnpm_package_manager(),
+    ];
+    for builder in others {
+      assert!(!offers_new_version(builder.with_text_file(".npmrc", npmrc)).await);
+    }
+    let unknown = with_user_npmrc(project(10).with_unknown_package_manager(), npmrc);
+    assert!(!offers_new_version(unknown).await);
+  }
+
+  #[tokio::test]
+  async fn only_npm_reads_the_npmrc_exclude_list() {
+    let npmrc = "min-release-age-exclude[]=foo\n";
+    assert!(offers_new_version(project(10).with_text_file(".npmrc", npmrc)).await);
+    let others = [
+      project(10).with_unknown_package_manager(),
+      project(10).with_bun_package_manager(),
+      project(10).with_yarn_package_manager(),
+    ];
+    for builder in others {
+      assert!(!offers_new_version(builder.with_text_file(".npmrc", npmrc)).await);
+    }
+    let unknown = with_user_npmrc(project(10).with_unknown_package_manager(), npmrc);
+    assert!(!offers_new_version(unknown).await);
+  }
+
+  #[tokio::test]
+  async fn a_project_exclude_list_exempts_the_named_package() {
+    let builder = project(10).with_text_file(".npmrc", "min-release-age-exclude[]=foo\n");
+    assert!(offers_new_version(builder).await);
+    let other = project(10).with_text_file(".npmrc", "min-release-age-exclude[]=bar\nmin-release-age-exclude[]=baz\n");
+    assert!(!offers_new_version(other).await);
+    let second = project(10).with_text_file(".npmrc", "min-release-age-exclude[]=bar\nmin-release-age-exclude[]=foo\n");
+    assert!(offers_new_version(second).await);
+  }
+
+  #[tokio::test]
+  async fn a_plain_exclude_key_names_one_package() {
+    let builder = project(10).with_text_file(".npmrc", "min-release-age-exclude=foo\n");
+    assert!(offers_new_version(builder).await);
+    let other = project(10).with_text_file(".npmrc", "min-release-age-exclude=bar\n");
+    assert!(!offers_new_version(other).await);
+  }
+
+  #[tokio::test]
+  async fn the_user_npmrc_is_read_from_npm_config_userconfig() {
+    let with_env = |builder: TestBuilder| {
+      builder.with_env(Env::from_pairs(
+        "linux",
+        [("HOME", home_dir()), ("NPM_CONFIG_USERCONFIG", "elsewhere.npmrc")],
+      ))
+    };
+    let age = with_env(project(10)).with_text_file("elsewhere.npmrc", SHORT);
+    assert!(offers_new_version(age).await, "age");
+    let exclude = with_env(project(10)).with_text_file("elsewhere.npmrc", "min-release-age-exclude[]=foo\n");
+    assert!(offers_new_version(exclude).await, "exclude");
+    let decoy = with_env(project(10)).with_text_file(home_file(".npmrc"), "min-release-age=0\n");
+    assert!(!offers_new_version(decoy).await, "the home .npmrc is not read");
+  }
+
+  #[tokio::test]
+  async fn a_user_exclude_list_applies_when_the_project_has_none() {
+    let builder = with_user_npmrc(project(10), "min-release-age-exclude[]=foo\n");
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn a_project_exclude_list_replaces_the_user_list() {
+    let builder =
+      with_user_npmrc(project(10), "min-release-age-exclude[]=foo\n").with_text_file(".npmrc", "min-release-age-exclude[]=bar\n");
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn an_exclude_list_and_an_age_are_resolved_independently() {
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_text_file(".npmrc", "min-release-age-exclude[]=foo\n");
+    assert!(offers_new_version(builder).await, "rcfile age, npmrc exclude");
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAgeExclude": []}))
+      .with_text_file(".npmrc", "min-release-age-exclude[]=foo\n");
+    assert!(!offers_new_version(builder).await, "rcfile exclude replaces the npmrc list");
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAgeExclude": []}))
+      .with_text_file(".npmrc", "min-release-age=0.0014\n");
+    assert!(offers_new_version(builder).await, "rcfile exclude leaves the npmrc age alone");
+  }
+
+  #[tokio::test]
+  async fn an_invalid_npmrc_age_fails_update_naming_the_file_and_key() {
+    for value in ["abc", "-1", "", "Infinity", "0x10", "1e30"] {
+      let builder = project(10).with_text_file(".npmrc", &format!("min-release-age={value}\n"));
+      let message = failure_message(builder).await;
+      assert!(message.contains("Invalid min-release-age in"), "{value:?}: {message}");
+      assert!(message.contains(".npmrc"), "{value:?}: {message}");
+      assert!(!message.contains("Failed to parse"), "{value:?}: {message}");
+    }
+  }
+
+  #[tokio::test]
+  async fn an_invalid_user_npmrc_age_names_the_user_file() {
+    let message = failure_message(with_user_npmrc(project(10), "min-release-age=abc\n")).await;
+    assert!(message.contains(&home_file(".npmrc")), "{message}");
+  }
+
+  #[tokio::test]
+  async fn an_invalid_npmrc_age_is_ignored_when_the_rcfile_sets_the_age() {
+    let builder = project(120)
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_text_file(".npmrc", "min-release-age=abc\n");
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn an_invalid_npmrc_exclude_entry_fails_update_naming_the_key() {
+    let builder = project(10).with_text_file(".npmrc", "min-release-age-exclude[]=[\n");
+    let message = failure_message(builder).await;
+    assert!(message.contains("Invalid min-release-age-exclude in"), "{message}");
+    assert!(message.contains(".npmrc"), "{message}");
+    assert!(!message.contains("Failed to parse"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn an_invalid_npmrc_exclude_is_ignored_when_the_rcfile_sets_the_list() {
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAgeExclude": ["foo"]}))
+      .with_text_file(".npmrc", "min-release-age-exclude[]=[\n");
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn env_vars_are_not_expanded_in_the_project_npmrc_age() {
+    let builder = project(10)
+      .with_env(Env::from_pairs("linux", [("DAYS", "0.0014")]))
+      .with_text_file(".npmrc", "min-release-age=${DAYS}\n");
+    let message = failure_message(builder).await;
+    assert!(message.contains("Invalid min-release-age in"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn env_vars_are_not_expanded_in_the_project_npmrc_exclude_list() {
+    let builder = project(10)
+      .with_env(Env::from_pairs("linux", [("PKG", "foo")]))
+      .with_text_file(".npmrc", "min-release-age-exclude[]=${PKG}\n");
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn env_vars_are_expanded_in_the_user_npmrc_exclude_list() {
+    let builder = project(10)
+      .with_env(Env::from_pairs("linux", [("HOME", home_dir()), ("PKG", "foo")]))
+      .with_text_file(home_file(".npmrc"), "min-release-age-exclude[]=${PKG}\n");
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn env_vars_are_expanded_in_the_user_npmrc_age() {
+    let builder = project(10)
+      .with_env(Env::from_pairs("linux", [("HOME", home_dir()), ("DAYS", "0.0014")]))
+      .with_text_file(home_file(".npmrc"), "min-release-age=${DAYS}\n");
+    assert!(offers_new_version(builder).await);
+  }
+}
+
+mod yarnrc_release_age {
+  use {
+    super::{home_dir, home_file, published},
+    crate::{env::Env, test::builder::TestBuilder},
+    serde_json::json,
+    std::collections::HashMap,
+  };
+
+  const NO_SETTINGS: &str = "nodeLinker: node-modules\n";
+
+  /// `foo` is on 1.0.0 and has 1.0.1, which was published `minutes_ago`; the package manager is Yarn Berry
+  fn project(minutes_ago: u64, project_yarnrc: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}))
+      .with_registry_updates(json!({"foo": ["1.0.0", "1.0.1"]}))
+      .with_registry_times(
+        "foo",
+        HashMap::from([
+          ("1.0.0".to_string(), "2000-01-01T00:00:00Z".to_string()),
+          ("1.0.1".to_string(), published(minutes_ago)),
+        ]),
+      )
+      .with_yarn_package_manager()
+      .with_text_file(".yarnrc.yml", project_yarnrc)
+  }
+
+  fn with_home_yarnrc(builder: TestBuilder, contents: &str) -> TestBuilder {
+    builder
+      .with_env(Env::from_pairs("linux", [("HOME", home_dir())]))
+      .with_text_file(home_file(".yarnrc.yml"), contents)
+  }
+
+  fn with_ancestor_yarnrc(builder: TestBuilder, contents: &str) -> TestBuilder {
+    let ancestor = TestBuilder::root().parent().expect("root has a parent").join(".yarnrc.yml");
+    builder.with_text_file(ancestor, contents)
+  }
+
+  async fn offers_new_version(builder: TestBuilder) -> bool {
+    let (_, updates) = builder.run_with_updates().await;
+    let updates = updates.expect("update fetches updates");
+    updates.updates_by_internal_name["foo"].iter().any(|s| s.get_raw() == "1.0.1")
+  }
+
+  async fn failure_message(builder: TestBuilder) -> String {
+    let Err(error) = builder.try_run_with_updates().await else {
+      panic!("update should fail");
+    };
+    error.to_string()
+  }
+
+  #[tokio::test]
+  async fn durations_use_yarns_units_and_default_to_minutes() {
+    // The new version is ten minutes old
+    for (gate, offered) in [("3m", true), ("5", true), ("20", false), ("\"20\"", false), ("1d", false)] {
+      let builder = project(10, &format!("npmMinimalAgeGate: {gate}\n"));
+      assert_eq!(offers_new_version(builder).await, offered, "{gate}");
+    }
+  }
+
+  #[tokio::test]
+  async fn the_default_age_applies_without_a_yarn_setting() {
+    assert!(!offers_new_version(project(10, NO_SETTINGS)).await);
+  }
+
+  #[tokio::test]
+  async fn the_home_yarnrc_age_applies_on_its_own() {
+    let builder = with_home_yarnrc(project(10, NO_SETTINGS), "npmMinimalAgeGate: 3m\n");
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn the_project_yarnrc_age_beats_the_home_yarnrc_age() {
+    let builder = with_home_yarnrc(project(10, "npmMinimalAgeGate: 3m\n"), "npmMinimalAgeGate: 1d\n");
+    assert!(offers_new_version(builder).await);
+    let builder = with_home_yarnrc(project(10, "npmMinimalAgeGate: 1d\n"), "npmMinimalAgeGate: 3m\n");
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn an_ancestor_yarnrc_age_beats_the_home_yarnrc_age() {
+    let builder = with_ancestor_yarnrc(
+      with_home_yarnrc(project(10, NO_SETTINGS), "npmMinimalAgeGate: 1d\n"),
+      "npmMinimalAgeGate: 3m\n",
+    );
+    assert!(offers_new_version(builder).await);
+    let builder = with_ancestor_yarnrc(
+      with_home_yarnrc(project(10, NO_SETTINGS), "npmMinimalAgeGate: 3m\n"),
+      "npmMinimalAgeGate: 1d\n",
+    );
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn the_project_yarnrc_age_beats_an_ancestor_yarnrc_age() {
+    let builder = with_ancestor_yarnrc(project(10, "npmMinimalAgeGate: 3m\n"), "npmMinimalAgeGate: 1d\n");
+    assert!(offers_new_version(builder).await);
+    let builder = with_ancestor_yarnrc(project(10, "npmMinimalAgeGate: 1d\n"), "npmMinimalAgeGate: 3m\n");
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn rcfile_age_beats_the_yarnrc_age() {
+    let builder = project(120, "npmMinimalAgeGate: 1d\n").with_config(json!({"minimumReleaseAge": 60}));
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn preapproved_packages_exempt_the_named_package() {
+    let builder = project(10, "npmPreapprovedPackages:\n  - foo\n");
+    assert!(offers_new_version(builder).await);
+    let other = project(10, "npmPreapprovedPackages:\n  - bar\n  - baz\n");
+    assert!(!offers_new_version(other).await);
+  }
+
+  #[tokio::test]
+  async fn preapproved_packages_can_name_versions_and_globs() {
+    assert!(offers_new_version(project(10, "npmPreapprovedPackages:\n  - foo@^1.0.0\n")).await);
+    assert!(offers_new_version(project(10, "npmPreapprovedPackages:\n  - foo@1.0.1\n")).await);
+    assert!(!offers_new_version(project(10, "npmPreapprovedPackages:\n  - foo@^2.0.0\n")).await);
+    assert!(offers_new_version(project(10, "npmPreapprovedPackages:\n  - f*\n")).await);
+    assert!(!offers_new_version(project(10, "npmPreapprovedPackages:\n  - b*\n")).await);
+  }
+
+  #[tokio::test]
+  async fn preapproved_packages_are_merged_across_yarnrc_files() {
+    let builder = with_home_yarnrc(
+      project(10, "npmPreapprovedPackages:\n  - bar\n"),
+      "npmPreapprovedPackages:\n  - foo\n",
+    );
+    assert!(offers_new_version(builder).await, "home entry survives a project list");
+    let builder = with_home_yarnrc(
+      project(10, "npmPreapprovedPackages:\n  - foo\n"),
+      "npmPreapprovedPackages:\n  - bar\n",
+    );
+    assert!(offers_new_version(builder).await, "project entry joins the home list");
+    let builder = with_ancestor_yarnrc(
+      with_home_yarnrc(
+        project(10, "npmPreapprovedPackages:\n  - bar\n"),
+        "npmPreapprovedPackages:\n  - baz\n",
+      ),
+      "npmPreapprovedPackages:\n  - foo\n",
+    );
+    assert!(offers_new_version(builder).await, "ancestor entry joins the others");
+  }
+
+  #[tokio::test]
+  async fn an_empty_preapproved_list_contributes_nothing() {
+    let builder = with_home_yarnrc(project(10, "npmPreapprovedPackages: []\n"), "npmPreapprovedPackages:\n  - foo\n");
+    assert!(offers_new_version(builder).await);
+    assert!(!offers_new_version(project(10, "npmPreapprovedPackages: []\n")).await);
+  }
+
+  #[tokio::test]
+  async fn rcfile_exclude_list_replaces_the_yarnrc_list() {
+    let builder = project(10, "npmPreapprovedPackages:\n  - foo\n").with_config(json!({"minimumReleaseAgeExclude": []}));
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn the_yarnrc_age_and_list_are_resolved_independently() {
+    let builder = project(10, "npmMinimalAgeGate: 3m\n").with_config(json!({"minimumReleaseAgeExclude": ["bar"]}));
+    assert!(offers_new_version(builder).await, "rcfile list, yarnrc age");
+    let builder = project(10, "npmPreapprovedPackages:\n  - foo\n").with_config(json!({"minimumReleaseAge": 60}));
+    assert!(offers_new_version(builder).await, "rcfile age, yarnrc list");
+  }
+
+  #[tokio::test]
+  async fn an_invalid_duration_fails_update_naming_the_key_and_file() {
+    for value in ["abc"] {
+      let message = failure_message(project(10, &format!("npmMinimalAgeGate: {value}\n"))).await;
+      assert!(message.contains("npmMinimalAgeGate"), "{value}: {message}");
+      assert!(message.contains(".yarnrc.yml"), "{value}: {message}");
+    }
+  }
+
+  #[tokio::test]
+  async fn an_invalid_home_duration_names_the_home_file() {
+    let message = failure_message(with_home_yarnrc(project(10, NO_SETTINGS), "npmMinimalAgeGate: abc\n")).await;
+    assert!(message.contains("Invalid npmMinimalAgeGate in"), "{message}");
+    assert!(message.contains(&home_file(".yarnrc.yml")), "{message}");
+  }
+
+  #[tokio::test]
+  async fn a_null_duration_fails_update() {
+    let message = failure_message(project(10, "npmMinimalAgeGate:\n")).await;
+    assert!(message.contains("npmMinimalAgeGate"), "{message}");
+    assert!(message.contains(".yarnrc.yml"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn an_invalid_duration_is_ignored_when_the_rcfile_sets_the_age() {
+    let builder = project(120, "npmMinimalAgeGate: abc\n").with_config(json!({"minimumReleaseAge": 60}));
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn an_npm_protocol_preapproved_entry_fails_update_naming_the_key() {
+    let message = failure_message(project(10, "npmPreapprovedPackages:\n  - foo@npm:^1.0.0\n")).await;
+    assert!(message.contains("Invalid npmPreapprovedPackages in"), "{message}");
+    assert!(message.contains(".yarnrc.yml"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn a_scalar_preapproved_value_fails_update_naming_the_key() {
+    let message = failure_message(project(10, "npmPreapprovedPackages: foo\n")).await;
+    assert!(message.contains("npmPreapprovedPackages"), "{message}");
+    assert!(message.contains(".yarnrc.yml"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn a_non_string_preapproved_element_fails_update_naming_the_key() {
+    let message = failure_message(project(10, "npmPreapprovedPackages:\n  - foo\n  - [bar]\n")).await;
+    assert!(message.contains("npmPreapprovedPackages"), "{message}");
+    assert!(message.contains(".yarnrc.yml"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn an_empty_preapproved_element_fails_update_naming_the_key() {
+    let message = failure_message(project(10, "npmPreapprovedPackages:\n  -\n  - foo\n")).await;
+    assert!(message.contains("Invalid npmPreapprovedPackages in"), "{message}");
+    assert!(message.contains(".yarnrc.yml"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn null_and_tilde_preapproved_elements_are_read_as_text() {
+    assert!(offers_new_version(project(10, "npmPreapprovedPackages:\n  - null\n  - ~\n  - foo\n")).await);
+  }
+
+  #[tokio::test]
+  async fn a_list_or_map_duration_fails_update_naming_the_key_and_file() {
+    for value in ["[1d]", "{a: b}", "\n  - 1d"] {
+      let message = failure_message(project(10, &format!("npmMinimalAgeGate: {value}\n"))).await;
+      assert!(message.contains("Invalid npmMinimalAgeGate in"), "{value:?}: {message}");
+      assert!(message.contains(".yarnrc.yml"), "{value:?}: {message}");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_preapproved_entry_which_is_empty_once_expanded_is_skipped() {
+    assert!(!offers_new_version(project(10, "npmPreapprovedPackages:\n  - \"\"\n")).await);
+    assert!(offers_new_version(project(10, "npmPreapprovedPackages:\n  - \"\"\n  - foo\n")).await);
+    let home = |entries: &str| {
+      project(10, NO_SETTINGS)
+        .with_env(Env::from_pairs("linux", [("HOME", home_dir()), ("EMPTY", ""), ("PKG", "foo")]))
+        .with_text_file(home_file(".yarnrc.yml"), &format!("npmPreapprovedPackages:\n{entries}"))
+    };
+    assert!(!offers_new_version(home("  - ${EMPTY}\n")).await);
+    assert!(offers_new_version(home("  - ${EMPTY}\n  - ${PKG}\n")).await);
+  }
+
+  #[tokio::test]
+  async fn an_on_conflict_marker_fails_update_naming_the_key() {
+    let yarnrc = "npmPreapprovedPackages:\n  onConflict: reset\n  value:\n    - foo\n";
+    let message = failure_message(project(10, yarnrc)).await;
+    assert!(message.contains("npmPreapprovedPackages"), "{message}");
+    assert!(message.contains(".yarnrc.yml"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn a_variable_in_a_project_yarnrc_is_refused() {
+    let builder = project(10, "npmMinimalAgeGate: ${GATE}\n").with_env(Env::from_pairs("linux", [("GATE", "3m")]));
+    let message = failure_message(builder).await;
+    assert!(message.contains("npmMinimalAgeGate"), "{message}");
+    let builder = project(10, "npmPreapprovedPackages:\n  - ${PKG}\n").with_env(Env::from_pairs("linux", [("PKG", "foo")]));
+    assert!(!failure_message(builder).await.is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_variable_in_an_ancestor_yarnrc_is_refused() {
+    let builder =
+      with_ancestor_yarnrc(project(10, NO_SETTINGS), "npmMinimalAgeGate: ${GATE}\n").with_env(Env::from_pairs("linux", [("GATE", "3m")]));
+    let message = failure_message(builder).await;
+    assert!(message.contains("npmMinimalAgeGate"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn variables_are_expanded_in_the_home_yarnrc() {
+    let builder = project(10, NO_SETTINGS)
+      .with_env(Env::from_pairs("linux", [("HOME", home_dir()), ("GATE", "3m"), ("PKG", "foo")]))
+      .with_text_file(home_file(".yarnrc.yml"), "npmMinimalAgeGate: ${GATE}\n");
+    assert!(offers_new_version(builder).await, "age");
+    let builder = project(10, NO_SETTINGS)
+      .with_env(Env::from_pairs("linux", [("HOME", home_dir()), ("PKG", "foo")]))
+      .with_text_file(home_file(".yarnrc.yml"), "npmPreapprovedPackages:\n  - ${PKG}\n");
+    assert!(offers_new_version(builder).await, "list");
+  }
+
+  #[tokio::test]
+  async fn an_unset_variable_in_the_home_yarnrc_fails_update() {
+    let builder = with_home_yarnrc(project(10, NO_SETTINGS), "npmMinimalAgeGate: ${GATE}\n");
+    let message = failure_message(builder).await;
+    assert!(message.contains("npmMinimalAgeGate"), "{message}");
+  }
+
+  #[tokio::test]
+  async fn yarn_environment_variables_are_not_read() {
+    let builder = project(10, NO_SETTINGS).with_env(Env::from_pairs(
+      "linux",
+      [("YARN_NPM_MINIMAL_AGE_GATE", "0"), ("YARN_NPM_PREAPPROVED_PACKAGES", "foo")],
+    ));
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn scoped_ages_are_ignored() {
+    let yarnrc = "npmScopes:\n  acme:\n    npmMinimalAgeGate: 0\n";
+    assert!(!offers_new_version(project(10, yarnrc)).await);
+  }
+
+  #[tokio::test]
+  async fn yarn_classic_reads_neither_yarnrc_nor_npmrc_release_age() {
+    let classic = || {
+      TestBuilder::new()
+        .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}))
+        .with_registry_updates(json!({"foo": ["1.0.0", "1.0.1"]}))
+        .with_registry_times(
+          "foo",
+          HashMap::from([
+            ("1.0.0".to_string(), "2000-01-01T00:00:00Z".to_string()),
+            ("1.0.1".to_string(), published(10)),
+          ]),
+        )
+        .with_yarn_package_manager()
+        .with_text_file("yarn.lock", "# yarn lockfile v1\n\nfoo@^1.0.0:\n  version \"1.0.0\"\n")
+    };
+    let builder = with_home_yarnrc(classic(), "npmMinimalAgeGate: 0\nnpmPreapprovedPackages:\n  - foo\n");
+    assert!(!offers_new_version(builder).await, "home yarnrc");
+    let builder = classic().with_text_file(".npmrc", "min-release-age=0\nmin-release-age-exclude[]=foo\n");
+    assert!(!offers_new_version(builder).await, ".npmrc");
+  }
+}
+
+mod bunfig_release_age {
+  use {
+    super::{home_dir, home_file, published},
+    crate::{env::Env, test::builder::TestBuilder},
+    serde_json::json,
+    std::collections::HashMap,
+  };
+
+  /// `foo` is on 1.0.0 and has 1.0.1, which was published `minutes_ago`; the package manager is Bun
+  fn project(minutes_ago: u64) -> TestBuilder {
+    TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}))
+      .with_registry_updates(json!({"foo": ["1.0.0", "1.0.1", "1.0.2"]}))
+      .with_registry_times(
+        "foo",
+        HashMap::from([
+          ("1.0.0".to_string(), "2000-01-01T00:00:00Z".to_string()),
+          ("1.0.1".to_string(), published(minutes_ago)),
+          ("1.0.2".to_string(), published(minutes_ago)),
+        ]),
+      )
+      .with_bun_package_manager()
+  }
+
+  fn age(value: &str) -> String {
+    format!("[install]\nminimumReleaseAge = {value}\n")
+  }
+
+  fn excludes(value: &str) -> String {
+    format!("[install]\nminimumReleaseAgeExcludes = {value}\n")
+  }
+
+  fn with_global(builder: TestBuilder, contents: &str) -> TestBuilder {
+    builder
+      .with_env(Env::from_pairs("linux", [("HOME", home_dir())]))
+      .with_text_file(home_file(".bunfig.toml"), contents)
+  }
+
+  fn xdg_dir() -> String {
+    std::path::Path::new(home_dir()).join("xdg").display().to_string()
+  }
+
+  async fn offered(builder: TestBuilder) -> Vec<String> {
+    let (_, updates) = builder.run_with_updates().await;
+    let updates = updates.expect("update fetches updates");
+    let mut raws: Vec<String> = updates.updates_by_internal_name["foo"]
+      .iter()
+      .map(|s| s.get_raw().to_string())
+      .filter(|raw| raw == "1.0.1" || raw == "1.0.2")
+      .collect();
+    raws.sort();
+    raws
+  }
+
+  async fn offers_new_version(builder: TestBuilder) -> bool {
+    offered(builder).await.iter().any(|raw| raw == "1.0.1")
+  }
+
+  async fn failure_message(builder: TestBuilder) -> String {
+    let Err(error) = builder.try_run_with_updates().await else {
+      panic!("update should fail");
+    };
+    error.to_string()
+  }
+
+  #[tokio::test]
+  async fn project_numeric_age_is_applied_as_seconds() {
+    assert!(offers_new_version(project(10).with_text_file("bunfig.toml", &age("180"))).await);
+    assert!(!offers_new_version(project(10).with_text_file("bunfig.toml", &age("86400"))).await);
+    assert!(offers_new_version(project(10).with_text_file("bunfig.toml", &age("180.5"))).await);
+    assert!(offers_new_version(project(10).with_text_file("bunfig.toml", &age("-0.0"))).await);
+  }
+
+  #[tokio::test]
+  async fn project_duration_strings_are_applied() {
+    let cases = [
+      (10, "\"3 minutes\"", true),
+      (120, "\"90m\"", true),
+      (10, "\"90m\"", false),
+      (10, "\"2 weeks\"", false),
+      (10, "\"0s\"", true),
+      (10, "\"180\"", true),
+      (10, "\"86400\"", false),
+    ];
+    for (minutes_ago, value, expected) in cases {
+      let builder = project(minutes_ago).with_text_file("bunfig.toml", &age(value));
+      assert_eq!(offers_new_version(builder).await, expected, "{minutes_ago} minutes old, {value}");
+    }
+  }
+
+  #[tokio::test]
+  async fn global_age_is_applied() {
+    assert!(offers_new_version(with_global(project(10), &age("180"))).await);
+    assert!(!offers_new_version(with_global(project(10), &age("86400"))).await);
+  }
+
+  #[tokio::test]
+  async fn project_age_beats_global_age() {
+    let builder = with_global(project(10), &age("86400")).with_text_file("bunfig.toml", &age("180"));
+    assert!(offers_new_version(builder).await);
+    let builder = with_global(project(10), &age("180")).with_text_file("bunfig.toml", &age("86400"));
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn project_zero_age_beats_global_duration() {
+    let builder = with_global(project(10), &age("\"3d\"")).with_text_file("bunfig.toml", &age("0"));
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn rcfile_age_beats_bunfig_age() {
+    let builder = project(120)
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_text_file("bunfig.toml", &age("86400"));
+    assert!(offers_new_version(builder).await);
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAge": 0}))
+      .with_text_file("bunfig.toml", &age("86400"));
+    assert!(offers_new_version(builder).await);
+    let builder = with_global(project(120).with_config(json!({"minimumReleaseAge": 60})), &age("86400"));
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn xdg_global_is_read_and_wins_over_home() {
+    let xdg = std::path::Path::new(&xdg_dir()).join(".bunfig.toml");
+    let builder = project(10)
+      .with_env(Env::from_pairs(
+        "linux",
+        [("HOME", home_dir().to_string()), ("XDG_CONFIG_HOME", xdg_dir())],
+      ))
+      .with_text_file(&xdg, &age("180"))
+      .with_text_file(home_file(".bunfig.toml"), &age("86400"));
+    assert!(offers_new_version(builder).await);
+    let builder = project(10)
+      .with_env(Env::from_pairs(
+        "linux",
+        [("HOME", home_dir().to_string()), ("XDG_CONFIG_HOME", xdg_dir())],
+      ))
+      .with_text_file(&xdg, &age("86400"))
+      .with_text_file(home_file(".bunfig.toml"), &age("180"));
+    assert!(offered(builder).await.is_empty());
+  }
+
+  #[tokio::test]
+  async fn an_excluded_name_is_exempt() {
+    assert!(offers_new_version(project(10).with_text_file("bunfig.toml", &excludes("[\"foo\"]"))).await);
+    assert!(!offers_new_version(project(10).with_text_file("bunfig.toml", &excludes("[\"bar\", \"baz\"]"))).await);
+    assert!(offers_new_version(project(10).with_text_file("bunfig.toml", &excludes("[\"bar\", \"foo\"]"))).await);
+  }
+
+  #[tokio::test]
+  async fn a_pinned_exclusion_exempts_only_that_version() {
+    let builder = project(10).with_text_file("bunfig.toml", &excludes("[\"foo@1.0.1\"]"));
+    assert_eq!(offered(builder).await, vec!["1.0.1"]);
+    let builder = project(10).with_text_file("bunfig.toml", &excludes("[\"foo@1.0.1 || 1.0.2\"]"));
+    assert_eq!(offered(builder).await, vec!["1.0.1", "1.0.2"]);
+  }
+
+  #[tokio::test]
+  async fn a_project_exclude_list_replaces_the_global_list() {
+    let builder = with_global(project(10), &excludes("[\"foo\"]")).with_text_file("bunfig.toml", &excludes("[\"bar\"]"));
+    assert!(!offers_new_version(builder).await);
+    let builder = with_global(project(10), &excludes("[\"bar\"]")).with_text_file("bunfig.toml", &excludes("[\"foo\"]"));
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn an_empty_project_exclude_list_leaves_the_global_list_in_force() {
+    let builder = with_global(project(10), &excludes("[\"foo\"]")).with_text_file("bunfig.toml", &excludes("[]"));
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn the_global_exclude_list_applies_when_the_project_has_none() {
+    assert!(offers_new_version(with_global(project(10), &excludes("[\"foo\"]"))).await);
+  }
+
+  #[tokio::test]
+  async fn age_and_excludes_are_resolved_independently() {
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_text_file("bunfig.toml", &excludes("[\"foo\"]"));
+    assert!(offers_new_version(builder).await, "rcfile age, bunfig excludes");
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAgeExclude": ["bar"]}))
+      .with_text_file("bunfig.toml", &age("180"));
+    assert!(offers_new_version(builder).await, "rcfile excludes, bunfig age");
+    let builder = project(10).with_text_file("bunfig.toml", &age("86400"));
+    let builder = with_global(builder, &excludes("[\"foo\"]"));
+    assert!(offers_new_version(builder).await, "project age, global excludes");
+  }
+
+  #[tokio::test]
+  async fn an_empty_rcfile_exclude_list_clears_the_bunfig_list() {
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAgeExclude": []}))
+      .with_text_file("bunfig.toml", &excludes("[\"foo\"]"));
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn an_invalid_age_fails_update_naming_the_key_and_file() {
+    for value in ["\"abc\"", "-1", "\"1D\"", "true", "[1]", "inf", "\"5m \"", "\"1ms\""] {
+      let builder = project(10).with_text_file("bunfig.toml", &age(value));
+      let message = failure_message(builder).await;
+      assert!(message.contains("Invalid minimumReleaseAge in"), "{value}: {message}");
+      assert!(message.contains("bunfig.toml"), "{value}: {message}");
+      assert!(!message.contains("Failed to parse"), "{value}: {message}");
+    }
+    let message = failure_message(with_global(project(10), &age("\"abc\""))).await;
+    assert!(message.contains("Invalid minimumReleaseAge in"), "{message}");
+    assert!(message.contains(&home_file(".bunfig.toml")), "{message}");
+  }
+
+  #[tokio::test]
+  async fn invalid_excludes_fail_update_naming_the_key_and_file() {
+    for value in ["\"foo\"", "[1]", "[\"foo@^1\"]", "[\"@myorg/*\"]", "[\"foo*\"]", "[\"foo@~1.0.0\"]"] {
+      let builder = project(10).with_text_file("bunfig.toml", &excludes(value));
+      let message = failure_message(builder).await;
+      assert!(message.contains("Invalid minimumReleaseAgeExcludes in"), "{value}: {message}");
+      assert!(message.contains("bunfig.toml"), "{value}: {message}");
+      assert!(!message.contains("Failed to parse"), "{value}: {message}");
+    }
+    let message = failure_message(with_global(project(10), &excludes("[\"@myorg/*\"]"))).await;
+    assert!(message.contains("Invalid minimumReleaseAgeExcludes in"), "{message}");
+    assert!(message.contains(&home_file(".bunfig.toml")), "{message}");
+  }
+
+  #[tokio::test]
+  async fn invalid_bunfig_values_are_ignored_when_the_rcfile_sets_them() {
+    let builder = project(120)
+      .with_config(json!({"minimumReleaseAge": 60}))
+      .with_text_file("bunfig.toml", &age("\"abc\""));
+    assert!(offers_new_version(builder).await, "age");
+    let builder = project(10)
+      .with_config(json!({"minimumReleaseAgeExclude": ["foo"]}))
+      .with_text_file("bunfig.toml", &excludes("[\"foo@^1\"]"));
+    assert!(offers_new_version(builder).await, "excludes");
+  }
+
+  #[tokio::test]
+  async fn a_wrong_typed_release_age_key_does_not_break_loading_the_file() {
+    let bunfig = "[install]\nminimumReleaseAge = true\nminimumReleaseAgeExcludes = \"foo\"\nregistry = \"https://bun.example/\"\n";
+    let builder = project(120)
+      .with_config(json!({"minimumReleaseAge": 60, "minimumReleaseAgeExclude": ["foo"]}))
+      .with_text_file("bunfig.toml", bunfig);
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn env_vars_are_not_expanded_in_the_age_or_the_excludes() {
+    let env = || Env::from_pairs("linux", [("HOME", home_dir()), ("AGE", "180"), ("PKG", "foo")]);
+    let builder = project(10).with_env(env()).with_text_file("bunfig.toml", &age("\"$AGE\""));
+    let message = failure_message(builder).await;
+    assert!(message.contains("Invalid minimumReleaseAge in"), "{message}");
+    let builder = project(10)
+      .with_env(env())
+      .with_text_file(home_file(".bunfig.toml"), &age("\"$AGE\""));
+    let message = failure_message(builder).await;
+    assert!(message.contains("Invalid minimumReleaseAge in"), "{message}");
+    let builder = project(10).with_env(env()).with_text_file("bunfig.toml", &excludes("[\"$PKG\"]"));
+    assert!(!offers_new_version(builder).await);
+    let builder = project(10)
+      .with_env(env())
+      .with_text_file(home_file(".bunfig.toml"), &excludes("[\"$PKG\"]"));
+    assert!(!offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn only_bun_reads_the_bunfig_release_age_and_excludes() {
+    let contents = "[install]\nminimumReleaseAge = 180\nminimumReleaseAgeExcludes = [\"foo\"]\n".to_string();
+    assert!(offers_new_version(project(10).with_text_file("bunfig.toml", &contents)).await);
+    let others = [
+      project(10).with_unknown_package_manager(),
+      project(10).with_npm_package_manager(),
+      project(10).with_yarn_package_manager(),
+      project(10).with_pnpm_package_manager(),
+    ];
+    for builder in others {
+      assert!(!offers_new_version(builder.with_text_file("bunfig.toml", &contents)).await);
+    }
+    let global = with_global(project(10).with_pnpm_package_manager(), &contents);
+    assert!(!offers_new_version(global).await);
+  }
+
+  #[tokio::test]
+  async fn the_bun_config_env_var_has_no_effect() {
+    let builder = project(10).with_env(Env::from_pairs("linux", [("BUN_CONFIG_MINIMUM_RELEASE_AGE", "180")]));
+    assert!(!offers_new_version(builder).await);
   }
 }

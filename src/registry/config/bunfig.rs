@@ -5,7 +5,7 @@ mod bunfig_test;
 use {
   crate::{
     env::Env,
-    registry::config::{Auth, ConfigWarning, RegistryConfig, Route, ScopeRoute, npmrc},
+    registry::config::{Auth, ConfigWarning, RawReleaseAge, RawSetting, RegistryConfig, Route, ScopeRoute, npmrc},
   },
   base64::{Engine, engine::general_purpose::STANDARD},
   percent_encoding::percent_decode_str,
@@ -16,6 +16,8 @@ use {
 
 const REGISTRY_VARS: [&str; 3] = ["BUN_CONFIG_REGISTRY", "NPM_CONFIG_REGISTRY", "npm_config_registry"];
 const TOKEN_VARS: [&str; 3] = ["BUN_CONFIG_TOKEN", "NPM_CONFIG_TOKEN", "npm_config_token"];
+const AGE_KEY: &str = "minimumReleaseAge";
+const EXCLUDE_KEY: &str = "minimumReleaseAgeExcludes";
 
 /// The keys Bun's registry settings sit under; other keys are never parsed, so their type does not matter
 #[derive(Default, Deserialize)]
@@ -30,6 +32,11 @@ struct Install {
   registry: Option<Spelling>,
   /// In file order, so a later spelling of the same scope wins
   scopes: toml::Table,
+  /// Read as any type, so a wrong one fails only when the setting is used
+  #[serde(rename = "minimumReleaseAge")]
+  minimum_release_age: Option<toml::Value>,
+  #[serde(rename = "minimumReleaseAgeExcludes")]
+  minimum_release_age_excludes: Option<toml::Value>,
 }
 
 #[derive(Deserialize)]
@@ -59,12 +66,15 @@ pub struct Files<'a> {
   pub project_bunfig: Option<(&'a str, &'a str)>,
 }
 
-/// A bunfig file's source, whether it is the user's own, its registry, and its scopes keyed without the `@`
+/// A bunfig file's source, whether it is the user's own, its registry, its scopes keyed without the `@`, and its release age settings
 struct Layer<'a> {
   source: &'a str,
   trusted: bool,
   registry: Option<Registry>,
   scopes: Vec<(String, Registry)>,
+  age: Option<RawSetting<String>>,
+  /// `None` for an empty list, which Bun treats as unset
+  exclude: Option<RawSetting<Vec<String>>>,
 }
 
 impl From<Spelling> for Registry {
@@ -199,6 +209,7 @@ pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWar
         auth: lines.auth,
         unscoped_auth: true,
         withheld_keys: withheld,
+        raw_release_age: release_age(&layers),
         ..RegistryConfig::default()
       };
       // A `.npmrc` route a bunfig or env registry replaced is never used, so its warning does not apply
@@ -307,8 +318,46 @@ fn parse<'a>(source: &'a str, text: &str, trusted: bool) -> Result<Layer<'a>, St
           trusted,
           registry: install.registry.map(Registry::from),
           scopes,
+          age: install.minimum_release_age.map(|value| setting(source, AGE_KEY, age_text(value))),
+          exclude: install
+            .minimum_release_age_excludes
+            .map(|value| setting(source, EXCLUDE_KEY, exclude_entries(value)))
+            .filter(|exclude| !exclude.value.as_ref().is_ok_and(Vec::is_empty)),
         })
     })
+}
+
+/// Each setting comes from the last file which sets it, with no merging of lists
+fn release_age(layers: &[Layer]) -> RawReleaseAge {
+  RawReleaseAge {
+    age: layers.iter().rev().find_map(|layer| layer.age.clone()),
+    exclude: layers.iter().rev().find_map(|layer| layer.exclude.clone()).into_iter().collect(),
+  }
+}
+
+fn setting<T>(source: &str, key: &str, value: Result<T, String>) -> RawSetting<T> {
+  RawSetting {
+    source: source.to_string(),
+    key: key.to_string(),
+    value,
+  }
+}
+
+/// A number is seconds, so it becomes the text of that number
+fn age_text(value: toml::Value) -> Result<String, String> {
+  match value {
+    toml::Value::Integer(seconds) => Ok(seconds.to_string()),
+    toml::Value::Float(seconds) => Ok(seconds.to_string()),
+    toml::Value::String(duration) => Ok(duration),
+    _ => Err("must be a number of seconds or a duration, such as 3600 or \"1h\"".to_string()),
+  }
+}
+
+fn exclude_entries(value: toml::Value) -> Result<Vec<String>, String> {
+  value
+    .as_array()
+    .and_then(|items| items.iter().map(|item| item.as_str().map(str::to_string)).collect())
+    .ok_or_else(|| "must be a list of package names".to_string())
 }
 
 /// A bunfig entry's route and credentials; one without a url keeps the route in `kept`, and its auth unless it has usable credentials,

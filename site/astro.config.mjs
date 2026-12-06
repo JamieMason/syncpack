@@ -117,6 +117,7 @@ export default defineConfig({
             'config/indent',
             'config/max-concurrent-requests',
             'config/minimum-release-age',
+            'config/minimum-release-age-exclude',
             { label: 'semverGroups', link: '/semver-groups/' },
             'config/severity',
             'config/sort-az',

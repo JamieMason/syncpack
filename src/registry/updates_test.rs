@@ -51,6 +51,18 @@ fn cutoff_subtracts_minutes_from_now() {
 }
 
 #[test]
+fn cutoff_for_an_enormous_age_does_not_overflow() {
+  let now = std::time::SystemTime::now()
+    .duration_since(std::time::UNIX_EPOCH)
+    .unwrap()
+    .as_secs() as i64;
+  for minutes in [u64::MAX, i64::MAX as u64 / 60 + 1] {
+    let cutoff = age_cutoff_unix_seconds(minutes).expect("non-zero minutes produces a cutoff");
+    assert!(cutoff <= now - 3600, "cutoff for {minutes} minutes must be in the past");
+  }
+}
+
+#[test]
 fn version_with_no_known_publish_time_is_kept() {
   let times = HashMap::new();
   // any non-None cutoff
@@ -160,8 +172,45 @@ mod untimed_hosts {
   }
 
   #[tokio::test]
+  async fn an_excluded_glob_removes_every_host_it_covers() {
+    let builder = project(60).with_config(json!({"minimumReleaseAge": 60, "minimumReleaseAgeExclude": ["@acme/*"]}));
+    assert_eq!(untimed_hosts(builder).await, hosts(&["corp.example", "registry.npmjs.org"]));
+  }
+
+  #[tokio::test]
+  async fn a_host_stays_untimed_while_one_of_its_packages_is_not_excluded() {
+    let builder = project(60).with_config(json!({"minimumReleaseAge": 60, "minimumReleaseAgeExclude": ["@acme/ui"]}));
+    assert_eq!(
+      untimed_hosts(builder).await,
+      hosts(&["acme.example:8443", "corp.example", "registry.npmjs.org"])
+    );
+  }
+
+  #[tokio::test]
+  async fn a_versioned_entry_leaves_its_host_untimed() {
+    let builder = project(60).with_config(json!({"minimumReleaseAge": 60, "minimumReleaseAgeExclude": ["react@1.0.0"]}));
+    assert_eq!(
+      untimed_hosts(builder).await,
+      hosts(&["acme.example:8443", "corp.example", "registry.npmjs.org"])
+    );
+  }
+
+  #[tokio::test]
   async fn no_host_is_recorded_when_the_release_age_is_zero() {
     assert_eq!(untimed_hosts(project(0)).await, hosts(&[]));
+  }
+
+  #[tokio::test]
+  async fn an_alias_is_excluded_by_the_package_it_is_requested_as_and_not_by_its_own_name() {
+    let alias_project = |excluded: &str| {
+      TestBuilder::new()
+        .with_config(json!({"minimumReleaseAge": 60, "minimumReleaseAgeExclude": [excluded]}))
+        .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"alias": "npm:@jsr/real@^1.0.0"}}))
+        .with_registry_updates(json!({"alias": ["1.0.0", "1.0.1"]}))
+    };
+
+    assert_eq!(untimed_hosts(alias_project("alias")).await, hosts(&["npm.jsr.io"]));
+    assert_eq!(untimed_hosts(alias_project("@jsr/real")).await, hosts(&[]));
   }
 
   #[tokio::test]

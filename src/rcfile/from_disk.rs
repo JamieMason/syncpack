@@ -1,10 +1,10 @@
 use {
   crate::{
     cli::Cli,
-    disk::{DetectedFormatting, Disk, DiskIo, DiskIoError, File, NodeJsError, detect_formatting, json_view},
+    disk::{DetectedFormatting, Disk, DiskIo, DiskIoError, File, NodeJsError, detect_formatting},
     errors::UnsupportedConfigErrors,
     rcfile::{
-      DEFAULT_MINIMUM_RELEASE_AGE, RawRcfile, Rcfile,
+      RawRcfile, Rcfile,
       from_disk::javascript::{JsResult, get_javascript_contents},
     },
   },
@@ -202,10 +202,8 @@ impl Rcfile {
         raw_rcfile
           .validate_unknown_fields()
           .map_err(|config_errors| in_config(RcfileError::UnsupportedConfig(UnsupportedConfigErrors(config_errors))))?;
-        let rcfile_minimum_release_age = raw_rcfile.minimum_release_age;
-        let mut rcfile = Rcfile::try_from(raw_rcfile)
+        let rcfile = Rcfile::try_from(raw_rcfile)
           .map_err(|config_error| in_config(RcfileError::UnsupportedConfig(UnsupportedConfigErrors(vec![config_error]))))?;
-        rcfile.minimum_release_age = resolve_minimum_release_age(rcfile_minimum_release_age, disk);
         Ok(File {
           filepath: file.filepath,
           formatting: file.formatting,
@@ -218,10 +216,7 @@ impl Rcfile {
     }
 
     debug!("No config file found, using defaults");
-    let rcfile = Rcfile {
-      minimum_release_age: resolve_minimum_release_age(None, disk),
-      ..Rcfile::default()
-    };
+    let rcfile = Rcfile::default();
     debug!("Config discovery completed in {:?}", start.elapsed());
     Ok(File {
       filepath: disk.cwd.join(".syncpackrc"),
@@ -230,22 +225,4 @@ impl Rcfile {
       dirty: false,
     })
   }
-}
-
-/// Resolve the effective `minimumReleaseAge` (in minutes). Precedence:
-/// 1. value from the rcfile (any user-set value, including `0`)
-/// 2. value from `pnpm-workspace.yaml`
-/// 3. `DEFAULT_MINIMUM_RELEASE_AGE` (1 day)
-pub(crate) fn resolve_minimum_release_age(rcfile_value: Option<u64>, disk: &Disk) -> u64 {
-  if let Some(value) = rcfile_value {
-    return value;
-  }
-  if let Some(yaml) = &disk.pnpm_workspace {
-    let json = json_view(yaml);
-    if let Some(value) = json.get("minimumReleaseAge").and_then(|v| v.as_u64()) {
-      debug!("Using minimumReleaseAge={value} from pnpm-workspace.yaml");
-      return value;
-    }
-  }
-  DEFAULT_MINIMUM_RELEASE_AGE
 }

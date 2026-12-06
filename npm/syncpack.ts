@@ -17,12 +17,21 @@ export interface RcFile {
   maxConcurrentRequests?: number;
   /**
    * Skip dependency updates published less than this many minutes ago.
-   * `0` disables the filter. When omitted, the value from the project's
-   * `pnpm-workspace.yaml` is used; if neither is set, defaults to `1440`
-   * (one day). Setting it here always overrides the pnpm value.
-   * @see https://pnpm.io/settings#minimumreleaseage
+   * `0` disables the filter. When omitted, the value is read from your
+   * package manager's config (`.npmrc`, `pnpm-workspace.yaml`,
+   * `.yarnrc.yml` or `bunfig.toml`); if none sets it, defaults to `1440`
+   * (one day). Setting it here always overrides the inherited value.
+   * @see https://syncpack.dev/config/minimum-release-age
    */
   minimumReleaseAge?: number;
+  /**
+   * Packages exempt from `minimumReleaseAge`: exact names, globs such as
+   * `@myorg/*`, or `name@<versions>` (exact versions joined by `||`, or a
+   * semver range). When set, even to `[]`, it replaces the list inherited
+   * from your package manager's config.
+   * @see https://syncpack.dev/config/minimum-release-age-exclude
+   */
+  minimumReleaseAgeExclude?: string[];
   /** @see https://syncpack.dev/semver-groups */
   semverGroups?: SemverGroup.Any[];
   /** @see https://syncpack.dev/update-groups */
