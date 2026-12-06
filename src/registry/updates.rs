@@ -1,6 +1,7 @@
 use {
   crate::{
     dependency::{UpdateName, UpdateUrl},
+    group_selector::GroupSelector,
     instance::Instance,
     registry::{
       client::{AllPackageVersions, RegistryClient, RegistryError, TransportKind},
@@ -90,6 +91,7 @@ impl RegistryUpdates {
     registry_config: &RegistryConfig,
     version_groups: &[VersionGroup],
     arena: &[Instance],
+    filters: Option<&GroupSelector>,
     max_concurrent_requests: usize,
     release_age: &ReleaseAgePolicy,
   ) -> Self {
@@ -100,7 +102,7 @@ impl RegistryUpdates {
     let mut updates_by_internal_name: HashMap<String, Vec<Rc<Specifier>>> = HashMap::new();
     let mut times_by_internal_name: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut untimed_hosts: BTreeSet<String> = BTreeSet::new();
-    let (update_urls, mut failed) = get_unique_update_urls(version_groups, arena, registry_config);
+    let (update_urls, mut failed) = get_unique_update_urls(version_groups, arena, filters, registry_config);
     let cutoff_unix_seconds = age_cutoff_unix_seconds(release_age.minutes);
 
     for (pending, update_url) in update_urls {
@@ -252,11 +254,12 @@ pub(crate) fn parse_rfc3339_to_unix_seconds(s: &str) -> Option<i64> {
 fn get_unique_update_urls(
   version_groups: &[VersionGroup],
   arena: &[Instance],
+  filters: Option<&GroupSelector>,
   registry_config: &RegistryConfig,
 ) -> (Vec<(Pending, UpdateUrl)>, Vec<Failure>) {
   version_groups
     .iter()
-    .filter_map(|group| group.get_update_urls(arena))
+    .filter_map(|group| group.get_update_urls(arena, filters))
     .flatten()
     .collect::<HashSet<UpdateName>>()
     .into_iter()

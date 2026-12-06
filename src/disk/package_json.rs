@@ -2,7 +2,7 @@
 
 use {
   super::{DetectedFormatting, DiskIo, DiskIoError, File},
-  crate::{dependency::Strategy, instance::Instance, parallel::par_map},
+  crate::{dependency::Strategy, instance::Instance, json_pointer, parallel::par_map},
   serde_json::Value as JsonValue,
   std::path::{Path, PathBuf},
 };
@@ -157,6 +157,16 @@ pub fn remove_prop(file: &mut File<JsonValue>, parent_pointer: &str, key: &str) 
   }
 }
 
+/// Remove the property at `pointer`, then each parent object which that
+/// leaves empty, up to but not including the one at `kept`. Marks dirty only
+/// when the property existed.
+pub fn remove_prop_and_emptied_parents(file: &mut File<JsonValue>, pointer: &str, kept: &str) {
+  if file.contents.pointer(pointer).is_some() {
+    json_pointer::remove_with_emptied_parents(&mut file.contents, pointer, kept);
+    file.dirty = true;
+  }
+}
+
 /// Make sure every segment of `pointer` exists as a `Value::Object`. Walks
 /// one segment at a time, creating empty objects en route. The empty-string
 /// parent (`""`) resolves to the document root per RFC 6901.
@@ -190,9 +200,10 @@ pub fn copy_expected_specifier_json(file: &mut File<JsonValue>, instance: &Insta
     Strategy::UnnamedVersionString => {
       set_prop(file, path_to_prop_str, JsonValue::String(raw_specifier));
     }
-    Strategy::VersionsByName => {
-      set_nested_prop(file, path_to_prop_str, &instance.descriptor.key, JsonValue::String(raw_specifier));
-    }
+    Strategy::VersionsByName => match &instance.descriptor.write_pointer {
+      Some(pointer) => set_prop(file, pointer, JsonValue::String(raw_specifier)),
+      None => set_nested_prop(file, path_to_prop_str, &instance.descriptor.key, JsonValue::String(raw_specifier)),
+    },
   };
 }
 
@@ -207,7 +218,10 @@ pub fn remove_instance_json(file: &mut File<JsonValue>, instance: &Instance) {
         remove_prop(file, parent_pointer, prop_name);
       }
     }
-    Strategy::VersionsByName => remove_prop(file, path, &instance.descriptor.key),
+    Strategy::VersionsByName => match &instance.descriptor.write_pointer {
+      Some(pointer) => remove_prop_and_emptied_parents(file, pointer, path),
+      None => remove_prop(file, path, &instance.descriptor.key),
+    },
   }
 }
 

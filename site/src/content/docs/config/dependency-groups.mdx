@@ -37,6 +37,8 @@ The name to use in place of the originals when referring to this group of merged
 
 When assigning this new dependency to version/semver groups etc, use the **aliasName** instead of the original name.
 
+A [scoped override](TERM_SCOPED_OVERRIDE) joins the group only when `dependencies` matches its [key](TERM_KEY), such as `qar@1>zoo` or `**>zoo`. Later groups can then select it through `dependencies` by the **aliasName**, but not with no `dependencies`. A group whose `dependencies` names only `zoo` leaves its scoped overrides out.
+
 ### dependencies <Badge text="Optional" variant="note" />
 
 <Dependencies />

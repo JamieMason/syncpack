@@ -27,7 +27,7 @@ const THE_TARGET_VERSION: Wanted = Wanted {
 
 fn get_snapped_to_specifier(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &[Instance]) -> Option<Rc<Specifier>> {
   for instance in all_instances {
-    if *instance.descriptor.internal_name == *dep.internal_name {
+    if *instance.descriptor.internal_name == *dep.internal_name && instance.descriptor.override_exemption.is_none() {
       let instance_idx = instance.source_idx();
       for &snapped_to_idx in snap_to {
         if instance_idx == snapped_to_idx {
@@ -47,7 +47,7 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
     if let Some(snapped_to_specifier) = get_snapped_to_specifier(snap_to, dep, arena) {
       debug!("{L2}a target version was found ({snapped_to_specifier:?})");
       dep.set_expected_specifier(&snapped_to_specifier);
-      for instance in dep.visit_instances(arena, 3) {
+      for instance in dep.visit_peers(arena, 3) {
         if instance.is_local_instance && !instance.already_equals(&snapped_to_specifier) {
           debug!("{L4}it is the local instance of a package developed locally in this monorepo");
           debug!("{L5}refuse to change it");
@@ -91,8 +91,7 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
       }
     } else {
       debug!("{L2}no target version was found");
-      for &idx in &dep.instances {
-        let instance = &arena[idx.0];
+      for instance in dep.visit_peers(arena, 3) {
         instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
       }
     }

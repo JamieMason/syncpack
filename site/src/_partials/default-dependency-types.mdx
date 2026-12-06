@@ -7,3 +7,5 @@
 | pnpmOverrides | `pnpm-workspace.yaml` | [`overrides`](HREF_PNPM_OVERRIDES)           |
 | prod          | `package.json`        | [`dependencies`](HREF_DEPENDENCIES)          |
 | resolutions   | `package.json`        | [`resolutions`](HREF_RESOLUTIONS)            |
+
+Keys in `pnpmOverrides`, such as `qar@1>zoo`, are read as the dependency they override. See [pnpm Override Keys](REF_DEPENDENCY_TYPES#pnpm-override-keys). The same applies to `resolutions` in a Yarn project, such as `qar/zoo`; elsewhere their keys are kept as written. See [Resolution Keys](REF_DEPENDENCY_TYPES#resolution-keys).

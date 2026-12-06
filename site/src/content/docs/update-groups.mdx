@@ -22,6 +22,8 @@ When syncpack reads each [instance](TERM_INSTANCE) of a [dependency](TERM_DEPEND
 
 An instance can match at most one update group. Instances which do not match any group fall through to the CLI's `--target` value (which defaults to `latest`).
 
+A [scoped override](TERM_SCOPED_OVERRIDE) is only selected by a `dependencies` pattern that matches its [key](TERM_KEY), such as `qar@1>zoo` or `**>zoo`. Unless an update group or [`--dependencies`](COMMAND_UPDATE#--dependencies) selects it this way, it is not offered updates and stays [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE).
+
 ## When --target is set
 
 When both the CLI's `--target` flag and a matched group's `target` apply to the same instance, the **stricter** of the two wins.
@@ -66,7 +68,7 @@ This means you can safely set the CLI default to `latest` and use update groups 
 
 ## Default values
 
-Any properties of an update group that are omitted will match-all by default, so the two examples below are equivalent.
+Any properties of an update group that are omitted will match-all by default, so the two examples below are equivalent. Neither selects a scoped override, because neither has a `dependencies` pattern that matches its key.
 
 <Tabs>
   <TabItem label="Short form">

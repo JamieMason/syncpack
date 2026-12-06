@@ -130,6 +130,7 @@ pub async fn context_with_registry_updates(
     &ctx.registry_config,
     &ctx.version_groups,
     &ctx.instances,
+    ctx.config.cli.filters.as_ref(),
     ctx.config.rcfile.max_concurrent_requests,
     &ReleaseAgePolicy::of_project(&ctx.config.rcfile, &ctx.disk, &ctx.registry_config).expect("release age policy is valid"),
   )

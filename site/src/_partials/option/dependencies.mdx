@@ -1,13 +1,17 @@
 import { Code } from "astro:components";
 
-Include dependencies whose name matches the given glob pattern.
+Include dependencies whose name or [key](TERM_KEY) matches the given glob pattern.
 
 To exclude, put a `!` at the start of your query.
+
+A [scoped override](TERM_SCOPED_OVERRIDE) is only included by a pattern that matches its key, such as `qar@1>zoo` or `**>zoo`, so `--dependencies zoo` leaves out `qar@1>zoo`, and a query which only excludes, such as `--dependencies '!zoo'`, leaves out every scoped override. Without `--dependencies`, every instance is included. See [`dependencies`](CONFIG_DEPENDENCY_GROUPS#dependencies) for patterns which match every scoped override of a dependency.
 
 <Code
 code={`
 # Exact match for "react"
 syncpack ${props.command} --dependencies 'react'
+# Every pnpm or npm override of "react" under a parent
+syncpack ${props.command} --dependencies '**>react'
 # Substring match for "react"
 syncpack ${props.command} --dependencies '**react**'
 # All dependencies under the AWS SDK scope

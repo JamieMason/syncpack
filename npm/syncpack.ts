@@ -287,7 +287,7 @@ type AnyString = string & {};
 /** Each Instance printed by `syncpack json` and `syncpack fix --reporter json` */
 export type JsonOutput = {
   dependency: string;
-  /** The key as written in the file, e.g. `qar@1>zoo` for a pnpm override; equal to `dependency` otherwise. */
+  /** The key the instance is written under within its dependency type, e.g. `qar@1>zoo` for a pnpm override; for a nested npm override, the keys on its path joined with `>`; equal to `dependency` for an ordinary dependency. */
   key: string;
   dependencyGroup: string;
   dependencyType: DependencyType;
@@ -350,6 +350,9 @@ export type StatusCode =
   | 'IsIdenticalToPin'
   | 'IsIdenticalToSnapTarget'
   | 'IsIgnored'
+  | 'IsScopedOverride'
+  | 'IsOverrideRemoval'
+  | 'IsOverrideReference'
   | 'IsLocalAndValid'
   | 'IsNonSemverButIdentical'
   | 'SatisfiesHighestOrLowestSemver'

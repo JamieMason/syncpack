@@ -1001,7 +1001,8 @@ mod disk_ops {
     crate::{
       dependency::{DependencyType, Strategy},
       disk::{
-        DetectedFormatting, copy_expected_specifier_json, detect_formatting, get_pretty_json_bytes, has_prop, package_name, parse_json_file,
+        DetectedFormatting, copy_expected_specifier_json, detect_formatting, get_pretty_json_bytes, has_prop, package_name,
+        parse_json_file, remove_prop_and_emptied_parents,
       },
       instance::{FixableInstance, Instance, InstanceDescriptor},
       source::SourceKind,
@@ -1030,8 +1031,10 @@ mod disk_ops {
       dependency_type: std::rc::Rc::new(dep_type),
       internal_name: name.into(),
       is_local_dependency: false,
+      override_exemption: None,
       key: name.into(),
       name: name.into(),
+      write_pointer: None,
       source_idx: SourceIdx(0),
       specifier: Specifier::new("0.0.0"), // ignored — overridden by mark_fixable below
     };
@@ -1257,6 +1260,54 @@ mod disk_ops {
     assert!(file.dirty);
     let deps = file.contents.pointer("/dependencies").unwrap().as_object().unwrap();
     assert!(!deps.contains_key("@scope/lib"));
+  }
+
+  #[test]
+  fn remove_prop_and_emptied_parents_prunes_up_to_the_kept_object() {
+    for (before, pointer, after, dirty) in [
+      (json!({"overrides": {"a": "1"}}), "/overrides/a", json!({"overrides": {}}), true),
+      (
+        json!({"overrides": {"a": {"b": {"c": "1"}}}}),
+        "/overrides/a/b/c",
+        json!({"overrides": {}}),
+        true,
+      ),
+      (
+        json!({"overrides": {"x": "1", "a": {"b": {"c": "1"}, "d": "1"}, "z": "1"}}),
+        "/overrides/a/b/c",
+        json!({"overrides": {"x": "1", "a": {"d": "1"}, "z": "1"}}),
+        true,
+      ),
+      (
+        json!({"overrides": {"foo": {".": "1", "bar": "2"}}}),
+        "/overrides/foo/.",
+        json!({"overrides": {"foo": {"bar": "2"}}}),
+        true,
+      ),
+      (
+        json!({"overrides": {"@s/qar": {"@s/zoo": "1"}}}),
+        "/overrides/@s~1qar/@s~1zoo",
+        json!({"overrides": {}}),
+        true,
+      ),
+      (
+        json!({"overrides": {"a~b": {"c": "1"}}}),
+        "/overrides/a~0b/c",
+        json!({"overrides": {}}),
+        true,
+      ),
+      (
+        json!({"overrides": {"a": {"c": "1"}}}),
+        "/overrides/a/missing",
+        json!({"overrides": {"a": {"c": "1"}}}),
+        false,
+      ),
+    ] {
+      let mut file = file_from_raw(&before.to_string());
+      remove_prop_and_emptied_parents(&mut file, pointer, "/overrides");
+      assert_eq!(file.contents.to_string(), after.to_string(), "{pointer}");
+      assert_eq!(file.dirty, dirty, "{pointer}");
+    }
   }
 
   #[test]

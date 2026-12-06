@@ -364,6 +364,15 @@ Warnings about the registry config are printed once, before the update table, as
 
 For the first two the error is `A registry refused the credentials, or they were not sent`. It is reported after the other updates are applied, and with [`--check`](COMMAND_UPDATE#--check) it applies even when nothing is outdated. Any other failure is listed, such as a `404`, a `5xx` response, a network error, an invalid registry URL or a package name which cannot be made into a safe URL, but does not change the exit code unless it is the last case above.
 
+## Scoped overrides
+
+A [scoped override](TERM_SCOPED_OVERRIDE), such as the [pnpm override](REF_DEPENDENCY_TYPES#pnpm-override-keys) `qar@1>zoo`, a nested [npm override](REF_DEPENDENCY_TYPES#npm-override-keys) or the Yarn [resolution](REF_DEPENDENCY_TYPES#resolution-keys) `qar/zoo`, is offered updates only when [`--dependencies`](#--dependencies) or an [update group](CONFIG_UPDATE_GROUPS)'s `dependencies` matches its [key](TERM_KEY). Otherwise it is reported as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE), left unchanged, and the registry is not asked on its account. When offered, the update is looked up under the dependency name `zoo`, and written to the key as written.
+
+```bash frame="none"
+# Offer updates to every pnpm or npm override of zoo under a parent
+syncpack update --dependencies '**>zoo'
+```
+
 ## Examples
 
 ```bash frame="none"

@@ -1,7 +1,9 @@
 use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, highest_eligible_for, indent,
-    preferred_range::{Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range},
+    preferred_range::{
+      Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range, mark_unless_its_range_mismatches,
+    },
     sort_updates_desc,
   },
   crate::{
@@ -57,9 +59,9 @@ const THE_PREFERRED_VERSION: Wanted = Wanted {
 
 fn get_highest_or_lowest_specifier(prefer_highest: bool, dep: &DependencyCore, arena: &[Instance]) -> Option<Rc<Specifier>> {
   let specifiers = dep
-    .get_instances(arena)
-    .filter(|(_, instance)| instance.descriptor.specifier.get_node_version().is_some())
-    .map(|(_, instance)| {
+    .peers(arena)
+    .filter(|instance| instance.descriptor.specifier.get_node_version().is_some())
+    .map(|instance| {
       instance
         .preferred_semver_range
         .as_ref()
@@ -114,37 +116,27 @@ fn updates_from_registry<'a>(
     .and_then(|registry_updates| registry_updates.updates_by_internal_name.get(&dep.internal_name))
 }
 
-/// Each instance of `dep` which is not a catalog definition, named in the
-/// debug log `level` steps in as it is reached. A catalog definition is
-/// marked on the way past and left out: what decides the specifier of the
-/// instances which use a dependency does not apply to where it is defined.
+/// Each of the `peers` of `dep` which is not a catalog definition.
 fn consumers<'a>(dep: &'a DependencyCore, arena: &'a [Instance], level: usize) -> impl Iterator<Item = &'a Instance> {
-  dep.visit_instances(arena, level).filter(move |instance| {
-    if instance.is_catalog_instance() {
-      debug!("{}it is a catalog definition (defensive short-circuit)", indent(level + 1));
-      mark_catalog_definition(instance);
-    }
-    !instance.is_catalog_instance()
-  })
+  dep
+    .visit_peers(arena, level)
+    .filter(move |instance| is_not_a_catalog_definition(instance, level))
 }
 
-/// A catalog definition is valid unless its semver group prefers a different range.
-fn mark_catalog_definition(instance: &Instance) {
-  if instance.must_match_preferred_semver_range()
-    && !instance.matches_preferred_semver_range()
-    && let Some(corrected) = instance.get_specifier_with_preferred_semver_range()
-  {
-    debug!("{L5}semver group prefers a different range; mark as SemverRangeMismatch ({corrected:?})");
-    instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
-    return;
+/// A catalog definition is marked on the way past and left out: what
+/// decides the specifier of the instances which use a dependency does not
+/// apply to where it is defined.
+fn is_not_a_catalog_definition(instance: &Instance, level: usize) -> bool {
+  if instance.is_catalog_instance() {
+    debug!("{}it is a catalog definition (defensive short-circuit)", indent(level + 1));
+    mark_unless_its_range_mismatches(instance, ValidInstance::IsCatalogDefinition, level + 2);
   }
-  debug!("{L5}mark as catalog definition");
-  instance.mark_valid(ValidInstance::IsCatalogDefinition, &instance.descriptor.specifier);
+  !instance.is_catalog_instance()
 }
 
 fn visit_invalid_local_package(dep: &DependencyCore, arena: &[Instance]) {
   debug!("{L2}it has an invalid local instance");
-  for instance in dep.visit_instances(arena, 3) {
+  for instance in dep.visit_peers(arena, 3) {
     if instance.is_local_instance {
       debug!("{L4}it is the invalid local instance");
       debug!("{L5}mark as suspect");
@@ -256,7 +248,14 @@ fn visit_registry_updates(dep: &DependencyCore, ctx: &Context, highest_first: &[
     dep.internal_name,
     highest_first.len()
   );
-  for instance in consumers(dep, &ctx.instances, 3) {
+  let not_catalog_definitions = dep
+    .visit_instances(&ctx.instances, 3)
+    .filter(|instance| is_not_a_catalog_definition(instance, 3));
+  for instance in not_catalog_definitions {
+    if instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref()) {
+      mark_unless_its_range_mismatches(instance, ValidInstance::IsScopedOverride, 4);
+      continue;
+    }
     offer_highest_eligible_update(instance, ctx.config.cli.target, highest_first);
   }
 }

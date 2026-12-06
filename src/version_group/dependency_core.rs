@@ -2,9 +2,10 @@
 //! group's rules worked out for it as a whole.
 
 use {
-  super::indent,
+  super::{indent, preferred_range::mark_unless_its_range_mismatches},
   crate::{
     dependency::UpdateName,
+    group_selector::GroupSelector,
     instance::{Instance, InstanceIdx, InstanceState},
     source::Source,
     specifier::Specifier,
@@ -49,13 +50,18 @@ impl DependencyCore {
     self.instances.iter().any(|idx| arena[idx.0].descriptor.is_local_dependency)
   }
 
-  pub fn get_update_url(&self, arena: &[Instance]) -> Option<UpdateName> {
+  pub fn get_update_url(&self, arena: &[Instance], filters: Option<&GroupSelector>) -> Option<UpdateName> {
     if self.has_local_dependency(arena) {
       let internal_name = &self.internal_name;
       debug!("'{internal_name}' includes a local package, skipping registry request");
       None
     } else if self.internal_name_is_supported() {
-      self.instances.iter().find_map(|idx| arena[idx.0].get_update_url())
+      self
+        .instances
+        .iter()
+        .map(|idx| &arena[idx.0])
+        .filter(|instance| !instance.is_left_out_of_updates(filters))
+        .find_map(Instance::get_update_url)
     } else {
       None
     }
@@ -96,9 +102,8 @@ impl DependencyCore {
   }
 
   pub fn every_specifier_is_already_identical(&self, arena: &[Instance]) -> bool {
-    if let Some(first_actual) = self.instances.first().map(|idx| &arena[idx.0].descriptor.specifier) {
-      self.instances.iter().all(|idx| {
-        let instance = &arena[idx.0];
+    if let Some(first_actual) = self.peers(arena).next().map(|instance| &instance.descriptor.specifier) {
+      self.peers(arena).all(|instance| {
         Rc::ptr_eq(&instance.descriptor.specifier, first_actual) || instance.descriptor.specifier.get_raw() == first_actual.get_raw()
       })
     } else {
@@ -109,16 +114,15 @@ impl DependencyCore {
   /// The `catalog:` specifier of the first instance which has one.
   pub fn get_catalog_protocol_specifier(&self, arena: &[Instance]) -> Option<Rc<Specifier>> {
     self
-      .instances
-      .iter()
-      .map(|idx| &arena[idx.0].descriptor.specifier)
+      .peers(arena)
+      .map(|instance| &instance.descriptor.specifier)
       .find(|specifier| specifier.is_catalog())
       .map(Rc::clone)
   }
 
   /// Does any instance have a specifier with a semver version in it?
   pub fn any_has_semver(&self, arena: &[Instance]) -> bool {
-    self.instances.iter().any(|idx| semver_of(&arena[idx.0]).is_some())
+    self.peers(arena).any(|instance| semver_of(instance).is_some())
   }
 
   /// Does every instance have a semver version, all with the same major
@@ -136,11 +140,34 @@ impl DependencyCore {
   /// Does every instance have a semver version which `agrees` with that of
   /// the first? Not so for a dependency with no instances.
   fn all_versions_agree(&self, arena: &[Instance], agrees: impl Fn(&Version, &Version) -> bool) -> bool {
-    let mut versions = self.instances.iter().map(|idx| semver_of(&arena[idx.0]));
+    let mut versions = self.peers(arena).map(semver_of);
     match versions.next() {
       Some(Some(first)) => versions.all(|version| version.is_some_and(|version| agrees(&first, &version))),
       _ => false,
     }
+  }
+
+  /// The instances whose versions are kept the same as each other's: all
+  /// but the overrides which are exempt, see `OverrideExemption`.
+  pub fn peers<'a>(&'a self, arena: &'a [Instance]) -> impl Iterator<Item = &'a Instance> {
+    self
+      .instances
+      .iter()
+      .map(move |idx| &arena[idx.0])
+      .filter(|instance| instance.descriptor.override_exemption.is_none())
+  }
+
+  /// `peers`, each named in the debug log `level` steps in as it is reached.
+  /// An exempt override is marked on the way past and left out: no version
+  /// group decides its version.
+  pub fn visit_peers<'a>(&'a self, arena: &'a [Instance], level: usize) -> impl Iterator<Item = &'a Instance> {
+    self.visit_instances(arena, level).filter(move |instance| {
+      if let Some(exemption) = instance.descriptor.override_exemption {
+        debug!("{}it is an override exempt from version groups ({exemption:?})", indent(level + 1));
+        mark_unless_its_range_mismatches(instance, exemption.status(), level + 2);
+      }
+      instance.descriptor.override_exemption.is_none()
+    })
   }
 
   /// The instances in the order they were added, each named in the debug

@@ -1,0 +1,22 @@
+---
+title: IsScopedOverride
+status: valid
+description: npm override, pnpm override or Yarn resolution which applies only to some of its dependents, so is left out of version mismatch checks
+---
+
+## When this happens
+
+- ✓ Instance is a [pnpm override](https://pnpm.io/settings#overrides) whose key names a parent, a version range, or both, or has a `:prod`, `:optional` or `:peer` suffix, such as `qar@1>zoo`, `zoo@<2`, `zoo@` or `zoo:prod`
+- ✓ Instance is an [npm override](https://docs.npmjs.com/cli/configuring-npm/package-json#overrides) nested under another dependency, or whose key has a range, such as `zoo@^1`
+- ✓ Instance is a [resolution](REF_DEPENDENCY_TYPES#resolution-keys) in a Yarn project whose key names a parent or a range, such as `qar/zoo`, `qar@1/zoo`, `zoo@^1` or `zoo@*`, or in Yarn 1 `qar/**/zoo` or `a/b/zoo`
+- ✓ No semver group selects it by its key and prefers a different range
+
+An override such as `zoo` is not scoped, nor is a resolution in a Yarn project such as `zoo` or `@s/zoo`, or `**/zoo` in Yarn 1, nor is an npm `zoo@`, `zoo@*` or top-level `"foo": { ".": ... }`. These are compared with the other instances of `zoo`.
+
+## Why it is valid
+
+A scoped override replaces `zoo` only for some of its dependents, so its version is not expected to match its siblings'. It does not decide the version they should use either.
+
+A scoped override is only selected by a `dependencies` pattern that matches its [key](TERM_KEY), such as `qar@1>zoo` or `**>zoo`. Otherwise syncpack reports it as IsScopedOverride and leaves it unchanged, even when a group's `dependencies` names `zoo` or the group has no `dependencies`.
+
+When a [semver group](CONFIG_SEMVER_GROUPS) selects it this way and prefers a different range, the instance is reported as `SemverRangeMismatch` instead. Banned, ignored and pinned [version groups](CONFIG_VERSION_GROUPS) which select it this way still apply.

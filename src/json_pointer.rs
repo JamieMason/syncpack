@@ -47,12 +47,13 @@ pub fn remove(target: &mut Value, pointer: &str) {
   }
 }
 
-/// `remove`, then remove each parent object which that leaves empty.
-pub fn remove_with_emptied_parents(target: &mut Value, pointer: &str) {
+/// `remove`, then remove each parent object which that leaves empty, up to
+/// but not including the one at `kept`.
+pub fn remove_with_emptied_parents(target: &mut Value, pointer: &str, kept: &str) {
   remove(target, pointer);
   let mut pointer = pointer;
   while let Some((parent, _)) = pointer.rsplit_once('/')
-    && !parent.is_empty()
+    && parent.len() > kept.len()
     && target.pointer(parent).and_then(Value::as_object).is_some_and(Map::is_empty)
   {
     remove(target, parent);

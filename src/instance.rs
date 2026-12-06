@@ -52,11 +52,17 @@ pub struct InstanceDescriptor {
   /// Distinct from `Instance::is_local_instance` (which means this instance
   /// IS a local package's own version declaration).
   pub is_local_dependency: bool,
+  /// Set when this is an override whose version no version group decides.
+  pub override_exemption: Option<OverrideExemption>,
   /// The key as written in the file; used to find the entry on disk and in ids.
   pub key: Name,
-  /// The name as written in the file. One `Rc` is shared by every instance
-  /// of that name.
+  /// The name of the dependency: the target of a pnpm or npm override key, or else
+  /// the key as written in the file. One `Rc` is shared by every instance of
+  /// that name.
   pub name: Name,
+  /// JSON pointer to the entry when it is nested deeper than a key of the
+  /// dependency type's path, such as an npm override under a parent.
+  pub write_pointer: Option<Name>,
   /// Index into `Sources::all` for the file this instance was read from. For
   /// catalog defs this points at the holding file (pnpm yaml or the Bun root
   /// pkg.json); for regular declarations it points at the consuming
@@ -64,6 +70,28 @@ pub struct InstanceDescriptor {
   pub source_idx: SourceIdx,
   /// The original specifier, never mutated.
   pub specifier: Rc<Specifier>,
+}
+
+/// Why an override is left out of the versions a version group keeps the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverrideExemption {
+  /// A pnpm or npm override or a yarn resolution which applies only under a parent or to a range of the target
+  Scoped,
+  /// A pnpm override of `-`, which removes the dependency
+  Removal,
+  /// An override of `$name`, which refers to the version of a root dependency
+  RootReference,
+}
+
+impl OverrideExemption {
+  /// The state of an instance which is exempt for this reason.
+  pub fn status(self) -> ValidInstance {
+    match self {
+      Self::Scoped => ValidInstance::IsScopedOverride,
+      Self::Removal => ValidInstance::IsOverrideRemoval,
+      Self::RootReference => ValidInstance::IsOverrideReference,
+    }
+  }
 }
 
 /// A single occurrence of a dependency in the project.
@@ -259,15 +287,8 @@ impl Instance {
     self.descriptor.specifier.get_raw() == expected.get_raw()
   }
 
-  /// Does this instance's specifier match the specifier of every one of the
-  /// given instances?
-  pub fn already_satisfies_all(&self, indices: &[InstanceIdx], arena: &[Instance]) -> bool {
-    !matches!(&*self.descriptor.specifier, Specifier::None)
-      && self.descriptor.specifier.satisfies_all(
-        &indices
-          .iter()
-          .map(|idx| Rc::clone(&arena[idx.0].descriptor.specifier))
-          .collect::<Vec<_>>(),
-      )
+  /// Does this instance's specifier match every one of `specifiers`?
+  pub fn already_satisfies_all(&self, specifiers: &[Rc<Specifier>]) -> bool {
+    !matches!(&*self.descriptor.specifier, Specifier::None) && self.descriptor.specifier.satisfies_all(specifiers)
   }
 }

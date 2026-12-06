@@ -93,6 +93,7 @@ async fn fetch_updates(ctx: &Context, registry_client: Option<Arc<dyn RegistryCl
     &ctx.registry_config,
     &ctx.version_groups,
     &ctx.instances,
+    ctx.config.cli.filters.as_ref(),
     ctx.config.rcfile.max_concurrent_requests,
     &release_age,
   )

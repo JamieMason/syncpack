@@ -2,7 +2,7 @@ use {
   crate::{
     dependency::{DependencyType, Strategy},
     group_selector::GroupSelector,
-    instance::InstanceDescriptor,
+    instance::{InstanceDescriptor, OverrideExemption},
     source::SourceKind,
     sources::SourceIdx,
     specifier::Specifier,
@@ -26,8 +26,10 @@ fn descriptor(name: &str, is_local_dependency: bool) -> InstanceDescriptor {
     dependency_type: Rc::new(make_dep_type()),
     internal_name: name.into(),
     is_local_dependency,
+    override_exemption: None,
     key: name.into(),
     name: name.into(),
+    write_pointer: None,
     source_idx: SourceIdx(0),
     specifier: Specifier::new("1.0.0"),
   }
@@ -108,7 +110,7 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
   ];
   let names = names_and_keys.map(|(name, _)| name);
   let packages = ["owner-pkg", "@scope/app", "docs", "tools-build"];
-  let dependency_filters: [&[&str]; 11] = [
+  let dependency_filters: [&[&str]; 13] = [
     &[],
     &["**"],
     &["react"],
@@ -120,6 +122,8 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
     &["$LOCAL", "lodash", "!react"],
     &["foo@1>**"],
     &["react**", "!foo@1>react"],
+    &["**>react"],
+    &["react", "!foo@1>react"],
   ];
   let package_filters: [&[&str]; 5] = [&[], &["**"], &["owner-pkg"], &["@scope/**", "!docs"], &["!tools-**"]];
   let dependency_type_filters: [&[&str]; 3] = [&[], &["prod"], &["!prod"]];
@@ -141,9 +145,13 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
           let prepared = selector.prepare(&names, &packages);
           for (name_position, (name, key)) in names_and_keys.iter().enumerate() {
             for (package_position, package) in packages.iter().enumerate() {
-              for is_local in [false, true] {
+              for (is_local, override_exemption) in [false, true]
+                .into_iter()
+                .flat_map(|is_local| [None, Some(OverrideExemption::Scoped)].map(|exemption| (is_local, exemption)))
+              {
                 let descriptor = InstanceDescriptor {
                   key: (*key).into(),
+                  override_exemption,
                   ..descriptor(name, is_local)
                 };
                 let candidate = Candidate::new(&descriptor, package);
@@ -151,7 +159,8 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
                   prepared.matches(&candidate, name_position, package_position),
                   selector.matches(&candidate),
                   "dependencies {dependencies:?} packages {package_filter:?} types {dependency_types:?} \
-                   specifiers {specifier_types:?} for '{name}' with key '{key}' (local: {is_local}) in '{package}'"
+                   specifiers {specifier_types:?} for '{name}' with key '{key}' (local: {is_local}, \
+                   exemption: {override_exemption:?}) in '{package}'"
                 );
                 compared += 1;
               }
@@ -161,7 +170,7 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
       }
     }
   }
-  assert_eq!(compared, 11 * 5 * 3 * 3 * 9 * 4 * 2);
+  assert_eq!(compared, 13 * 5 * 3 * 3 * 9 * 4 * 2 * 2);
 }
 
 fn keyed_descriptor(name: &str, key: &str) -> InstanceDescriptor {
@@ -197,4 +206,69 @@ fn exclusion_by_raw_key_wins_over_inclusion_by_name() {
   let s = selector(vec!["bar", "!foo@1>bar"]);
   assert!(!s.can_add(&keyed_descriptor("bar", "foo@1>bar"), PKG_NAME));
   assert!(s.can_add(&keyed_descriptor("bar", "foo@2>bar"), PKG_NAME));
+}
+
+fn scoped_descriptor(name: &str, key: &str) -> InstanceDescriptor {
+  InstanceDescriptor {
+    override_exemption: Some(OverrideExemption::Scoped),
+    ..keyed_descriptor(name, key)
+  }
+}
+
+#[test]
+fn a_scoped_override_is_not_selected_by_its_name() {
+  assert!(!selector(vec!["bar"]).can_add(&scoped_descriptor("bar", "foo@1>bar"), PKG_NAME));
+  assert!(!selector(vec!["ba*"]).can_add(&scoped_descriptor("bar", "foo@1>bar"), PKG_NAME));
+}
+
+#[test]
+fn a_scoped_override_is_selected_by_a_pattern_matching_its_key() {
+  for pattern in ["foo@1>bar", "**>bar", "*>bar", "foo@1>*"] {
+    assert!(
+      selector(vec![pattern]).can_add(&scoped_descriptor("bar", "foo@1>bar"), PKG_NAME),
+      "{pattern}"
+    );
+  }
+}
+
+#[test]
+fn a_scoped_override_is_not_selected_without_a_positive_dependencies_pattern() {
+  let cases: [&[&str]; 6] = [&[], &["**"], &["!foo"], &["$LOCAL"], &["!$LOCAL"], &["!$LOCAL", "!foo"]];
+  for dependencies in cases {
+    for is_local in [false, true] {
+      let descriptor = InstanceDescriptor {
+        is_local_dependency: is_local,
+        ..scoped_descriptor("bar", "foo@1>bar")
+      };
+      assert!(
+        !selector(dependencies.to_vec()).can_add(&descriptor, PKG_NAME),
+        "{dependencies:?} (local: {is_local})"
+      );
+    }
+  }
+}
+
+#[test]
+fn a_scoped_override_is_excluded_by_its_key_and_not_by_its_name() {
+  let scoped = scoped_descriptor("bar", "foo@1>bar");
+  assert!(selector(vec!["**>bar", "!bar"]).can_add(&scoped, PKG_NAME));
+  assert!(!selector(vec!["**>bar", "!foo@1>bar"]).can_add(&scoped, PKG_NAME));
+}
+
+#[test]
+fn a_scoped_override_is_not_selected_by_a_group_with_no_dependencies() {
+  let by_dependency_type = GroupSelector::new(vec![], vec!["prod".to_string()], "test".to_string(), vec![], vec![]);
+  let by_package = GroupSelector::new(vec![], vec![], "test".to_string(), vec![PKG_NAME.to_string()], vec![]);
+  let by_specifier_type = GroupSelector::new(vec![], vec![], "test".to_string(), vec![], vec!["exact".to_string()]);
+  for group in [by_dependency_type, by_package, by_specifier_type] {
+    assert!(!group.can_add(&scoped_descriptor("bar", "foo@1>bar"), PKG_NAME));
+  }
+}
+
+#[test]
+fn a_default_group_takes_a_scoped_override_and_a_dependencies_filter_still_needs_its_key() {
+  let scoped = scoped_descriptor("bar", "foo@1>bar");
+  assert!(selector(vec![]).admitting_scoped_overrides().can_add(&scoped, PKG_NAME));
+  assert!(!selector(vec!["bar"]).admitting_scoped_overrides().can_add(&scoped, PKG_NAME));
+  assert!(selector(vec!["**>bar"]).admitting_scoped_overrides().can_add(&scoped, PKG_NAME));
 }

@@ -122,8 +122,17 @@ pub(crate) fn indent(level: usize) -> &'static str {
 mod dependencies_by_position_test;
 
 #[cfg(test)]
+#[path = "version_group/npm_overrides_test.rs"]
+mod npm_overrides_test;
+#[cfg(test)]
+#[path = "version_group/pnpm_overrides_test.rs"]
+mod pnpm_overrides_test;
+#[cfg(test)]
 #[path = "version_group/sorted_instances_test.rs"]
 mod sorted_instances_test;
+#[cfg(test)]
+#[path = "version_group/yarn_resolutions_test.rs"]
+mod yarn_resolutions_test;
 
 /// A group of the config file: the instances its selector claims, gathered
 /// into dependencies, and the rule which says what version each should have.
@@ -207,15 +216,19 @@ impl VersionGroup {
     })
   }
 
-  pub fn get_update_urls(&self, arena: &[Instance]) -> Option<Vec<UpdateName>> {
-    self
-      .is_updatable()
-      .then(|| self.dependencies.values().filter_map(|d| d.get_update_url(arena)).collect())
+  pub fn get_update_urls(&self, arena: &[Instance], filters: Option<&GroupSelector>) -> Option<Vec<UpdateName>> {
+    self.is_updatable().then(|| {
+      self
+        .dependencies
+        .values()
+        .filter_map(|d| d.get_update_url(arena, filters))
+        .collect()
+    })
   }
 
   /// The group for every instance which no other group claims.
   pub fn get_catch_all() -> Self {
-    let selector = GroupSelector::new(vec![], vec![], "Default Version Group".into(), vec![], vec![]);
+    let selector = GroupSelector::new(vec![], vec![], "Default Version Group".into(), vec![], vec![]).admitting_scoped_overrides();
     Self::new(selector, Rule::PreferredSemver { prefer_highest: true })
   }
 

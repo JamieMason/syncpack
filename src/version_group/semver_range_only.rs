@@ -29,7 +29,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
       let actual_specifier = &instance.descriptor.specifier;
       debug!("{L2}visit instance '{}' ({actual_specifier:?})", instance.id);
 
-      if !instance.is_local_instance && registry_updates.is_some() {
+      if !instance.is_local_instance && registry_updates.is_some() && !instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref()) {
         let effective = match &instance.preferred_update_policy {
           Some(UpdatePolicy::Skip) => {
             debug!("{L3}updateGroup policy is Skip; mark as ignored");

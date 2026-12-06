@@ -1,12 +1,24 @@
 //! Which package to ask the registry about for an instance.
 
 use {
-  super::Instance,
-  crate::{dependency::UpdateName, rcfile::update_group::UpdatePolicy, specifier::Specifier},
+  crate::{
+    dependency::UpdateName,
+    group_selector::GroupSelector,
+    instance::{Instance, OverrideExemption},
+    rcfile::update_group::UpdatePolicy,
+    specifier::Specifier,
+  },
   log::debug,
 };
 
 impl Instance {
+  /// A scoped override is offered updates only when an update group or `--dependencies` selected it by its key
+  pub fn is_left_out_of_updates(&self, filters: Option<&GroupSelector>) -> bool {
+    self.descriptor.override_exemption == Some(OverrideExemption::Scoped)
+      && self.preferred_update_policy.is_none()
+      && !filters.is_some_and(GroupSelector::has_dependency_filters)
+  }
+
   /// The package to look up in the registry, which for an alias is the aliased package
   pub fn get_update_url(&self) -> Option<UpdateName> {
     if !self.is_local_instance && !matches!(self.preferred_update_policy, Some(UpdatePolicy::Skip)) {

@@ -142,6 +142,12 @@ pub enum ValidInstance {
   IsCatalogDefinition,
   /// - ✓ Instance is configured to be ignored by Syncpack
   IsIgnored,
+  /// - ✓ Instance is a pnpm override scoped to a parent or a range
+  IsScopedOverride,
+  /// - ✓ Instance removes a dependency from a pnpm override (`"-"`)
+  IsOverrideRemoval,
+  /// - ✓ Instance refers to a root dependency from an override (`$name`)
+  IsOverrideReference,
   /// - ✓ Instance is a local package and its version is valid
   IsLocalAndValid,
   /// - ✓ Instance is identical to the version of its locally-developed package

@@ -226,6 +226,8 @@ The name of the new dependency type you are adding to syncpack. Syncpack ships w
 
 The location in each package.json of the `{ "name": "version" }` object. Use dot notation for nested properties (eg. `dependencies`, `pnpm.overrides`).
 
+Only two locations have their keys read as [pnpm override keys](REF_DEPENDENCY_TYPES#pnpm-override-keys), such as `qar@1>zoo`: `pnpm.overrides` in `package.json` and `overrides` in `pnpm-workspace.yaml`. Keys anywhere else are read as dependency names. pnpm 11 and later ignore `pnpm.overrides` in `package.json` and read overrides only from `pnpm-workspace.yaml`, which the default `pnpmOverrides` type reads, so a custom type for `pnpm.overrides` matters only to projects on older pnpm.
+
 ### \[name\].strategy <Badge text="Required" variant="danger" />
 
 Must be `"versionsByName"`.

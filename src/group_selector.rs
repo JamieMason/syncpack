@@ -4,7 +4,11 @@ pub mod pattern_matcher;
 mod group_selector_test;
 
 use {
-  crate::{dependency::DependencyType, errors::UnsupportedConfigError, instance::InstanceDescriptor},
+  crate::{
+    dependency::DependencyType,
+    errors::UnsupportedConfigError,
+    instance::{InstanceDescriptor, OverrideExemption},
+  },
   pattern_matcher::PatternMatcher,
 };
 
@@ -54,6 +58,8 @@ pub struct GroupSelector {
   has_specifier_type_filters: bool,
   has_dependency_filters: bool,
   has_package_filters: bool,
+  /// Whether a scoped override must be selected by a `dependencies` pattern matching its key
+  scoped_needs_key: bool,
 }
 
 impl GroupSelector {
@@ -90,6 +96,7 @@ impl GroupSelector {
       has_specifier_type_filters: !include_specifier_types.is_empty() || !exclude_specifier_types.is_empty(),
       has_dependency_filters: !include_dependencies.is_empty() || !exclude_dependencies.is_empty() || match_local || exclude_local,
       has_package_filters: !include_packages.is_empty() || !exclude_packages.is_empty(),
+      scoped_needs_key: true,
 
       include_dependencies,
       exclude_dependencies,
@@ -103,6 +110,19 @@ impl GroupSelector {
       include_specifier_types,
       exclude_specifier_types,
     }
+  }
+
+  /// Default groups and the CLI filters take scoped overrides without a key match
+  pub fn admitting_scoped_overrides(self) -> Self {
+    Self {
+      scoped_needs_key: false,
+      ..self
+    }
+  }
+
+  /// Whether any `dependencies` pattern, `$LOCAL` or `!$LOCAL` was given
+  pub fn has_dependency_filters(&self) -> bool {
+    self.has_dependency_filters
   }
 
   /// Validate that all dependency type filters reference known dependency types.
@@ -127,8 +147,14 @@ impl GroupSelector {
   pub fn matches(&self, candidate: &Candidate) -> bool {
     self.decide(
       candidate,
-      || matches_any_pattern(candidate.internal_name, &self.exclude_dependencies) || candidate.key_matches(&self.exclude_dependencies),
-      || matches_any_pattern(candidate.internal_name, &self.include_dependencies) || candidate.key_matches(&self.include_dependencies),
+      || {
+        (candidate.name_selects() && matches_any_pattern(candidate.internal_name, &self.exclude_dependencies))
+          || candidate.key_matches(&self.exclude_dependencies)
+      },
+      || {
+        (candidate.name_selects() && matches_any_pattern(candidate.internal_name, &self.include_dependencies))
+          || candidate.key_matches(&self.include_dependencies)
+      },
       || self.matches_packages(candidate.package_name),
     )
   }
@@ -152,7 +178,13 @@ impl GroupSelector {
     if self.has_dependency_type_filters && !self.matches_dependency_types(candidate) {
       return false;
     }
-    if self.has_dependency_filters {
+    if candidate.is_scoped && (self.scoped_needs_key || self.has_dependency_filters) {
+      let is_excluded = !self.exclude_dependencies.is_empty() && name_is_excluded();
+      let is_included = !self.include_dependencies.is_empty() && name_is_included();
+      if is_excluded || !is_included {
+        return false;
+      }
+    } else if self.has_dependency_filters {
       let is_local = candidate.is_local_dependency;
       let is_excluded = (!self.exclude_dependencies.is_empty() && name_is_excluded()) || (self.exclude_local && is_local);
       if is_excluded {
@@ -246,8 +278,8 @@ impl PreparedSelector<'_> {
   pub fn matches(&self, candidate: &Candidate, name: usize, package: usize) -> bool {
     self.selector.decide(
       candidate,
-      || self.name_is_excluded[name] || candidate.key_matches(&self.selector.exclude_dependencies),
-      || self.name_is_included[name] || candidate.key_matches(&self.selector.include_dependencies),
+      || (candidate.name_selects() && self.name_is_excluded[name]) || candidate.key_matches(&self.selector.exclude_dependencies),
+      || (candidate.name_selects() && self.name_is_included[name]) || candidate.key_matches(&self.selector.include_dependencies),
       || self.package_matches[package],
     )
   }
@@ -267,6 +299,10 @@ pub struct Candidate<'a> {
   /// The raw key, when it differs from the name; cleared once a dependency group relabels the instance.
   pub distinct_key: Option<&'a str>,
   pub is_local_dependency: bool,
+  /// Its key names a parent or a version range, so only the key can select it
+  pub is_scoped: bool,
+  /// Matched under the label of a dependency group which selected it
+  pub is_relabelled: bool,
   pub package_name: &'a str,
   /// See `Specifier::get_config_identifier`
   pub specifier_type: &'static str,
@@ -280,6 +316,8 @@ impl<'a> Candidate<'a> {
       internal_name: &descriptor.internal_name,
       distinct_key: (descriptor.key != descriptor.name).then_some(descriptor.key.as_str()),
       is_local_dependency: descriptor.is_local_dependency,
+      is_scoped: descriptor.override_exemption == Some(OverrideExemption::Scoped),
+      is_relabelled: false,
       package_name,
       specifier_type: descriptor.specifier.get_config_identifier(),
     }
@@ -289,8 +327,14 @@ impl<'a> Candidate<'a> {
   pub fn under_label(self) -> Self {
     Self {
       distinct_key: None,
+      is_relabelled: true,
       ..self
     }
+  }
+
+  /// A label counts as the name only for a dependency group that already selected the instance by its key
+  fn name_selects(&self) -> bool {
+    !self.is_scoped || self.is_relabelled
   }
 
   fn key_matches(&self, patterns: &[PatternMatcher]) -> bool {

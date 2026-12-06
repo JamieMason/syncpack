@@ -29,9 +29,9 @@ fn get_highest_or_lowest_minor_specifier(
     None => return None,
   };
   let specifiers = dep
-    .get_instances(arena)
-    .filter(|(_, instance)| instance.descriptor.specifier.get_node_version().is_some())
-    .map(|(_, instance)| {
+    .peers(arena)
+    .filter(|instance| instance.descriptor.specifier.get_node_version().is_some())
+    .map(|instance| {
       instance
         .preferred_semver_range
         .as_ref()
@@ -57,7 +57,7 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
     debug!("{L2}no instances have a semver version");
     if dep.every_specifier_is_already_identical(arena) {
       debug!("{L3}but all are identical");
-      for instance in dep.visit_instances(arena, 4) {
+      for instance in dep.visit_peers(arena, 4) {
         instance.mark_valid(ValidInstance::IsNonSemverButIdentical, &instance.descriptor.specifier);
       }
     } else {
@@ -74,7 +74,7 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
   debug!("{L2}all instances share the same MAJOR");
   if dep.all_share_minor(arena) {
     debug!("{L3}all instances share the same MAJOR.MINOR");
-    for instance in dep.visit_instances(arena, 4) {
+    for instance in dep.visit_peers(arena, 4) {
       visit_instance_at_correct_minor(instance, &instance.descriptor.specifier);
     }
     return;
@@ -91,7 +91,7 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
     return;
   };
   debug!("{L4}fix target is {fix_target:?}");
-  for instance in dep.visit_instances(arena, 5) {
+  for instance in dep.visit_peers(arena, 5) {
     move_to_minor_of(instance, &fix_target);
   }
 }
@@ -209,7 +209,7 @@ fn determine_fix_specifier_for_wrong_minor(
 /// Mark every instance of a dependency as one which cannot be fixed, for a
 /// `reason` which applies to the dependency as a whole.
 fn mark_all_unfixable(dep: &DependencyCore, arena: &[Instance], level: usize, reason: UnfixableInstance) {
-  for instance in dep.visit_instances(arena, level) {
+  for instance in dep.visit_peers(arena, level) {
     instance.mark_unfixable(reason.clone());
   }
 }

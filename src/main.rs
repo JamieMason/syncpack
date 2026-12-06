@@ -32,6 +32,7 @@ mod group_selector;
 mod instance;
 mod json_pointer;
 mod logger;
+mod npm_override_key;
 mod parallel;
 mod pnpm_override_key;
 #[cfg(test)]
@@ -45,6 +46,10 @@ mod sources;
 #[cfg(test)]
 #[path = "test/test.rs"]
 mod test;
+mod yarn_resolution_key;
+#[cfg(test)]
+#[path = "yarn_resolution_key_test.rs"]
+mod yarn_resolution_key_test;
 pub use ::syncpack::specifier::{self, semver_range};
 mod syncpack;
 mod tui;

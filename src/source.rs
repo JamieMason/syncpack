@@ -57,7 +57,7 @@ impl FormatMismatch {
       FormatMismatchVariant::PropertyIsBannedByValueGroup | FormatMismatchVariant::PropertyIsNotInValueGroup
         if self.is_within_removed_object =>
       {
-        json_pointer::remove_with_emptied_parents(contents, &self.property_path)
+        json_pointer::remove_with_emptied_parents(contents, &self.property_path, "")
       }
       FormatMismatchVariant::PropertyIsBannedByValueGroup | FormatMismatchVariant::PropertyIsNotInValueGroup => {
         json_pointer::remove(contents, &self.property_path)

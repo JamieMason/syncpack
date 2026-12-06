@@ -39,9 +39,17 @@ A specific occurrence of a dependency in your monorepo, for example:
 
 There are 5 "instances" of the 1 "dependency" `uuid`.
 
+## Key
+
+The property name an [Instance](#instance) is written under within its [Dependency Type](#dependency-type), such as `qar@1>zoo` in pnpm overrides. For a nested npm override, syncpack joins the keys on its path with `>`: `{"qar@1": {"zoo": "2.0.0"}}` has the key `qar@1>zoo`, which does not appear in the file. For an ordinary dependency, the key is its name.
+
 ## Local Instance
 
 A specific occurrence of a dependency in your monorepo that is defined by the package's own `version` property. This is a package developed internally within your monorepo.
+
+## Override Reference
+
+An override whose value is `$zoo`, meaning the version the root `package.json` declares for `zoo`. It is left out of version mismatch checks and has the status [IsOverrideReference](STATUS_IS_OVERRIDE_REFERENCE).
 
 ## Package
 
@@ -50,6 +58,10 @@ A module within your monorepo defined by a package.json file. In a monorepo, you
 ## Rcfile
 
 A configuration file for syncpack (typically `.syncpackrc`, `.syncpackrc.js`, `.syncpackrc.json`, etc.) that defines how dependencies should be managed. This includes settings like version groups, semver groups, formatting options, and more.
+
+## Scoped Override
+
+A [pnpm](REF_DEPENDENCY_TYPES#pnpm-override-keys) or [npm](REF_DEPENDENCY_TYPES#npm-override-keys) override, or a [resolution](REF_DEPENDENCY_TYPES#resolution-keys) in a Yarn project, whose [key](#key) names a parent, a version range or both, such as `qar@1>zoo`, `zoo@<2` or `qar/zoo`, or a pnpm override with a `:prod`, `:optional` or `:peer` suffix, such as `zoo:prod`. It replaces a dependency only for some of its dependents, so it is left out of version mismatch checks. A scoped override is only selected by a `dependencies` pattern that matches its key, such as `qar@1>zoo` or `**>zoo`. Otherwise syncpack reports it as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE) and leaves it unchanged.
 
 ## Semver Group
 

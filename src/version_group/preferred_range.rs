@@ -40,6 +40,25 @@ pub(super) fn its_specifier_with_preferred_range(instance: &Instance) -> Rc<Spec
   instance.get_specifier_with_preferred_semver_range().unwrap()
 }
 
+/// Mark an instance whose version no version group decides as `state`,
+/// unless its semver group prefers a different semver range. Debug lines
+/// start `level` steps in.
+pub(super) fn mark_unless_its_range_mismatches(instance: &Instance, state: ValidInstance, level: usize) {
+  if instance.must_match_preferred_semver_range()
+    && !instance.matches_preferred_semver_range()
+    && let Some(corrected) = instance.get_specifier_with_preferred_semver_range()
+  {
+    debug!(
+      "{}semver group prefers a different range; mark as SemverRangeMismatch ({corrected:?})",
+      indent(level)
+    );
+    instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
+  } else {
+    debug!("{}mark as {state:?}", indent(level));
+    instance.mark_valid(state, &instance.descriptor.specifier);
+  }
+}
+
 /// Mark an instance which has the wanted version, and is in a semver group
 /// which prefers a different semver range to the one `wanted_specifier` has.
 /// Following the semver group is right if the result still satisfies the

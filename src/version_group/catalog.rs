@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L2, L3, L4, L5},
+  super::{Dependencies, DependencyCore, L1, L3, L4, L5},
   crate::{
     context::Context,
     disk::PackageManager,
@@ -35,10 +35,8 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
     let merged_winning_specifier: Option<Result<Rc<Specifier>, ()>> =
       missing_target_catalog_name.as_deref().map(|_| pick_winning_specifier(dep, arena));
 
-    for &idx in &dep.instances {
-      let instance = &arena[idx.0];
+    for instance in dep.visit_peers(arena, 2) {
       let actual_specifier = &instance.descriptor.specifier;
-      debug!("{L2}visit instance '{}' ({actual_specifier:?})", instance.id);
 
       // Branch 1: catalog definition → IsCatalogDefinition (def's own spec).
       if instance.is_catalog_instance() {
@@ -159,9 +157,7 @@ fn catalog_target_for(catalog_name: &str) -> Rc<Specifier> {
 /// - Otherwise (mixed semver/non-semver, or all-non-semver-but-different) → `Err(())` to signal `MissingFromCatalogAndNonSemverMismatch`.
 fn pick_winning_specifier(dep: &DependencyCore, arena: &[Instance]) -> Result<Rc<Specifier>, ()> {
   let consumer_specifiers: Vec<Rc<Specifier>> = dep
-    .instances
-    .iter()
-    .map(|idx| &arena[idx.0])
+    .peers(arena)
     .filter(|i| !i.is_catalog_instance())
     .map(|i| Rc::clone(&i.descriptor.specifier))
     .collect();

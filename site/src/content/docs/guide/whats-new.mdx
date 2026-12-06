@@ -9,6 +9,29 @@ import { Badge } from "@astrojs/starlight/components";
 
 [`minimumReleaseAge`](CONFIG_MINIMUM_RELEASE_AGE) is now read from `.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml` or `bunfig.toml` when the rcfile does not set it, and the new [`minimumReleaseAgeExclude`](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) exempts packages from it, also inherited from your package manager. Before, only `pnpm-workspace.yaml` was read, and not the exclude list. An invalid value fails `update` with `Invalid <key> in <source>`.
 
+## Override keys are read as the dependency they override <Badge text="15.6.0" variant="note" />
+
+Syncpack reads the key of a pnpm override, an npm override or a Yarn resolution as the dependency it overrides, so `qar@1>zoo`, `zoo@<2`, `zoo:prod` and `qar/zoo` are all instances of `zoo`. An override which replaces `zoo` everywhere joins the version group of `zoo` and is compared and fixed like any other instance. An override which replaces `zoo` only for some of its dependents is a [scoped override](TERM_SCOPED_OVERRIDE), reported as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE): valid, left out of version mismatch checks, and never deciding the version its siblings should use.
+
+A scoped override is only selected by a [`dependencies`](CONFIG_DEPENDENCY_GROUPS#dependencies) pattern that matches its [key](TERM_KEY), such as `qar@1>zoo` or `**>zoo`. Otherwise syncpack reports it as IsScopedOverride and leaves it unchanged. Version, semver, update and dependency groups, and `--dependencies`, all follow this rule. Any other instance is matched by its name or its key.
+
+- **pnpm:** keys in `pnpmOverrides`, and in a custom type which reads `pnpm.overrides` from `package.json`, are read as [pnpm override keys](REF_DEPENDENCY_TYPES#pnpm-override-keys). A key with a parent or a range, such as `qar@1>zoo`, `zoo@<2` or `zoo@`, or with a `:prod`, `:optional` or `:peer` suffix, is scoped.
+- **npm:** [`overrides`](REF_DEPENDENCY_TYPES#npm-override-keys) are read at any depth. `"qar@1": { "zoo": "2.0.0" }` is the dependency `zoo` with the key `qar@1>zoo`, and the `"."` value of `"foo": { ".": "1.0.0" }` is `foo`. Anything nested, and any key with a range such as `zoo@^1`, is scoped. `zoo@` and `zoo@*` apply to every `zoo`, so they are not. `fix` writes nested values in place, and a banned group removes only that entry and any parent object it leaves empty.
+- **Yarn:** in a Yarn project, [`resolutions`](REF_DEPENDENCY_TYPES#resolution-keys) are read the same way. `zoo` and `@s/zoo` are not scoped, nor is `**/zoo` in Yarn 1. A key with one parent or a range, such as `qar/zoo`, `qar@1/zoo` or `zoo@^1`, is scoped, and in Yarn 1 so is a deeper path such as `qar/**/zoo`. Yarn 2+ ignores a key which starts with `**/` or `*/`, or has more than one parent, so in a Yarn 2+ project syncpack keeps it as written. A project is Yarn 2+ when it has a `.yarnrc.yml`, `packageManager` names `yarn@2` or later, or `yarn.lock` starts with `__metadata:`. In any other project, keys in `resolutions` are kept as written, because npm and pnpm 11 don't read them.
+
+In pnpm overrides, a value of `"-"` ([IsOverrideRemoval](STATUS_IS_OVERRIDE_REMOVAL)) or `$zoo` ([IsOverrideReference](STATUS_IS_OVERRIDE_REFERENCE)) is valid and left out of version mismatch checks, and [`fix`](COMMAND_FIX) does not overwrite it. `$zoo` is recognised in npm `overrides` too.
+
+The key is shown in `lint` and `list` output when it differs from the name, and in a new `key` field in [`json`](COMMAND_JSON) output. Writing a `pnpm-workspace.yaml` entry whose key contains `:`, such as `zoo:prod`, no longer fails or rewrites the key, and the spacing and trailing comment of an edited value are kept.
+
+### Behaviour changes from 15.5.0
+
+- An override key is no longer its own dependency. The pnpm override `qar@1>zoo`, the npm override `zoo@^1` and the Yarn resolution `qar/zoo` were dependencies with those names; they are now scoped overrides of `zoo`. Nested npm overrides were ignored; they are now read.
+- The Yarn 1 resolution `**/zoo`, and the npm overrides `zoo@` and `zoo@*`, now join the version group of `zoo`, so a mismatch with `zoo` is reported and fixed.
+- In [`json`](COMMAND_JSON) output, `dependency` and `dependencyGroup` hold the dependency name, `zoo`, and the key is in `key`. Before, `dependency` was `qar@1>zoo`.
+- Three statuses are new, all valid: [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE), [IsOverrideRemoval](STATUS_IS_OVERRIDE_REMOVAL) and [IsOverrideReference](STATUS_IS_OVERRIDE_REFERENCE). `"-"` and `$zoo` were compared as versions, so `fix` could overwrite them.
+- A group with no `dependencies` no longer selects a scoped override, so a catch-all semver group no longer applies its range to one, and plain [`update`](COMMAND_UPDATE#scoped-overrides) no longer offers it updates. Use a pattern that matches its key, such as `**>zoo`.
+- `packageManager` decides which package manager a project uses before its lock files do, as described in the next section.
+
 ## Packages are found where your package manager finds them <Badge text="15.6.0" variant="note" />
 
 Syncpack finds a project's packages in the file its package manager reads: `packages` in `pnpm-workspace.yaml` for pnpm, and `workspaces` in `package.json` for npm, Yarn and Bun. Before, `workspaces` was read first, so a pnpm project which still had a `workspaces` field, which pnpm ignores, was read from the wrong list. See [`source`](CONFIG_SOURCE).

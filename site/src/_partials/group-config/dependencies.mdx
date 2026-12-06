@@ -1,9 +1,13 @@
 - An array of names of dependencies you've installed or otherwise reference in your package.json files.
-- If omitted, the default behaviour is to match every dependency.
+- A pattern is matched against the dependency name and, for a [pnpm](REF_DEPENDENCY_TYPES#pnpm-override-keys) or [npm](REF_DEPENDENCY_TYPES#npm-override-keys) override or a [resolution](REF_DEPENDENCY_TYPES#resolution-keys), the [key](TERM_KEY) as written.
+- A [scoped override](TERM_SCOPED_OVERRIDE) is only selected by a `dependencies` pattern that matches its key, such as `qar@1>zoo` or `**>zoo`. Otherwise syncpack reports it as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE) and leaves it unchanged. `"zoo"` selects `zoo` and its unscoped overrides, but not `qar@1>zoo`.
+- Its name is never used to select or exclude it: `"!zoo"` does not exclude `qar@1>zoo`, but `"!qar@1>zoo"` does. It is never selected by `"**"`, `"$LOCAL"`, `"!$LOCAL"` or `!` patterns alone.
+- A [dependency group](CONFIG_DEPENDENCY_GROUPS) whose `dependencies` matches the key of a scoped override gives it the group's `aliasName`, which later groups can then match.
+- If omitted, the default behaviour is to match every dependency except scoped overrides.
 - The strings can be any combination of exact matches or [glob](HREF_GLOB) patterns:
 
 ```json title="Examples of valid values"
-// match any dependency
+// match any dependency except scoped overrides, the same as omitting it
 dependencies: ["**"]
 
 // match all dependencies with a certain scope
@@ -11,7 +15,20 @@ dependencies: ["@aws-sdk/**"]
 
 // match specific dependencies by name
 dependencies: ["react", "react-dom"]
+
+// match one scoped override by its key
+dependencies: ["qar@1>zoo"]
 ```
+
+To select every scoped override of `zoo`, match each form of its key:
+
+| Dependency type                                           | Patterns                                      |
+| :-------------------------------------------------------- | :-------------------------------------------- |
+| [pnpm overrides](REF_DEPENDENCY_TYPES#pnpm-override-keys) | `"**>zoo"`, `"zoo@*"`, `"*>zoo@*"`, `"zoo:*"` |
+| [npm overrides](REF_DEPENDENCY_TYPES#npm-override-keys)   | `"**>zoo"`, `"zoo@*"`                         |
+| [Yarn resolutions](REF_DEPENDENCY_TYPES#resolution-keys)  | `"*/zoo"`, `"zoo@*"`                          |
+
+`"*/zoo"` also matches a dependency named `@scope/zoo`.
 
 ```json title="Where this pattern is matched against"
 {

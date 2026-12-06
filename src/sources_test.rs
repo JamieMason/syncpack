@@ -1,7 +1,9 @@
 use {
   crate::{
+    context::Context,
     dependency::{DependencyType, Strategy},
     disk::{Disk, File, detect_formatting, parse_yaml_file},
+    instance::{InstanceState, ValidInstance::IsScopedOverride},
     source::SourceKind,
     sources::{Sources, parse_catalog_name},
   },
@@ -590,5 +592,339 @@ mod interning {
     for _ in 0..5 {
       assert_eq!(summary(), first);
     }
+  }
+}
+
+/// (name, key, is scoped) of each instance read from `block`, sorted by key.
+fn read<'a>(ctx: &'a Context, block: &str) -> Vec<(&'a str, &'a str, bool)> {
+  let suffix = format!(" in {block}");
+  let mut rows: Vec<_> = ctx
+    .instances
+    .iter()
+    .filter(|instance| instance.id.ends_with(&suffix))
+    .map(|instance| {
+      (
+        instance.descriptor.name.as_ref(),
+        instance.descriptor.key.as_ref(),
+        *instance.state.borrow() == InstanceState::valid(IsScopedOverride),
+      )
+    })
+    .collect();
+  rows.sort_by_key(|row| row.1);
+  rows
+}
+
+mod pnpm_override_keys {
+  use {
+    crate::{sources::sources_test::read, test::builder::TestBuilder},
+    serde_json::json,
+  };
+
+  const YAML: &str = "overrides:\n  zoo: ^1.0.0\n  \"zoo:prod\": ^1.0.0\n  \"qar@1>zoo\": ^1.0.0\n  \"zoo@<2\": ^1.0.0\n  \"zoo@\": 1.0.0\n  \"@scope/foo@^1\": ^1.0.0\n  \"@babel/*\": ^7.0.0\n  \"foo > bar\": ^1.0.0\n";
+
+  #[tokio::test]
+  async fn yaml_override_keys_are_split_into_a_target_name_and_a_raw_key() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(YAML)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .run()
+      .await;
+    assert_eq!(
+      read(&ctx, "/overrides of pnpm-workspace.yaml"),
+      [
+        ("@babel/*", "@babel/*", false),
+        ("@scope/foo", "@scope/foo@^1", true),
+        ("foo > bar", "foo > bar", false),
+        ("zoo", "qar@1>zoo", true),
+        ("zoo", "zoo", false),
+        ("zoo", "zoo:prod", true),
+        ("zoo", "zoo@", true),
+        ("zoo", "zoo@<2", true),
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn custom_type_at_pnpm_overrides_in_package_json_is_parsed_too() {
+    let ctx = TestBuilder::new()
+      .with_config(json!({"customTypes": {"pnpmOverridesLegacy": {"strategy": "versionsByName", "path": "pnpm.overrides"}}}))
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "pnpm": {"overrides": {"qar@1>zoo": "^1.0.0", "zoo": "^1.0.0"}}
+      })])
+      .run()
+      .await;
+    assert_eq!(
+      read(&ctx, "/pnpm/overrides of pkg-a"),
+      [("zoo", "qar@1>zoo", true), ("zoo", "zoo", false)]
+    );
+  }
+
+  #[tokio::test]
+  async fn keys_outside_pnpm_override_locations_are_kept_as_the_name() {
+    let ctx = TestBuilder::new()
+      .with_config(json!({"customTypes": {"other": {"strategy": "versionsByName", "path": "config.overrides"}}}))
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "overrides": {"qar@1>zoo": "^1.0.0"},
+        "config": {"overrides": {"qar@1>zoo": "^1.0.0"}}
+      })])
+      .run()
+      .await;
+    assert_eq!(read(&ctx, "/overrides of pkg-a"), [("qar", "qar@1>zoo", true)]);
+    assert_eq!(read(&ctx, "/config/overrides of pkg-a"), [("qar@1>zoo", "qar@1>zoo", false)]);
+  }
+}
+
+mod yarn_resolution_keys {
+  use {
+    crate::{sources::sources_test::read, test::builder::TestBuilder},
+    serde_json::json,
+  };
+
+  fn resolutions() -> serde_json::Value {
+    json!({
+      "zoo": "^1.0.0",
+      "**/zoo": "^1.0.0",
+      "qar/zoo": "^1.0.0",
+      "qar/**/zoo": "^1.0.0",
+      "@s/qar/@s/zoo": "^1.0.0",
+      "zoo@^1": "^1.0.0",
+      "qar@1/zoo": "^1.0.0",
+      "**": "^1.0.0",
+      "qar@1>zoo": "^1.0.0",
+      "zoo:peer": "^1.0.0",
+      "zoo:prod": "^1.0.0",
+      "@a/zoo:optional": "^1.0.0",
+      "**/zoo@>=1": "^1.0.0",
+      "zoo@npm:>1": "^1.0.0",
+      "zoo@npm:bar@>1": "^1.0.0",
+      "zoo@>=1": "^1.0.0"
+    })
+  }
+
+  fn expected<'a>() -> Vec<(&'a str, &'a str, bool)> {
+    vec![
+      ("**", "**", false),
+      ("zoo", "**/zoo", false),
+      ("zoo", "**/zoo@>=1", true),
+      ("@a/zoo:optional", "@a/zoo:optional", false),
+      ("@s/zoo", "@s/qar/@s/zoo", true),
+      ("zoo", "qar/**/zoo", true),
+      ("zoo", "qar/zoo", true),
+      ("zoo", "qar@1/zoo", true),
+      ("zoo", "qar@1>zoo", true),
+      ("zoo", "zoo", false),
+      ("zoo:peer", "zoo:peer", false),
+      ("zoo:prod", "zoo:prod", false),
+      ("zoo", "zoo@>=1", true),
+      ("zoo", "zoo@^1", true),
+      ("zoo", "zoo@npm:>1", true),
+      ("zoo", "zoo@npm:bar@>1", true),
+    ]
+  }
+
+  #[tokio::test]
+  async fn root_resolution_keys_are_split_into_a_target_name_and_a_raw_key() {
+    let ctx = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0", "resolutions": resolutions()})])
+      .run()
+      .await;
+    assert_eq!(read(&ctx, "/resolutions of pkg-a"), expected());
+  }
+
+  #[tokio::test]
+  async fn yarn_2_keeps_globs_and_paths_of_more_than_one_parent_as_written() {
+    let as_written = ["**/zoo", "qar/**/zoo", "**/zoo@>=1", "*/zoo", "a/b/zoo"];
+    let mut resolutions = resolutions();
+    resolutions["*/zoo"] = json!("^1.0.0");
+    resolutions["a/b/zoo"] = json!("^1.0.0");
+    let ctx = TestBuilder::new()
+      .with_yarn_berry_package_manager()
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0", "resolutions": resolutions})])
+      .run()
+      .await;
+    let mut rows: Vec<_> = expected()
+      .into_iter()
+      .filter(|row| !as_written.contains(&row.1))
+      .chain(as_written.iter().map(|key| (*key, *key, false)))
+      .collect();
+    rows.sort_by_key(|row| row.1);
+    assert_eq!(read(&ctx, "/resolutions of pkg-a"), rows);
+  }
+
+  /// Only Yarn reads `resolutions`, so elsewhere each key is its own dependency.
+  fn expected_as_written(resolutions: &serde_json::Value) -> Vec<(&str, &str, bool)> {
+    let mut rows: Vec<_> = resolutions
+      .as_object()
+      .unwrap()
+      .keys()
+      .map(|key| (key.as_str(), key.as_str(), false))
+      .collect();
+    rows.sort_by_key(|row| row.1);
+    rows
+  }
+
+  #[tokio::test]
+  async fn resolution_keys_outside_yarn_projects_are_kept_as_written() {
+    let mut resolutions = resolutions();
+    resolutions["zoo@"] = json!("1.0.0");
+    type WithPackageManager = fn(TestBuilder) -> TestBuilder;
+    let projects: [(&str, WithPackageManager); 4] = [
+      ("pnpm", TestBuilder::with_pnpm_package_manager),
+      ("npm", TestBuilder::with_npm_package_manager),
+      ("bun", TestBuilder::with_bun_package_manager),
+      ("unknown", TestBuilder::with_unknown_package_manager),
+    ];
+    for (project, with_package_manager) in projects {
+      let ctx = with_package_manager(TestBuilder::new())
+        .with_packages(vec![
+          json!({"name": "pkg-a", "version": "0.0.0", "resolutions": resolutions.clone()}),
+        ])
+        .run()
+        .await;
+      assert_eq!(read(&ctx, "/resolutions of pkg-a"), expected_as_written(&resolutions), "{project}");
+    }
+  }
+
+  #[test]
+  fn resolution_keys_are_kept_as_written_when_no_package_manager_is_detected() {
+    let mut resolutions = resolutions();
+    resolutions["zoo@"] = json!("1.0.0");
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "resolutions": resolutions.clone()}),
+      ])
+      .build_and_visit_packages();
+    assert_eq!(read(&ctx, "/resolutions of pkg-a"), expected_as_written(&resolutions));
+  }
+
+  #[tokio::test]
+  async fn resolutions_of_a_non_root_package_are_read_the_same_way() {
+    let ctx = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0"}),
+        json!({"name": "pkg-b", "version": "0.0.0", "resolutions": resolutions()}),
+      ])
+      .run()
+      .await;
+    assert_eq!(read(&ctx, "/resolutions of pkg-b"), expected());
+  }
+}
+
+mod npm_override_keys {
+  use {
+    crate::{
+      context::Context,
+      instance::{InstanceState, ValidInstance::IsScopedOverride},
+      test::builder::TestBuilder,
+    },
+    serde_json::json,
+  };
+
+  /// (name, key, is scoped) of each instance read from `/overrides of pkg-a`, sorted by key.
+  fn read(ctx: &Context) -> Vec<(&str, &str, bool)> {
+    let mut rows: Vec<_> = ctx
+      .instances
+      .iter()
+      .filter(|instance| instance.id.ends_with(" in /overrides of pkg-a"))
+      .map(|instance| {
+        (
+          instance.descriptor.name.as_ref(),
+          instance.descriptor.key.as_ref(),
+          *instance.state.borrow() == InstanceState::valid(IsScopedOverride),
+        )
+      })
+      .collect();
+    rows.sort_by_key(|row| row.1);
+    rows
+  }
+
+  async fn read_overrides(overrides: serde_json::Value) -> Vec<(String, String, bool)> {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0", "overrides": overrides})])
+      .run()
+      .await;
+    read(&ctx)
+      .into_iter()
+      .map(|(name, key, scoped)| (name.to_string(), key.to_string(), scoped))
+      .collect()
+  }
+
+  fn expected(rows: &[(&str, &str, bool)]) -> Vec<(String, String, bool)> {
+    let mut rows: Vec<_> = rows.iter().map(|(n, k, s)| (n.to_string(), k.to_string(), *s)).collect();
+    rows.sort_by(|a, b| a.1.cmp(&b.1));
+    rows
+  }
+
+  #[tokio::test]
+  async fn every_string_leaf_at_any_depth_has_a_target_name_a_joined_key_and_a_scope() {
+    let rows = read_overrides(json!({
+      ".": "1.0.0",
+      "zoo": "^1.0.0",
+      "zoo@": "^1.0.0",
+      "zoo@*": "^1.0.0",
+      "zoo@^1": "^1.0.0",
+      "zoo@>=1 <2": "^1.0.0",
+      "@s/zoo": "^1.0.0",
+      "@s/zoo@^1": "^1.0.0",
+      "./x": "^1.0.0",
+      "qar@1": {"zoo": "^1.0.0"},
+      "@s/qar": {"@s/zoo": "^1.0.0"},
+      "a": {"b": {"zoo": "^1.0.0"}},
+      "foo": {".": "^1.0.0", "bar": "^1.0.0"},
+      "baz@^2": {".": "^1.0.0"},
+      "nul": null,
+      "num": 1,
+      "flag": true,
+      "list": ["^1.0.0"],
+      "empty": {},
+      "inner": {"nul": null, "num": 2, "list": []}
+    }))
+    .await;
+    assert_eq!(
+      rows,
+      expected(&[
+        ("zoo", "zoo", false),
+        ("zoo", "zoo@", false),
+        ("zoo", "zoo@*", false),
+        ("zoo", "zoo@^1", true),
+        ("zoo", "zoo@>=1 <2", true),
+        ("@s/zoo", "@s/zoo", false),
+        ("@s/zoo", "@s/zoo@^1", true),
+        ("./x", "./x", false),
+        ("zoo", "qar@1>zoo", true),
+        ("@s/zoo", "@s/qar>@s/zoo", true),
+        ("zoo", "a>b>zoo", true),
+        ("foo", "foo", false),
+        ("bar", "foo>bar", true),
+        ("baz", "baz@^2", true),
+      ])
+    );
+  }
+
+  #[tokio::test]
+  async fn a_dot_key_holding_an_object_is_skipped_at_every_level() {
+    type Row = (&'static str, &'static str, bool);
+    let cases: Vec<(serde_json::Value, Vec<Row>)> = vec![
+      (json!({".": {"zoo": "1.0.0"}, "a": {".": {"b": "3.0.0"}}}), vec![]),
+      (json!({".": {"zoo": "1.0.0"}, "zoo": "2.0.0"}), vec![("zoo", "zoo", false)]),
+      (json!({"a": {".": {".": "1.0.0"}}}), vec![]),
+      (
+        json!({"a": {".": "1.0.0", "b": {".": "2.0.0"}}}),
+        vec![("a", "a", false), ("b", "a>b", true)],
+      ),
+    ];
+    let mut actual = vec![];
+    let mut wanted = vec![];
+    for (overrides, rows) in cases {
+      actual.push((overrides.to_string(), read_overrides(overrides.clone()).await));
+      wanted.push((overrides.to_string(), expected(&rows)));
+    }
+    assert_eq!(actual, wanted);
   }
 }

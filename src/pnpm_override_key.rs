@@ -1,11 +1,8 @@
-// Remove once the parser is used by the rest of the crate.
-#![allow(dead_code)]
-
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PackageSelector {
-  pub name: String,
+pub struct PackageSelector<'a> {
+  pub name: &'a str,
   /// `Some("")` is a convergence key such as `foo@`
-  pub range: Option<String>,
+  pub range: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,10 +13,20 @@ pub enum OverrideTypeSuffix {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OverrideKey {
-  pub parent: Option<PackageSelector>,
-  pub target: PackageSelector,
+pub struct OverrideKey<'a> {
+  pub parent: Option<PackageSelector<'a>>,
+  pub target: PackageSelector<'a>,
   pub type_suffix: Option<OverrideTypeSuffix>,
+}
+
+impl OverrideKey<'_> {
+  /// Whether the override applies only under a parent, to a range of the
+  /// target or with a `:prod`, `:optional` or `:peer` suffix, rather than to
+  /// every version of the target.
+  pub fn is_scoped(&self) -> bool {
+    // pnpm before the suffix existed reads `zoo:prod` as a dependency of that name
+    self.parent.is_some() || self.target.range.is_some() || self.type_suffix.is_some()
+  }
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -34,12 +41,12 @@ pub enum OverrideKeyError {
 
 /// Parse a key of pnpm's `overrides`, such as `foo`, `foo@^1`, `bar@1>foo`,
 /// `foo@` or `@scope/*:peer`.
-pub fn parse_override_key(raw: &str) -> Result<OverrideKey, OverrideKeyError> {
+pub fn parse_override_key(raw: &str) -> Result<OverrideKey<'_>, OverrideKeyError> {
   let key = raw.trim();
   parse_parent_and_target(key).and_then(|override_key| check_convergence(key, override_key))
 }
 
-fn parse_parent_and_target(key: &str) -> Result<OverrideKey, OverrideKeyError> {
+fn parse_parent_and_target(key: &str) -> Result<OverrideKey<'_>, OverrideKeyError> {
   match find_parent_delimiter(key).map(|index| (&key[..index], &key[index + 1..])) {
     Some((_, child)) if find_parent_delimiter(child).is_some() => Err(invalid_selector(child)),
     Some((parent, child)) => parse_parent_selector(parent).and_then(|parent| {
@@ -69,7 +76,7 @@ fn find_parent_delimiter(key: &str) -> Option<usize> {
 
 /// A convergence key (`foo@`) cannot have a parent, a wildcard name or a type
 /// suffix.
-fn check_convergence(key: &str, override_key: OverrideKey) -> Result<OverrideKey, OverrideKeyError> {
+fn check_convergence<'a>(key: &str, override_key: OverrideKey<'a>) -> Result<OverrideKey<'a>, OverrideKeyError> {
   let target_converges = is_convergence(&override_key.target);
   if override_key
     .parent
@@ -85,28 +92,22 @@ fn check_convergence(key: &str, override_key: OverrideKey) -> Result<OverrideKey
 }
 
 fn is_convergence(selector: &PackageSelector) -> bool {
-  selector.range.as_deref() == Some("")
+  selector.range == Some("")
 }
 
 /// A parent is a target selector without a type suffix.
-fn parse_parent_selector(selector: &str) -> Result<PackageSelector, OverrideKeyError> {
+fn parse_parent_selector(selector: &str) -> Result<PackageSelector<'_>, OverrideKeyError> {
   parse_target_selector(selector).and_then(|(parent, type_suffix)| match type_suffix {
     Some(_) => Err(invalid_selector(selector)),
     None => Ok(parent),
   })
 }
 
-fn parse_target_selector(selector: &str) -> Result<(PackageSelector, Option<OverrideTypeSuffix>), OverrideKeyError> {
+fn parse_target_selector(selector: &str) -> Result<(PackageSelector<'_>, Option<OverrideTypeSuffix>), OverrideKeyError> {
   let (without_suffix, type_suffix) = strip_type_suffix(selector.trim());
   parse_wanted_dependency(without_suffix)
     .filter(|(_, range)| range.is_none_or(|range| !range.contains(':')))
-    .map(|(name, range)| {
-      let target = PackageSelector {
-        name: name.to_string(),
-        range: range.map(str::to_string),
-      };
-      (target, type_suffix)
-    })
+    .map(|(name, range)| (PackageSelector { name, range }, type_suffix))
     .ok_or_else(|| invalid_selector(selector))
 }
 
@@ -128,7 +129,7 @@ fn strip_type_suffix(selector: &str) -> (&str, Option<OverrideTypeSuffix>) {
   .unwrap_or((selector, None))
 }
 
-fn parse_wanted_dependency(selector: &str) -> Option<(&str, Option<&str>)> {
+pub(crate) fn parse_wanted_dependency(selector: &str) -> Option<(&str, Option<&str>)> {
   match split_name_suffix(selector) {
     Some((name, range)) => is_valid_old_npm_package_name(name).then_some((name, Some(range))),
     None => is_valid_old_npm_package_name(selector).then_some((selector, None)),
@@ -136,7 +137,7 @@ fn parse_wanted_dependency(selector: &str) -> Option<(&str, Option<&str>)> {
 }
 
 // Skips the first character so a scope's `@` stays in the name.
-fn split_name_suffix(selector: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_name_suffix(selector: &str) -> Option<(&str, &str)> {
   selector
     .char_indices()
     .skip(1)

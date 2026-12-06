@@ -1,6 +1,7 @@
 use {
   crate::{
     commands::update::{build_update_rows, filter_rows_for_display},
+    instance::{InstanceState, ValidInstance::IsScopedOverride},
     test::{builder::TestBuilder, mock_tui::MockTui},
   },
   serde_json::json,
@@ -501,7 +502,7 @@ mod registry_requests {
     let mut names: Vec<String> = ctx
       .version_groups
       .iter()
-      .filter_map(|group| group.get_update_urls(&ctx.instances))
+      .filter_map(|group| group.get_update_urls(&ctx.instances, ctx.config.cli.filters.as_ref()))
       .flatten()
       .map(|update_name| update_name.package_name)
       .collect();
@@ -3496,4 +3497,87 @@ mod bunfig_release_age {
     let builder = project(10).with_env(Env::from_pairs("linux", [("BUN_CONFIG_MINIMUM_RELEASE_AGE", "180")]));
     assert!(!offers_new_version(builder).await);
   }
+}
+
+const SCOPED_OVERRIDE: &str = "qar@1>zoo in /overrides of pnpm-workspace.yaml";
+
+fn scoped_pnpm_override() -> TestBuilder {
+  TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  \"qar@1>zoo\": 1.0.0\n")
+    .with_packages(vec![json!({"name": "package-a", "version": "1.0.0"})])
+    .with_registry_updates(json!({"zoo": ["1.0.0", "2.0.0"]}))
+}
+
+#[tokio::test]
+async fn a_scoped_pnpm_override_is_offered_an_update_under_the_target_name() {
+  let selected_by_key = [
+    scoped_pnpm_override().with_flag("--dependencies").with_flag("**>zoo"),
+    scoped_pnpm_override().with_update_group(json!({"dependencies": ["**>zoo"], "target": "latest"})),
+  ];
+  for builder in selected_by_key {
+    let requests = builder.request_log();
+    let (ctx, updates) = builder.run_with_updates().await;
+    assert_eq!(requests.sorted(), vec![("https://registry.npmjs.org/zoo".to_string(), None)]);
+    let rows = build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].dependency_name, "zoo");
+    assert_eq!(rows[0].current_raw, "1.0.0");
+    assert_eq!(rows[0].target_raw, "2.0.0");
+  }
+}
+
+#[tokio::test]
+async fn a_scoped_pnpm_override_is_not_offered_an_update_unless_selected_by_its_key() {
+  let not_selected_by_key = [
+    ("plain update", scoped_pnpm_override()),
+    (
+      "update group by name",
+      scoped_pnpm_override().with_update_group(json!({"dependencies": ["zoo"], "target": "latest"})),
+    ),
+    (
+      "update group with no dependencies",
+      scoped_pnpm_override().with_update_group(json!({"dependencyTypes": ["pnpmOverrides"], "target": "latest"})),
+    ),
+    (
+      "--dependency-types",
+      scoped_pnpm_override().with_flag("--dependency-types").with_flag("pnpmOverrides"),
+    ),
+  ];
+  for (label, builder) in not_selected_by_key {
+    let requests = builder.request_log();
+    let (ctx, updates) = builder.run_with_updates().await;
+    assert_eq!(requests.sorted(), vec![], "{label}");
+    let state = ctx
+      .instances
+      .iter()
+      .find(|instance| instance.id == SCOPED_OVERRIDE)
+      .map(|instance| instance.state.borrow().clone());
+    assert_eq!(state, Some(InstanceState::valid(IsScopedOverride)), "{label}");
+    assert!(build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW).is_empty(), "{label}");
+  }
+}
+
+#[tokio::test]
+async fn a_cli_dependencies_filter_by_name_hides_a_scoped_pnpm_override_from_update() {
+  let (ctx, updates) = scoped_pnpm_override()
+    .with_flag("--dependencies")
+    .with_flag("zoo")
+    .run_with_updates()
+    .await;
+  assert!(ctx.instances.iter().all(|instance| instance.id != SCOPED_OVERRIDE));
+  assert!(build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW).is_empty());
+}
+
+#[tokio::test]
+async fn a_semver_range_only_group_selecting_a_scoped_override_by_key_does_not_offer_it_an_update() {
+  let (ctx, updates) = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  \"qar@2>zoo\": ^2.0.0\n")
+    .with_packages(vec![
+      json!({"name": "package-a", "version": "1.0.0", "dependencies": {"zoo": "^4.0.0"}}),
+    ])
+    .with_version_group(json!({"dependencies": ["zoo", "**>zoo"], "policy": "semverRangeOnly"}))
+    .with_registry_updates(json!({"zoo": ["2.0.0", "4.0.0"]}))
+    .run_with_updates()
+    .await;
+  assert!(build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW).is_empty());
 }

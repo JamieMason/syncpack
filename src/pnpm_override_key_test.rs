@@ -1,13 +1,10 @@
 use crate::pnpm_override_key::{OverrideKey, OverrideKeyError, OverrideTypeSuffix, PackageSelector, parse_override_key};
 
-fn sel(name: &str, range: Option<&str>) -> PackageSelector {
-  PackageSelector {
-    name: name.to_string(),
-    range: range.map(str::to_string),
-  }
+fn sel<'a>(name: &'a str, range: Option<&'a str>) -> PackageSelector<'a> {
+  PackageSelector { name, range }
 }
 
-fn key(parent: Option<PackageSelector>, target: PackageSelector, type_suffix: Option<OverrideTypeSuffix>) -> OverrideKey {
+fn key<'a>(parent: Option<PackageSelector<'a>>, target: PackageSelector<'a>, type_suffix: Option<OverrideTypeSuffix>) -> OverrideKey<'a> {
   OverrideKey {
     parent,
     target,
@@ -15,7 +12,7 @@ fn key(parent: Option<PackageSelector>, target: PackageSelector, type_suffix: Op
   }
 }
 
-fn target_only(name: &str, range: Option<&str>) -> OverrideKey {
+fn target_only<'a>(name: &'a str, range: Option<&'a str>) -> OverrideKey<'a> {
   key(None, sel(name, range), None)
 }
 
@@ -143,6 +140,7 @@ fn rejects_unknown_type_suffixes_and_suffixed_parents() {
     "foo:peer>bar",
     "foo@1:peer>bar",
     "foo@:peer",
+    "bar>foo@:peer",
   ] {
     assert!(is_invalid_selector(raw), "{raw}");
   }

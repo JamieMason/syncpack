@@ -1,10 +1,12 @@
 use {
-  super::{Dependencies, L1, L2, L3, L4, L5},
+  super::{Dependencies, L1, L3, L4, L5},
   crate::{
     context::Context,
     instance::{FixableInstance, UnfixableInstance, ValidInstance},
+    specifier::Specifier,
   },
   log::debug,
+  std::rc::Rc,
 };
 
 #[cfg(test)]
@@ -16,11 +18,10 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
   for dep in dependencies.values() {
     debug!("visit same range version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
-    for &idx in &dep.instances {
-      let instance = &arena[idx.0];
+    let peer_specifiers: Vec<Rc<Specifier>> = dep.peers(arena).map(|instance| Rc::clone(&instance.descriptor.specifier)).collect();
+    for instance in dep.visit_peers(arena, 2) {
       let actual_specifier = &instance.descriptor.specifier;
-      debug!("{L2}visit instance '{}' ({actual_specifier:?})", instance.id);
-      if instance.already_satisfies_all(&dep.instances, arena) {
+      if instance.already_satisfies_all(&peer_specifiers) {
         debug!("{L3}its specifier satisfies all other instances in the group");
         if instance.must_match_preferred_semver_range() {
           debug!("{L4}it belongs to a semver group");

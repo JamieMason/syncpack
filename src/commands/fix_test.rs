@@ -898,24 +898,40 @@ fn pnpm_fix_banned_sole_flow_style_override_removes_the_overrides_key() {
   assert_eq!(rendered_yaml(&ctx), "packages:\n  - \"packages/*\"\nother: 1\n");
 }
 
+fn fix_pinned_scoped_react_override(group: serde_json::Value) -> Context {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  \"foo@1>react\": 19.2.6\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .with_version_group(group)
+    .build_and_visit_packages();
+  run_fix_ok(ctx)
+}
+
 #[test]
 fn pnpm_fix_updates_override_keyed_by_a_selector_in_place() {
-  let yaml = "overrides:\n  \"foo@1>react\": 19.2.6\n";
-  let ctx = TestBuilder::new()
-    .with_pnpm_catalogs(yaml)
-    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
-    .with_version_group(json!({
-      "label": "pin overrides",
-      "dependencyTypes": ["pnpmOverrides"],
-      "pinVersion": "19.2.7",
-    }))
-    .build_and_visit_packages();
-  let ctx = run_fix_ok(ctx);
+  let ctx = fix_pinned_scoped_react_override(json!({
+    "label": "pin overrides",
+    "dependencies": ["**>react"],
+    "dependencyTypes": ["pnpmOverrides"],
+    "pinVersion": "19.2.7",
+  }));
 
   let yaml = pnpm_yaml(&ctx).unwrap();
   let overrides = yaml.contents.get("overrides").and_then(|v| v.as_mapping()).unwrap();
   assert_eq!(overrides.get("foo@1>react").and_then(|v| v.as_str()), Some("19.2.7"));
   assert_eq!(overrides.len(), 1);
+}
+
+#[test]
+fn pnpm_fix_leaves_a_scoped_override_alone_for_a_group_with_no_dependencies() {
+  let ctx = fix_pinned_scoped_react_override(json!({
+    "label": "pin overrides",
+    "dependencyTypes": ["pnpmOverrides"],
+    "pinVersion": "19.2.7",
+  }));
+
+  let yaml = pnpm_yaml(&ctx).expect("pnpm-workspace.yaml is loaded");
+  assert!(yaml.patches.is_empty() && !yaml.dirty, "pnpm-workspace.yaml is left as written");
 }
 
 #[test]
@@ -1011,4 +1027,455 @@ fn pnpm_fix_banned_dep_is_removed_from_package_json_and_override_and_only_those_
     "unrelated dependency in the same package.json is untouched"
   );
   assert_eq!(rendered_yaml(&ctx), "overrides:\n  react: ^18.0.0\n");
+}
+
+const SCOPED_OVERRIDES_YAML: &str =
+  "overrides:\n  zoo: ^0.9.0\n  qar@1>zoo: ^2.0.0\n  \"qar@2>zoo\": ^2.0.0\n  zoo@<2: 1.9.0\n  zoo@: 1.0.0\n  keep: ^3.0.0\n";
+
+fn fix_scoped_overrides(group: serde_json::Value) -> Context {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs(SCOPED_OVERRIDES_YAML)
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "^1.0.0"}}),
+    ])
+    .with_version_group(group)
+    .build_and_visit_packages();
+  run_fix_ok(ctx)
+}
+
+#[test]
+fn pnpm_fix_leaves_scoped_overrides_alone_when_syncing_a_dependency() {
+  let ctx = fix_scoped_overrides(json!({"dependencies": ["zoo", "**>zoo", "zoo@*"], "preferVersion": "highestSemver"}));
+  assert_eq!(rendered_yaml(&ctx), SCOPED_OVERRIDES_YAML.replace("zoo: ^0.9.0", "zoo: ^1.0.0"));
+}
+
+#[test]
+fn pnpm_fix_banned_dependency_keeps_its_scoped_override_keys() {
+  let ctx = fix_scoped_overrides(json!({"dependencies": ["zoo"], "isBanned": true}));
+  assert_eq!(
+    rendered_yaml(&ctx),
+    "overrides:\n  qar@1>zoo: ^2.0.0\n  \"qar@2>zoo\": ^2.0.0\n  zoo@<2: 1.9.0\n  zoo@: 1.0.0\n  keep: ^3.0.0\n"
+  );
+}
+
+#[test]
+fn pnpm_fix_banned_scoped_override_keys_are_removed_and_the_rest_kept() {
+  let ctx = fix_scoped_overrides(json!({"dependencies": ["zoo", "**>zoo", "zoo@*"], "isBanned": true}));
+  assert_eq!(rendered_yaml(&ctx), "overrides:\n  keep: ^3.0.0\n");
+}
+
+#[test]
+fn pnpm_fix_pinned_dependency_writes_to_the_raw_key_of_a_scoped_override() {
+  let ctx =
+    fix_scoped_overrides(json!({"dependencies": ["zoo", "**>zoo", "zoo@*"], "dependencyTypes": ["pnpmOverrides"], "pinVersion": "3.0.0"}));
+  assert_eq!(
+    rendered_yaml(&ctx),
+    "overrides:\n  zoo: 3.0.0\n  qar@1>zoo: 3.0.0\n  \"qar@2>zoo\": 3.0.0\n  zoo@<2: 3.0.0\n  zoo@: 3.0.0\n  keep: ^3.0.0\n"
+  );
+}
+
+#[test]
+fn pnpm_fix_applies_a_semver_group_range_to_the_raw_key_of_a_scoped_override() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  qar@1>zoo: 2.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .with_semver_group(json!({"dependencies": ["qar@1>zoo"], "range": "^"}))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "overrides:\n  qar@1>zoo: ^2.0.0\n");
+}
+
+#[test]
+fn fix_pinned_scoped_override_in_package_json_writes_to_the_raw_key() {
+  let ctx = TestBuilder::new()
+    .with_config(json!({"customTypes": {"pnpmOverridesLegacy": {"strategy": "versionsByName", "path": "pnpm.overrides"}}}))
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "pnpm": {"overrides": {"qar@1>zoo": "^2.0.0", "keep": "^3.0.0"}}
+    })])
+    .with_version_group(json!({"dependencies": ["qar@1>zoo"], "dependencyTypes": ["pnpmOverridesLegacy"], "pinVersion": "3.0.0"}))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  let overrides = find_package(&ctx, "pkg-a").contents.pointer("/pnpm/overrides").cloned().unwrap();
+  assert_eq!(overrides, json!({"qar@1>zoo": "3.0.0", "keep": "^3.0.0"}));
+}
+
+#[test]
+fn pnpm_fix_rewrites_an_override_whose_key_holds_a_colon() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  \"zoo:prod\": 0.8.0 # pinned\n  keep: ^3.0.0\n")
+    .with_packages(vec![json!({"name": "root", "version": "1.0.0", "dependencies": {"zoo": "1.0.0"}})])
+    .with_version_group(json!({"dependencies": ["zoo:prod"], "pinVersion": "1.0.0"}))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "overrides:\n  \"zoo:prod\": 1.0.0 # pinned\n  keep: ^3.0.0\n");
+}
+
+#[test]
+fn pnpm_fix_leaves_an_override_with_a_type_suffix_untouched() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  \"zoo:prod\": 1.0.0\n")
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "^2.0.0"}}),
+    ])
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  let yaml = pnpm_yaml(&ctx).expect("pnpm-workspace.yaml is loaded");
+  assert!(yaml.patches.is_empty() && !yaml.dirty, "pnpm-workspace.yaml is left as written");
+  let zoo = find_package(&ctx, "pkg-a").contents.pointer("/dependencies/zoo").cloned().unwrap();
+  assert_eq!(zoo, json!("^2.0.0"));
+}
+
+#[test]
+fn pnpm_fix_banned_dependency_removes_an_override_whose_key_holds_a_colon() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  \"zoo:prod\": 0.8.0\n  keep: ^3.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .with_version_group(json!({"dependencies": ["zoo:prod"], "isBanned": true}))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "overrides:\n  keep: ^3.0.0\n");
+}
+
+#[test]
+fn pnpm_fix_applies_a_semver_group_range_to_an_unparseable_override_key() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  \"qar>zoo:dev\": 2.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .with_semver_group(json!({"dependencies": ["qar>zoo:dev"], "range": "^"}))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "overrides:\n  \"qar>zoo:dev\": ^2.0.0\n");
+}
+
+#[test]
+fn pnpm_fix_pinned_catalog_entry_replaces_its_alias_and_leaves_the_anchor_alone() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("catalog:\n  react: &v 1.0.0\n  zoo: *v\n")
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "catalog:", "react": "catalog:"}}),
+    ])
+    .with_version_group(json!({"dependencies": ["zoo"], "pinVersion": "3.0.0"}))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "catalog:\n  react: &v 1.0.0\n  zoo: 3.0.0\n");
+}
+
+#[test]
+fn pnpm_fix_override_aliasing_a_catalog_entry_replaces_only_the_override() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("catalog:\n  zoo: &v 1.0.0\noverrides:\n  zoo: *v\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "2.0.0"}})])
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "catalog:\n  zoo: &v 1.0.0\noverrides:\n  zoo: 2.0.0\n");
+}
+
+#[test]
+fn pnpm_fix_overrides_sharing_an_anchor_each_get_their_own_value() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  zoo: &v 0.8.0\n  bar: *v\n")
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "1.0.0", "bar": "2.0.0"}}),
+    ])
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "overrides:\n  zoo: &v 1.0.0\n  bar: 2.0.0\n");
+}
+
+#[test]
+fn pnpm_fix_pinned_anchored_catalog_entry_keeps_its_anchor() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("catalog:\n  zoo: &v 1.0.0\n  other: *v\n")
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "catalog:"}}),
+    ])
+    .with_version_group(json!({"dependencies": ["zoo"], "pinVersion": "3.0.0"}))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "catalog:\n  zoo: &v 3.0.0\n  other: *v\n");
+}
+
+mod override_directives {
+  use super::*;
+
+  const YAML: &str = "overrides:\n  zoo: $zoo\n  bar: \"-\"\n";
+
+  fn packages() -> Vec<serde_json::Value> {
+    vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "^1.0.0", "bar": "1.0.0", "sib": "^1.0.0"},
+        "overrides": {"zoo": "$zoo"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"sib": "^2.0.0"}}),
+    ]
+  }
+
+  #[test]
+  fn fix_leaves_references_and_removals_as_written_while_fixing_siblings() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(YAML)
+      .with_packages(packages())
+      .build_and_visit_packages();
+    let ctx = run_fix_ok(ctx);
+
+    let yaml = pnpm_yaml(&ctx).expect("pnpm-workspace.yaml is loaded");
+    assert!(yaml.patches.is_empty() && !yaml.dirty, "pnpm-workspace.yaml is left as written");
+    assert_eq!(
+      find_package(&ctx, "pkg-a")
+        .contents
+        .pointer("/overrides/zoo")
+        .and_then(|v| v.as_str()),
+      Some("$zoo")
+    );
+    assert_eq!(
+      find_package(&ctx, "pkg-a")
+        .contents
+        .pointer("/dependencies/sib")
+        .and_then(|v| v.as_str()),
+      Some("^2.0.0"),
+      "a sibling mismatch elsewhere is still fixed"
+    );
+  }
+
+  #[test]
+  fn fix_pins_a_removal_at_its_raw_key() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(YAML)
+      .with_packages(packages())
+      .with_version_group(json!({"dependencies": ["bar"], "pinVersion": "3.0.0"}))
+      .build_and_visit_packages();
+    let ctx = run_fix_ok(ctx);
+
+    let yaml = rendered_yaml(&ctx);
+    assert!(yaml.contains("  bar: 3.0.0\n"), "{yaml}");
+    assert!(!yaml.contains("\"-\""), "{yaml}");
+    assert_eq!(
+      find_package(&ctx, "pkg-a")
+        .contents
+        .pointer("/dependencies/bar")
+        .and_then(|v| v.as_str()),
+      Some("3.0.0")
+    );
+  }
+}
+
+mod npm_nested_overrides {
+  use super::*;
+
+  /// Runs `fix` on pkg-a with the given `overrides` block and group, and returns the resulting `overrides`.
+  fn fixed_overrides(overrides: serde_json::Value, group: serde_json::Value) -> serde_json::Value {
+    let mut group = group;
+    group["dependencyTypes"] = json!(["overrides"]);
+    let ctx = TestBuilder::new()
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0", "overrides": overrides})])
+      .with_version_group(group)
+      .build_and_visit_packages();
+    let ctx = run_fix_ok(ctx);
+    find_package(&ctx, "pkg-a")
+      .contents
+      .get("overrides")
+      .cloned()
+      .expect("overrides stay")
+  }
+
+  fn json_text(value: &serde_json::Value) -> String {
+    serde_json::to_string(value).unwrap()
+  }
+
+  #[test]
+  fn a_pinned_nested_leaf_is_written_in_place() {
+    let result = fixed_overrides(
+      json!({"keep": "1.0.0", "qar@1": {"other": "1.0.0", "zoo": "1.0.0"}}),
+      json!({"dependencies": ["**>zoo"], "pinVersion": "3.0.0"}),
+    );
+    assert_eq!(json_text(&result), r#"{"keep":"1.0.0","qar@1":{"other":"1.0.0","zoo":"3.0.0"}}"#);
+  }
+
+  #[test]
+  fn a_pinned_top_level_dot_leaf_is_written_in_place() {
+    let result = fixed_overrides(
+      json!({"foo": {".": "1.0.0", "bar": "1.0.0"}}),
+      json!({"dependencies": ["foo"], "pinVersion": "3.0.0"}),
+    );
+    assert_eq!(json_text(&result), r#"{"foo":{".":"3.0.0","bar":"1.0.0"}}"#);
+  }
+
+  #[test]
+  fn pruning_climbs_through_every_emptied_parent_but_keeps_siblings() {
+    let result = fixed_overrides(
+      json!({"keep": "1.0.0", "a": {"b": {"zoo": "1.0.0"}}, "c": {"d": {"zoo": "1.0.0"}, "e": "2.0.0"}}),
+      json!({"dependencies": ["**>zoo"], "isBanned": true}),
+    );
+    assert_eq!(json_text(&result), r#"{"keep":"1.0.0","c":{"e":"2.0.0"}}"#);
+  }
+
+  #[test]
+  fn banning_the_dot_leaf_keeps_its_siblings() {
+    let result = fixed_overrides(
+      json!({"foo": {".": "1.0.0", "bar": "2.0.0"}}),
+      json!({"dependencies": ["foo"], "isBanned": true}),
+    );
+    assert_eq!(json_text(&result), r#"{"foo":{"bar":"2.0.0"}}"#);
+  }
+
+  #[test]
+  fn banning_a_nested_leaf_with_scoped_package_names_removes_only_that_leaf() {
+    let result = fixed_overrides(
+      json!({"@s/qar": {"@s/zoo": "1.0.0", "@s/other": "1.0.0"}}),
+      json!({"dependencies": ["@s/qar>@s/zoo"], "isBanned": true}),
+    );
+    assert_eq!(json_text(&result), r#"{"@s/qar":{"@s/other":"1.0.0"}}"#);
+  }
+
+  #[test]
+  fn banning_by_joined_key_removes_only_that_leaf() {
+    let result = fixed_overrides(
+      json!({"zoo": "1.0.0", "qar@1": {"zoo": "1.0.0"}}),
+      json!({"dependencies": ["qar@1>zoo"], "isBanned": true}),
+    );
+    assert_eq!(json_text(&result), r#"{"zoo":"1.0.0"}"#);
+  }
+
+  #[test]
+  fn flat_overrides_are_pinned_and_removed_as_before() {
+    let pinned = fixed_overrides(
+      json!({"zoo": "1.0.0", "bar": "1.0.0"}),
+      json!({"dependencies": ["zoo"], "pinVersion": "3.0.0"}),
+    );
+    assert_eq!(json_text(&pinned), r#"{"zoo":"3.0.0","bar":"1.0.0"}"#);
+    let banned = fixed_overrides(
+      json!({"zoo": "1.0.0", "bar": "1.0.0"}),
+      json!({"dependencies": ["zoo"], "isBanned": true}),
+    );
+    assert_eq!(json_text(&banned), r#"{"bar":"1.0.0"}"#);
+  }
+}
+
+fn fix_resolutions(group: serde_json::Value) -> Context {
+  let ctx = TestBuilder::new()
+    .with_yarn_package_manager()
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"zoo": "^2.0.0"},
+      "resolutions": {"**/zoo": "^1.0.0", "qar/zoo": "^1.0.0", "keep": "^3.0.0"},
+    })])
+    .with_version_group(group)
+    .build_and_visit_packages();
+  run_fix_ok(ctx)
+}
+
+#[test]
+fn fix_rewrites_a_resolution_at_its_raw_key_and_leaves_a_scoped_one_untouched() {
+  let ctx = fix_resolutions(json!({"dependencies": ["zoo"]}));
+
+  let pkg = find_package(&ctx, "pkg-a");
+  assert_eq!(
+    pkg.contents.pointer("/resolutions/**~1zoo").and_then(|v| v.as_str()),
+    Some("^2.0.0")
+  );
+  assert_eq!(
+    pkg.contents.pointer("/resolutions/qar~1zoo").and_then(|v| v.as_str()),
+    Some("^1.0.0")
+  );
+  assert_eq!(pkg.contents.pointer("/resolutions").and_then(|v| v.as_object()).unwrap().len(), 3);
+}
+
+#[test]
+fn fix_banned_resolution_is_removed_by_its_raw_key() {
+  let ctx = fix_resolutions(json!({"dependencies": ["qar/zoo"], "dependencyTypes": ["resolutions"], "isBanned": true}));
+
+  let pkg = find_package(&ctx, "pkg-a");
+  let keys: Vec<&String> = pkg
+    .contents
+    .get("resolutions")
+    .and_then(|v| v.as_object())
+    .unwrap()
+    .keys()
+    .collect();
+  assert_eq!(keys, ["**/zoo", "keep"]);
+  assert!(pkg.is_dirty());
+}
+
+#[test]
+fn fix_leaves_a_resolution_with_a_pnpm_type_suffix_and_the_dependency_it_resembles_untouched() {
+  for value in ["-", "2.0.0"] {
+    let ctx = run_fix_ok(
+      TestBuilder::new()
+        .with_yarn_package_manager()
+        .with_packages(vec![json!({
+          "name": "pkg-a",
+          "version": "0.0.0",
+          "dependencies": {"zoo": "1.0.0"},
+          "resolutions": {"zoo:peer": value},
+        })])
+        .build_and_visit_packages(),
+    );
+
+    let pkg = find_package(&ctx, "pkg-a");
+    assert_eq!(
+      pkg.contents.pointer("/resolutions/zoo:peer").and_then(|v| v.as_str()),
+      Some(value),
+      "{value}"
+    );
+    assert_eq!(
+      pkg.contents.pointer("/dependencies/zoo").and_then(|v| v.as_str()),
+      Some("1.0.0"),
+      "{value}"
+    );
+  }
+}
+
+#[test]
+fn fix_reads_resolutions_as_written_outside_yarn_projects() {
+  let ctx = run_fix_ok(
+    TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"zoo": "1.0.0", "bar": "1.0.0", "baz": "1.0.0"},
+        "resolutions": {
+          "zoo:peer": "2.0.0",
+          "**/zoo": "3.0.0",
+          "bar": "-",
+          "baz": "$baz",
+        },
+      })])
+      .build_and_visit_packages(),
+  );
+
+  let pkg = find_package(&ctx, "pkg-a");
+  let value_at = |pointer: &str| pkg.contents.pointer(pointer).and_then(|v| v.as_str());
+  assert_eq!(
+    value_at("/dependencies/zoo"),
+    Some("1.0.0"),
+    "each resolution key is its own dependency"
+  );
+  assert_eq!(value_at("/resolutions/zoo:peer"), Some("2.0.0"));
+  assert_eq!(value_at("/resolutions/**~1zoo"), Some("3.0.0"));
+  assert_eq!(value_at("/resolutions/bar"), Some("1.0.0"), "`-` is an ordinary value here");
+  assert_eq!(value_at("/resolutions/baz"), Some("1.0.0"), "`$baz` is an ordinary value here");
+}
+
+#[test]
+fn fix_leaves_yarn_2_globs_and_paths_of_more_than_one_parent_untouched() {
+  let ctx = run_fix_ok(
+    TestBuilder::new()
+      .with_yarn_berry_package_manager()
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"zoo": "^2.0.0"},
+        "resolutions": {"**/zoo": "1.0.0", "*/zoo": "1.0.0", "a/b/zoo": "1.0.0"},
+      })])
+      .build_and_visit_packages(),
+  );
+
+  let pkg = find_package(&ctx, "pkg-a");
+  let value_at = |pointer: &str| pkg.contents.pointer(pointer).and_then(|v| v.as_str());
+  assert_eq!(value_at("/dependencies/zoo"), Some("^2.0.0"));
+  for pointer in ["/resolutions/**~1zoo", "/resolutions/*~1zoo", "/resolutions/a~1b~1zoo"] {
+    assert_eq!(value_at(pointer), Some("1.0.0"), "{pointer}");
+  }
 }

@@ -32,6 +32,90 @@ syncpack lint --dependency-types pnpmCatalog
 syncpack list --dependency-types 'pnpmCatalog:react18'
 ```
 
+## pnpm Override Keys
+
+In `pnpmOverrides`, and in a custom type which reads `pnpm.overrides` from `package.json` (see [Migrate to 15](GUIDE_MIGRATE_V15)), syncpack reads each key as the dependency it overrides. These keys are all read as the dependency `zoo`:
+
+| Key         | Overrides `zoo`                                                |
+| :---------- | :------------------------------------------------------------- |
+| `zoo`       | everywhere                                                     |
+| `zoo:prod`  | only in `dependencies` (`:optional` and `:peer` work the same) |
+| `qar@1>zoo` | only as a dependency of `qar@1`                                |
+| `zoo@<2`    | only where its version matches `<2`                            |
+| `zoo@`      | the convergence form, scoped like `zoo@<2`                     |
+
+A key which names a parent or a range, or has a `:prod`, `:optional` or `:peer` suffix, is a scoped override, reported as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE), left out of version mismatch checks and never rewritten to match its siblings. A group or `--dependencies` selects it only by a pattern that matches its key, such as `qar@1>zoo`, `**>zoo`, `zoo@*`, `*>zoo@*` or `zoo:*`, never by the name `zoo`. A suffix is scoped because only newer pnpm reads it: older pnpm reads `zoo:prod` as a dependency of that name. An unscoped key is compared with the other instances of `zoo`. A key pnpm rejects, or a wildcard name such as `@babel/*`, is kept as written as the name.
+
+Two values are valid wherever they appear in pnpm overrides, and are left out of version mismatch checks:
+
+- `"-"` removes the dependency, reported as [IsOverrideRemoval](STATUS_IS_OVERRIDE_REMOVAL)
+- `$zoo` uses the version the root `package.json` declares for `zoo`, reported as [IsOverrideReference](STATUS_IS_OVERRIDE_REFERENCE). This is also recognised in npm `overrides`.
+
+`syncpack fix` does not overwrite either. A bare `$`, and these values in `dependencies` or `resolutions`, are treated as any other version.
+
+## npm Override Keys
+
+In the `overrides` of `package.json`, syncpack reads every string value, at any depth, as an instance of the dependency it overrides. Keys follow npm's rules: `name@range`, with no `>` syntax. A nested key is shown as its parents joined with `>`, in `lint` and `list` output and in the `key` field of [`json`](COMMAND_JSON).
+
+```json frame="none"
+{
+  "overrides": {
+    "zoo": "1.0.0",
+    "qar@1": { "zoo": "2.0.0" },
+    "foo": { ".": "1.0.0", "bar": "2.0.0" }
+  }
+}
+```
+
+| Value | Dependency | Key         | Scoped |
+| :---- | :--------- | :---------- | :----- |
+| 1.0.0 | `zoo`      | `zoo`       | no     |
+| 2.0.0 | `zoo`      | `qar@1>zoo` | yes    |
+| 1.0.0 | `foo`      | `foo`       | no     |
+| 2.0.0 | `bar`      | `foo>bar`   | yes    |
+
+The `"."` value overrides the dependency named by its parent. `zoo@` and `zoo@*` apply to every `zoo`, so they are not scoped. A key with a range such as `zoo@^1`, and anything nested under another dependency, is a scoped override: reported as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE), left out of version mismatch checks and never rewritten to match its siblings. A group or `--dependencies` selects it only by a pattern that matches its key, such as `qar@1>zoo`, `**>zoo` or `zoo@*`, never by the name `zoo`. An unscoped value is compared and fixed like a dependency, and a `$zoo` value is reported as [IsOverrideReference](STATUS_IS_OVERRIDE_REFERENCE).
+
+`syncpack fix` writes a nested value in place. A [banned](VERSION_GROUP_BANNED) group removes only that entry, and deletes any parent object it leaves empty, since an empty `"qar@1": {}` would still act as an override in npm. `overrides` itself is kept.
+
+syncpack reads `overrides` in every package.json, although npm only uses the one in the root.
+
+## Resolution Keys
+
+In a Yarn project, syncpack reads each key in `resolutions` as the dependency it resolves. In any other project, each key is kept as written. See [how syncpack tells which package manager a project uses](CONFIG_SOURCE).
+
+### In a Yarn project
+
+Yarn 1 and Yarn 2+ read keys differently. syncpack treats a project as [Yarn 2+](COMMAND_UPDATE#yarn-berry) when its root has a `.yarnrc.yml`, `packageManager` names `yarn@2` or later, or the first line of `yarn.lock` which is not blank or a comment starts with `__metadata:`. Otherwise it is Yarn 1. These keys are read as the dependency `zoo`, unless marked as kept as written:
+
+| Key             | Resolves `zoo`                               | Scoped in Yarn 1 | Scoped in Yarn 2+ |
+| :-------------- | :------------------------------------------- | :--------------- | :---------------- |
+| `zoo`           | everywhere                                   | no               | no                |
+| `@s/zoo`        | everywhere (a scoped name, here `@s/zoo`)    | no               | no                |
+| `**/zoo`        | everywhere (`**/**/zoo` works the same)      | no               | kept as written   |
+| `qar/zoo`       | only as a dependency of `qar`                | yes              | yes               |
+| `qar/**/zoo`    | only below `qar`, at any depth               | yes              | kept as written   |
+| `a/b/zoo`       | only as a dependency of `b`, below `a`       | yes              | kept as written   |
+| `@s/qar/@s/zoo` | only as a dependency of `@s/qar`             | yes              | yes               |
+| `qar@1/zoo`     | only as a dependency of `qar@1`              | yes              | yes               |
+| `zoo@^1`        | only where its version matches `^1`          | yes              | yes               |
+| `zoo@npm:^1`    | only where its version matches `npm:^1`      | yes              | yes               |
+| `zoo@*`         | scoped like any key with a range             | yes              | yes               |
+
+A scoped key is reported as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE), left out of version mismatch checks and never rewritten to match its siblings. A group or `--dependencies` selects it only by a pattern that matches its key, such as `qar/zoo`, `*/zoo` or `zoo@*`, never by the name `zoo`. `*/zoo` also matches a dependency named `@scope/zoo`. An unscoped key joins the version group of `zoo` and is compared and fixed like a dependency. In Yarn 2+, a key which starts with `**/` or `*/`, or has more than one parent, is kept as written as its own dependency, because Yarn 2+ ignores it with a warning.
+
+A key with a pnpm parent, such as `qar@1>zoo`, is read with the rules in [pnpm Override Keys](#pnpm-override-keys) and is always scoped. Other pnpm forms, such as `zoo:peer`, are read with Yarn's rules, because Yarn never applies them to `zoo`. A key which names no single dependency, such as `**`, `*`, `foo*bar`, `zoo@` or one with a malformed slash, is kept as written as the name. The `-` and `$zoo` values have no special meaning.
+
+### In any other project
+
+In a project which does not use Yarn, such as one using pnpm, npm or Bun, each key is kept as written and is its own dependency. `**/zoo`, `qar@1>zoo` and `zoo:peer` are not compared with `zoo`, and `"-"` and `$zoo` are treated as any other version. npm has never read `resolutions`, and pnpm 11 reads neither `resolutions` nor `pnpm.overrides` from `package.json`.
+
+### Every project
+
+The key as written is shown in `lint` and `list` output when it differs from the name, and in the `key` field of [`json`](COMMAND_JSON). `fix` writes to it.
+
+syncpack reads `resolutions` in every package.json, although Yarn only uses the one in the root.
+
 ## Custom Values
 
 You can extend the above list by defining your own [custom types](CONFIG_CUSTOM_TYPES), such as:

@@ -116,13 +116,10 @@ impl Cli {
       let filters = if dependencies.is_empty() && dependency_types.is_empty() && packages.is_empty() && specifier_types.is_empty() {
         None
       } else {
-        Some(GroupSelector::new(
-          dependencies,
-          dependency_types,
-          "CLI filters".to_string(),
-          packages,
-          specifier_types,
-        ))
+        Some(
+          GroupSelector::new(dependencies, dependency_types, "CLI filters".to_string(), packages, specifier_types)
+            .admitting_scoped_overrides(),
+        )
       };
       Cli {
         check: (matches!(&subcommand, Subcommand::Format | Subcommand::Update)) && matches.get_flag("check"),
