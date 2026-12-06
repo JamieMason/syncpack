@@ -127,8 +127,8 @@ impl GroupSelector {
   pub fn matches(&self, candidate: &Candidate) -> bool {
     self.decide(
       candidate,
-      || matches_any_pattern(candidate.internal_name, &self.exclude_dependencies),
-      || matches_any_pattern(candidate.internal_name, &self.include_dependencies),
+      || matches_any_pattern(candidate.internal_name, &self.exclude_dependencies) || candidate.key_matches(&self.exclude_dependencies),
+      || matches_any_pattern(candidate.internal_name, &self.include_dependencies) || candidate.key_matches(&self.include_dependencies),
       || self.matches_packages(candidate.package_name),
     )
   }
@@ -246,8 +246,8 @@ impl PreparedSelector<'_> {
   pub fn matches(&self, candidate: &Candidate, name: usize, package: usize) -> bool {
     self.selector.decide(
       candidate,
-      || self.name_is_excluded[name],
-      || self.name_is_included[name],
+      || self.name_is_excluded[name] || candidate.key_matches(&self.selector.exclude_dependencies),
+      || self.name_is_included[name] || candidate.key_matches(&self.selector.include_dependencies),
       || self.package_matches[package],
     )
   }
@@ -264,6 +264,8 @@ pub struct Candidate<'a> {
   /// the name is among the names it was prepared with.
   #[cfg(test)]
   pub internal_name: &'a str,
+  /// The raw key, when it differs from the name; cleared once a dependency group relabels the instance.
+  pub distinct_key: Option<&'a str>,
   pub is_local_dependency: bool,
   pub package_name: &'a str,
   /// See `Specifier::get_config_identifier`
@@ -276,10 +278,23 @@ impl<'a> Candidate<'a> {
       dependency_type_name: &descriptor.dependency_type.name,
       #[cfg(test)]
       internal_name: &descriptor.internal_name,
+      distinct_key: (descriptor.key != descriptor.name).then_some(descriptor.key.as_str()),
       is_local_dependency: descriptor.is_local_dependency,
       package_name,
       specifier_type: descriptor.specifier.get_config_identifier(),
     }
+  }
+
+  /// Matched under a dependency group's label, which replaces every other spelling.
+  pub fn under_label(self) -> Self {
+    Self {
+      distinct_key: None,
+      ..self
+    }
+  }
+
+  fn key_matches(&self, patterns: &[PatternMatcher]) -> bool {
+    self.distinct_key.is_some_and(|key| matches_any_pattern(key, patterns))
   }
 }
 

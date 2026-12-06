@@ -162,10 +162,9 @@ impl GroupSelectors<'_> {
       .position(|group| group.matches(&instance.candidate, instance.name_position, package));
     // Every other group matches against the dependency group's label in
     // place of the dependency's own name
-    let candidate = instance.candidate;
-    let name = match dependency_group {
-      Some(i) => self.label_positions[i],
-      None => instance.name_position,
+    let (candidate, name) = match dependency_group {
+      Some(i) => (instance.candidate.under_label(), self.label_positions[i]),
+      None => (instance.candidate, instance.name_position),
     };
     let first_match = |selectors: &[PreparedSelector]| selectors.iter().position(|selector| selector.matches(&candidate, name, package));
     if self

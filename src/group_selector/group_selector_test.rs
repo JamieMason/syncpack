@@ -95,9 +95,20 @@ fn dollar_local_literal_not_matched_as_pattern() {
 fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
   use crate::group_selector::Candidate;
 
-  let names = ["react", "react-dom", "@aws-sdk/client-s3", "ts-loader", "owner-pkg", "lodash", ""];
+  let names_and_keys: [(&str, &str); 9] = [
+    ("react", "react"),
+    ("react-dom", "react-dom"),
+    ("@aws-sdk/client-s3", "@aws-sdk/client-s3"),
+    ("ts-loader", "ts-loader"),
+    ("owner-pkg", "owner-pkg"),
+    ("lodash", "lodash"),
+    ("", ""),
+    ("react", "foo@1>react"),
+    ("react", "lodash"),
+  ];
+  let names = names_and_keys.map(|(name, _)| name);
   let packages = ["owner-pkg", "@scope/app", "docs", "tools-build"];
-  let dependency_filters: [&[&str]; 9] = [
+  let dependency_filters: [&[&str]; 11] = [
     &[],
     &["**"],
     &["react"],
@@ -107,6 +118,8 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
     &["$LOCAL"],
     &["!$LOCAL", "!lodash"],
     &["$LOCAL", "lodash", "!react"],
+    &["foo@1>**"],
+    &["react**", "!foo@1>react"],
   ];
   let package_filters: [&[&str]; 5] = [&[], &["**"], &["owner-pkg"], &["@scope/**", "!docs"], &["!tools-**"]];
   let dependency_type_filters: [&[&str]; 3] = [&[], &["prod"], &["!prod"]];
@@ -126,16 +139,19 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
             strings(specifier_types),
           );
           let prepared = selector.prepare(&names, &packages);
-          for (name_position, name) in names.iter().enumerate() {
+          for (name_position, (name, key)) in names_and_keys.iter().enumerate() {
             for (package_position, package) in packages.iter().enumerate() {
               for is_local in [false, true] {
-                let descriptor = descriptor(name, is_local);
+                let descriptor = InstanceDescriptor {
+                  key: (*key).into(),
+                  ..descriptor(name, is_local)
+                };
                 let candidate = Candidate::new(&descriptor, package);
                 assert_eq!(
                   prepared.matches(&candidate, name_position, package_position),
                   selector.matches(&candidate),
                   "dependencies {dependencies:?} packages {package_filter:?} types {dependency_types:?} \
-                   specifiers {specifier_types:?} for '{name}' (local: {is_local}) in '{package}'"
+                   specifiers {specifier_types:?} for '{name}' with key '{key}' (local: {is_local}) in '{package}'"
                 );
                 compared += 1;
               }
@@ -145,5 +161,40 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
       }
     }
   }
-  assert_eq!(compared, 9 * 5 * 3 * 3 * 7 * 4 * 2);
+  assert_eq!(compared, 11 * 5 * 3 * 3 * 9 * 4 * 2);
+}
+
+fn keyed_descriptor(name: &str, key: &str) -> InstanceDescriptor {
+  InstanceDescriptor {
+    key: key.into(),
+    ..descriptor(name, false)
+  }
+}
+
+#[test]
+fn dependency_pattern_matches_the_raw_key_when_it_differs_from_the_name() {
+  assert!(selector(vec!["foo@1>bar"]).can_add(&keyed_descriptor("bar", "foo@1>bar"), PKG_NAME));
+  let glob = selector(vec!["foo@1>*"]);
+  assert!(glob.can_add(&keyed_descriptor("bar", "foo@1>bar"), PKG_NAME));
+  assert!(!glob.can_add(&keyed_descriptor("bar", "other@1>bar"), PKG_NAME));
+}
+
+#[test]
+fn dependency_pattern_does_not_match_an_unrelated_name_and_key() {
+  let s = selector(vec!["foo@2>bar"]);
+  assert!(!s.can_add(&keyed_descriptor("bar", "foo@1>bar"), PKG_NAME));
+}
+
+#[test]
+fn negated_dependency_pattern_excludes_by_raw_key() {
+  let s = selector(vec!["!foo@1>bar"]);
+  assert!(!s.can_add(&keyed_descriptor("bar", "foo@1>bar"), PKG_NAME));
+  assert!(s.can_add(&keyed_descriptor("bar", "foo@2>bar"), PKG_NAME));
+}
+
+#[test]
+fn exclusion_by_raw_key_wins_over_inclusion_by_name() {
+  let s = selector(vec!["bar", "!foo@1>bar"]);
+  assert!(!s.can_add(&keyed_descriptor("bar", "foo@1>bar"), PKG_NAME));
+  assert!(s.can_add(&keyed_descriptor("bar", "foo@2>bar"), PKG_NAME));
 }

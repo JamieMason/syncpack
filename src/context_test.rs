@@ -1,6 +1,6 @@
 use {
   crate::{
-    context::Context,
+    context::{Context, GroupedNames, Groups, find_memberships},
     disk::PackageManager,
     instance::{InstanceState, SuspectInstance::InvalidLocalVersion, ValidInstance::*},
     test::{
@@ -352,6 +352,29 @@ fn instance_ids_use_the_raw_key_for_overrides_with_special_characters() {
     ids.contains(&"foo@1>bar in /overrides of pnpm-workspace.yaml"),
     "yaml override id; got {ids:?}"
   );
+}
+
+#[test]
+fn after_a_dependency_group_match_other_groups_match_its_label_and_not_the_raw_key() {
+  let mut config = test::mock::config_from_mock(json!({
+    "dependencyGroups": [{ "aliasName": "L", "dependencies": ["bar"] }],
+    "versionGroups": [{ "dependencies": ["foo@1>bar"], "pinVersion": "1.0.0" }]
+  }));
+  let (disk, sources) = test::mock::disk_and_sources_from_mocks(vec![json!({
+    "name": "pkg-a",
+    "version": "0.0.0",
+    "dependencies": { "bar": "1.0.0" }
+  })]);
+  let groups = Groups::from_config(&mut config, &sources).unwrap();
+  let mut read = sources.read_instances(&disk, &config.rcfile.all_dependency_types);
+  // No source spells a key differently from its name yet
+  let bar = read.descriptors.iter().position(|descriptor| descriptor.name == "bar").unwrap();
+  read.descriptors[bar].key = "foo@1>bar".into();
+  let names = GroupedNames::new(&read.names, &groups.dependency);
+  let memberships = find_memberships(&read, &names, &groups, None, &sources);
+  let membership = memberships[bar].as_ref().unwrap();
+  assert_eq!(membership.dependency_group, Some(0));
+  assert_ne!(membership.version_group, Some(0), "the raw key is not matched under a label");
 }
 
 #[test]
