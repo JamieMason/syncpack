@@ -24,7 +24,7 @@ pub fn count_column(count: usize) -> String {
   format!("{count: >width$}x", width = ui::DEFAULT_INDENT).dimmed().to_string()
 }
 
-/// Where each status code is documented: `{STATUS_BASE_URL}/{kebab-case-name}`
+/// Where each status code is documented: `{STATUS_BASE_URL}/{kebab-case-name}/`
 const STATUS_BASE_URL: &str = "https://syncpack.dev/status";
 
 /// Render the reason code as a clickable link
@@ -51,6 +51,8 @@ pub fn status_code_link(without_ansi: bool, pascal_case: &str) -> String {
       url.push(c);
     }
   }
+  // the site redirects addresses which do not end in a slash
+  url.push('/');
   link(false, url, pascal_case)
 }
 

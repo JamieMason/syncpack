@@ -34,7 +34,7 @@ pub const FIX_MISMATCHES: Notice = Notice {
   example_heading: "Migration Example:",
   v13_command: "syncpack fix-mismatches",
   v14_command: Replacement::Command("syncpack fix"),
-  url: "https://syncpack.dev/guide/migrate-v14#fix-mismatches-fix",
+  url: "https://syncpack.dev/guide/migrate-v14/#fix-mismatches--fix",
 };
 
 pub const LINT_SEMVER_RANGES: Notice = Notice {
@@ -43,7 +43,7 @@ pub const LINT_SEMVER_RANGES: Notice = Notice {
   example_heading: "Migration Example:",
   v13_command: "syncpack lint-semver-ranges",
   v14_command: Replacement::Command("syncpack lint"),
-  url: "https://syncpack.dev/guide/migrate-v14#lint-semver-ranges-lint",
+  url: "https://syncpack.dev/guide/migrate-v14/#lint-semver-ranges--lint",
 };
 
 pub const LIST_MISMATCHES: Notice = Notice {
@@ -52,7 +52,7 @@ pub const LIST_MISMATCHES: Notice = Notice {
   example_heading: "Migration Example:",
   v13_command: "syncpack list-mismatches --types prod,dev",
   v14_command: Replacement::Command("syncpack lint --dependency-types prod,dev"),
-  url: "https://syncpack.dev/guide/migrate-v14#list-mismatches-lint",
+  url: "https://syncpack.dev/guide/migrate-v14/#list-mismatches--lint",
 };
 
 pub const PROMPT: Notice = Notice {
@@ -61,7 +61,7 @@ pub const PROMPT: Notice = Notice {
   example_heading: "Status:",
   v13_command: "syncpack prompt",
   v14_command: Replacement::NotYetImplemented,
-  url: "https://syncpack.dev/guide/migrate-v14#prompt-removed",
+  url: "https://syncpack.dev/guide/migrate-v14/#prompt--removed",
 };
 
 pub const SET_SEMVER_RANGES: Notice = Notice {
@@ -70,7 +70,7 @@ pub const SET_SEMVER_RANGES: Notice = Notice {
   example_heading: "Migration Example:",
   v13_command: "syncpack set-semver-ranges",
   v14_command: Replacement::Command("syncpack fix"),
-  url: "https://syncpack.dev/guide/migrate-v14#set-semver-ranges-fix",
+  url: "https://syncpack.dev/guide/migrate-v14/#set-semver-ranges--fix",
 };
 
 /// Print the notice for a command which v14 does not have. Always an error:
