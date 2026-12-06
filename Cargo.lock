@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "syncpack"
-version = "15.4.0"
+version = "15.5.0"
 dependencies = [
  "anstream",
  "async-trait",

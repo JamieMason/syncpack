@@ -1,5 +1,37 @@
 # Changelog
 
+## [15.5.0](https://github.com/JamieMason/syncpack/compare/15.4.0...15.5.0) (2026-12-06)
+
+### Features
+
+* **format:** sync values which are not versions ([bafe668](https://github.com/JamieMason/syncpack/commit/bafe6689c05347d858714abcf16fbde88c45eddb)), closes [#168](https://github.com/JamieMason/syncpack/issues/168)
+
+### Bug Fixes
+
+* **banned:** ensure stable order when removing ([ffc631d](https://github.com/JamieMason/syncpack/commit/ffc631d11878a8eee053a3e202670efa7353e708))
+* **cargo:** update dependencies ([5285fec](https://github.com/JamieMason/syncpack/commit/5285fec5a92d2106178f6365e791becee2307fd3))
+* **config:** report a config file which cannot be read ([faf5de8](https://github.com/JamieMason/syncpack/commit/faf5de89aadc50da7eb632fcf45848cc8ef73e61)), closes [#351](https://github.com/JamieMason/syncpack/issues/351)
+* **format:** ensure stable order of exports ([caa3258](https://github.com/JamieMason/syncpack/commit/caa325857cffbfd89cca70ab1c43e608f909995d))
+* **format:** preserve non-url bugs properties ([ba7f677](https://github.com/JamieMason/syncpack/commit/ba7f6777797ccd70912be83fea7dd9c396358297))
+
+### Performance Improvements
+
+* **context:** assign instances to their groups by lookup ([7c3942a](https://github.com/JamieMason/syncpack/commit/7c3942adae41326240133ed36503167199a835a0))
+* **context:** free Context at once on exit ([a27ded4](https://github.com/JamieMason/syncpack/commit/a27ded47c8f655cfcd403a6b941ff207a685e63c))
+* **disk:** do not enter dirs no pattern can match ([afdd2b2](https://github.com/JamieMason/syncpack/commit/afdd2b27ad399ca73c3f6a5b4848c47aa28cb24e))
+* **disk:** find and read package.json files on threads ([5cbc9bc](https://github.com/JamieMason/syncpack/commit/5cbc9bc7f2052d53f2052e638edc787d5e1a4b58))
+* **disk:** write changed package.json files on threads ([0ef2d37](https://github.com/JamieMason/syncpack/commit/0ef2d37f92c3c2683baca832abe02fb0dc0523f7))
+* **format:** check formatting on threads ([1ab2574](https://github.com/JamieMason/syncpack/commit/1ab257404f090151c5a56a4be48e6e8fd947355b))
+* **format:** skip unused work during `format` ([a4b678f](https://github.com/JamieMason/syncpack/commit/a4b678f4dae8649d03acc62b598a741955997551))
+* **json:** render each distinct usage once ([e6c960e](https://github.com/JamieMason/syncpack/commit/e6c960ee3916e3ef1b8f116c7e813826f036121c))
+* **list:** reuse output for identical instances ([c3313eb](https://github.com/JamieMason/syncpack/commit/c3313ebb9b576a79a4e1e38596bc8d0106154e69))
+* **logger:** skip disabled log lines before formatting ([8838fb5](https://github.com/JamieMason/syncpack/commit/8838fb5133245a681cc4a99adebed65c2b9b7a45))
+* **logger:** write the lines of a report together ([6ff7443](https://github.com/JamieMason/syncpack/commit/6ff7443d20b9ec653f55db1a466d7fd928b633ec))
+* **main:** only start tokio thread pool for `update` ([9756c7f](https://github.com/JamieMason/syncpack/commit/9756c7f4ce302afecec23b0b27fe78054941b47b))
+* **rcfile:** use a JS config as soon as Node.js prints it ([784cf80](https://github.com/JamieMason/syncpack/commit/784cf80fbfd8f1331fcb400247d03b3a1a32242e))
+* **sources:** read instances on threads ([b3df031](https://github.com/JamieMason/syncpack/commit/b3df031938dd1610e2e897b9ac616faa4ddb9614))
+* **version-group:** only sort instances we will print ([0ef4be4](https://github.com/JamieMason/syncpack/commit/0ef4be4441a6cc97a786d31e36d56f520c51b4f6))
+
 ## [15.4.0](https://github.com/JamieMason/syncpack/compare/15.3.5...15.4.0) (2026-12-03)
 
 ### Features
