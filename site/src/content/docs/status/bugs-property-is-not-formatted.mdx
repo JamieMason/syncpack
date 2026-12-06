@@ -1,0 +1,32 @@
+---
+title: BugsPropertyIsNotFormatted
+status: format
+description: The bugs property of a package.json file can be written in its shorthand format
+---
+
+import SeverityTable from "@partials/severity/format.mdx";
+
+## When this happens
+
+- ✓ [`formatBugs`](CONFIG_FORMAT_BUGS) is enabled
+- ✘ The `bugs` property is an object whose only property is `url`
+
+## Example
+
+```json title="This package.json..."
+{
+  "bugs": {
+    "url": "https://github.com/User/repo/issues"
+  }
+}
+```
+
+```json title="...is formatted as"
+{
+  "bugs": "https://github.com/User/repo/issues"
+}
+```
+
+## Severity
+
+<SeverityTable fixEffect="it replaces the object with its `url`." />

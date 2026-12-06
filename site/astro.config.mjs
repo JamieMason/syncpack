@@ -127,12 +127,18 @@ export default defineConfig({
             'config/source-mode',
             'config/strict',
             { label: 'updateGroups', link: '/update-groups/' },
+            { label: 'valueGroups', link: '/value-groups/', badge: 'New' },
             { label: 'versionGroups', link: '/version-groups/' },
           ],
         },
         {
           label: 'Reference',
-          items: ['dependency-types', 'glossary', 'specifier-types', { label: 'Status Codes', link: '/status/' }],
+          items: [
+            'dependency-types',
+            'glossary',
+            'specifier-types',
+            { label: 'Status Codes', link: '/status/', badge: 'Updated' },
+          ],
         },
       ],
       components: {

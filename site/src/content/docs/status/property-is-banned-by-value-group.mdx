@@ -1,0 +1,57 @@
+---
+title: PropertyIsBannedByValueGroup
+status: format
+description: A property of a package.json file exists, but a value group gives it the value null
+---
+
+import SeverityTable from "@partials/severity/format.mdx";
+
+## When this happens
+
+- ✓ The package is matched by at least one [value group](CONFIG_VALUE_GROUPS)
+- ✘ The property exists, but the group gives it the value `null`
+
+A property which a `"replace"` group removes because it does not list it is reported as [`PropertyIsNotInValueGroup`](STATUS_PROPERTY_IS_NOT_IN_VALUE_GROUP) instead.
+
+When removing the property leaves an object empty, the property is reported, not the object: `.scripts.prepublish` in the example below, rather than `.scripts`.
+
+## Example
+
+In this example the value group is:
+
+```json title=".syncpackrc.json"
+{
+  "valueGroups": [
+    {
+      "values": {
+        "scripts.prepublish": null
+      }
+    }
+  ]
+}
+```
+
+```json title="This package.json..."
+{
+  "name": "my-package",
+  "scripts": {
+    "prepublish": "tsc"
+  }
+}
+```
+
+```json title="...is formatted as"
+{
+  "name": "my-package"
+}
+```
+
+[`format --check`](COMMAND_FORMAT) shows the value the property has, and that it will be removed:
+
+```txt
+✘ PropertyIsBannedByValueGroup at .scripts.prepublish "tsc" → (removed)
+```
+
+## Severity
+
+<SeverityTable fixEffect="it removes the property, and any object left empty by its removal." />

@@ -37,13 +37,13 @@ Update dependencies in your monorepo to newer versions from the registries your 
 
 Syncpack follows the rules of the first package manager it finds in the project root, which is the directory `update` runs in:
 
-| Order | Found in the project root | Rules followed |
-| ----- | ------------------------- | -------------- |
-| 1 | `pnpm-lock.yaml` or `pnpm-workspace.yaml` | [pnpm](#pnpm) |
-| 2 | `yarn.lock` | [Yarn Berry](#yarn-berry) when the project shows it is Berry, otherwise Yarn classic, which follows [npm](#npm) |
-| 3 | `package-lock.json` | [npm](#npm) |
-| 4 | `bun.lock` or `bun.lockb` | [Bun](#bun) |
-| 5 | none of these | [npm](#npm) |
+| Order | Found in the project root                 | Rules followed                                                                                                  |
+| ----- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 1     | `pnpm-lock.yaml` or `pnpm-workspace.yaml` | [pnpm](#pnpm)                                                                                                   |
+| 2     | `yarn.lock`                               | [Yarn Berry](#yarn-berry) when the project shows it is Berry, otherwise Yarn classic, which follows [npm](#npm) |
+| 3     | `package-lock.json`                       | [npm](#npm)                                                                                                     |
+| 4     | `bun.lock` or `bun.lockb`                 | [Bun](#bun)                                                                                                     |
+| 5     | none of these                             | [npm](#npm)                                                                                                     |
 
 A lockfile left over from a tool you stopped using decides which config is read.
 
@@ -210,11 +210,11 @@ A user `.npmrc` which is a symlink to the project `.npmrc` still sends the token
 
 In `.npmrc` files, which npm, Yarn classic, Bun and pnpm read, a credential is set per registry with a key starting `//host[:port]/path/:`. If a key has several, a token wins over `_auth`, which wins over `username` with `_password`:
 
-| Key ending | Sends |
-| ---------- | ----- |
-| `:_authToken` | `Authorization: Bearer` with the token |
-| `:_auth` | `Authorization: Basic` with the value as written, the base64 of `user:password` |
-| `:username` and `:_password` | `Authorization: Basic`, where `_password` is the base64 of the password |
+| Key ending                   | Sends                                                                           |
+| ---------------------------- | ------------------------------------------------------------------------------- |
+| `:_authToken`                | `Authorization: Bearer` with the token                                          |
+| `:_auth`                     | `Authorization: Basic` with the value as written, the base64 of `user:password` |
+| `:username` and `:_password` | `Authorization: Basic`, where `_password` is the base64 of the password         |
 
 A key applies to every URL below its path. When several match, the longest wins. The host must match exactly, so a key for `npmjs.org` gives nothing to `registry.npmjs.org` or to `evil-npmjs.org`. Under pnpm, a key with no port also applies to a registry on a port, after every key which names the port. Under npm, Yarn classic and pnpm keys are compared as written, so use a lowercase host and no default port such as `:443`. Bun lowercases the host and drops `:443`, or the default port of a scheme written in the key, such as `//http://localhost:80/:_authToken`. Under npm, Yarn classic and Bun, a key for a scope's path, such as `//host/path/@acme/:_authToken`, never applies, as the name is requested as `@acme%2fui`: key the registry's path or shorter.
 

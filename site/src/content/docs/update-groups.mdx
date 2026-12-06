@@ -41,13 +41,25 @@ This means you can safely set the CLI default to `latest` and use update groups 
 {
   "updateGroups": [
     // Storybook bumps tend to be coordinated; only ever take patch updates.
-    { "dependencies": ["storybook", "@storybook/**"], "target": "patch" },
+    {
+      "dependencies": ["storybook", "@storybook/**"],
+      "target": "patch",
+    },
     // Dev tooling can move freely on minor.
-    { "dependencyTypes": ["dev"], "target": "minor" },
+    {
+      "dependencyTypes": ["dev"],
+      "target": "minor",
+    },
     // Production deps stay on patch only.
-    { "dependencyTypes": ["prod"], "target": "patch" },
+    {
+      "dependencyTypes": ["prod"],
+      "target": "patch",
+    },
     // Peer dependencies are owned by consumers; never update them.
-    { "dependencyTypes": ["peer"], "isIgnored": true },
+    {
+      "dependencyTypes": ["peer"],
+      "isIgnored": true,
+    },
   ],
 }
 ```

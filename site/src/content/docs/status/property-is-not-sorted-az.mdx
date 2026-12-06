@@ -1,0 +1,30 @@
+---
+title: PropertyIsNotSortedAz
+status: format
+description: A property of a package.json file named in sortAz is not sorted alphabetically
+---
+
+import SeverityTable from "@partials/severity/format.mdx";
+
+## When this happens
+
+- ✓ The property is named in [`sortAz`](CONFIG_SORT_AZ)
+- ✘ The keys of the object, or the items of the array, are not in alphabetical order
+
+## Example
+
+```json title="This package.json..."
+{
+  "keywords": ["sync", "monorepo"]
+}
+```
+
+```json title="...is formatted as"
+{
+  "keywords": ["monorepo", "sync"]
+}
+```
+
+## Severity
+
+<SeverityTable fixEffect="it sorts the keys or items alphabetically." />

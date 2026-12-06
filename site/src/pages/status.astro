@@ -10,6 +10,8 @@ const sections = [
   { status: 'conflict', label: 'Conflict' },
 ] as const;
 
+const formatSection = { status: 'format', label: 'Format' } as const;
+
 const allDocs = await getCollection('docs');
 const statusPages = allDocs
   .filter(doc => doc.id.startsWith('status/') && doc.data.status)
@@ -19,15 +21,17 @@ const grouped = sections.map(({ status, label }) => ({
   label,
   pages: statusPages.filter(doc => doc.data.status === status),
 }));
+
+const formatPages = statusPages.filter(doc => doc.data.status === formatSection.status);
 ---
 
 <StarlightPage
   frontmatter={{
     title: "Status Codes",
-    description: "Reference for all status codes assigned to dependencies during syncpack analysis",
+    description: "Reference for all status codes assigned to dependencies and package.json files during syncpack analysis",
     editUrl: `https://github.com/JamieMason/syncpack/edit/main/site/src/pages/status.astro`,
   }}
-  headings={grouped.map(({ label }) => ({
+  headings={[...grouped.map(({ label }) => label), formatSection.label].map(label => ({
     depth: 2,
     text: label,
     slug: label.toLowerCase(),
@@ -51,4 +55,16 @@ const grouped = sections.map(({ status, label }) => ({
       </>
     ))
   }
+
+  <h2 id={formatSection.label.toLowerCase()}>{formatSection.label}</h2>
+  <p>
+    <a href="/command/format/"><code>format</code></a> assigns these to each package.json file which is not formatted as your config asks, one for each property which needs to change.
+  </p>
+  <ul>
+    {formatPages.map((doc) => (
+      <li>
+        <a href={`/${doc.id}`}>{doc.data.title}</a>
+      </li>
+    ))}
+  </ul>
 </StarlightPage>

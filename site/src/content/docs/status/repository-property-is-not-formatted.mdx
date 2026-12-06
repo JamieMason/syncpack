@@ -1,0 +1,34 @@
+---
+title: RepositoryPropertyIsNotFormatted
+status: format
+description: The repository property of a package.json file can be written in its shorthand format
+---
+
+import SeverityTable from "@partials/severity/format.mdx";
+
+## When this happens
+
+- ✓ [`formatRepository`](CONFIG_FORMAT_REPOSITORY) is enabled
+- ✓ The `repository` property has no `directory`
+- ✘ The `repository` property is an object with a `url`
+
+## Example
+
+```json title="This package.json..."
+{
+  "repository": {
+    "type": "git",
+    "url": "git://github.com/User/repo"
+  }
+}
+```
+
+```json title="...is formatted as"
+{
+  "repository": "User/repo"
+}
+```
+
+## Severity
+
+<SeverityTable fixEffect="it replaces the object with its `url`, shortened to `owner/repo` for a GitHub URL." />

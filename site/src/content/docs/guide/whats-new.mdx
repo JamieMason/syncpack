@@ -1,11 +1,21 @@
 ---
 title: What's New
 description: High-level summary of changes to syncpack's public API and documentation since v15.0.0
-sidebar:
-  badge: New
 ---
 
 import { Badge } from "@astrojs/starlight/components";
+
+## Value groups keep any package.json value the same <Badge text="15.5.0" variant="note" />
+
+[`valueGroups`](CONFIG_VALUE_GROUPS) give the packages they match values which are not versions, such as `author`, `license`, `repository` or `scripts`. [`format --check`](COMMAND_FORMAT) reports a package which does not have them, as `PropertyDiffersFromValueGroup`, `PropertyIsBannedByValueGroup` or `PropertyIsNotInValueGroup`, with the value each property has and should have, and [`format`](COMMAND_FORMAT) writes them. A value group's own [`severity`](CONFIG_VALUE_GROUPS#severity) decides whether `PropertyIsNotInValueGroup` fails `format --check`. Every group which matches a package is applied in order, so broad defaults can be followed by more specific groups.
+
+## A config file which cannot be loaded is an error <Badge text="15.5.0" variant="note" />
+
+A [config file](CONFIG_SYNCPACKRC) which is found but cannot be read, parsed or imported, or which fails validation, now exits 1 with a message such as `Could not load config from .syncpackrc.json:`. Before, syncpack ignored it and used the defaults.
+
+## `formatBugs` keeps properties other than `url` <Badge text="15.5.0" variant="note" />
+
+[`formatBugs`](CONFIG_FORMAT_BUGS) now only shortens a `bugs` object whose sole property is `url`. Before, it replaced any `bugs` object which had a `url` with the URL alone, losing properties such as `email`.
 
 ## `update` uses the registries your package manager is configured to use <Badge text="15.4.0" variant="note" />
 
@@ -69,7 +79,9 @@ The [`severity`](REF_SEVERITY) map on a version group lets you disable autofixin
     {
       "dependencies": ["lodash"],
       "isBanned": true,
-      "severity": { "IsBanned": "warn" },
+      "severity": {
+        "IsBanned": "warn",
+      },
     },
   ],
 }
@@ -90,9 +102,18 @@ A fairly niche feature request, but the [`source`](CONFIG_SOURCE) option now acc
 ```jsonc title=".syncpackrc.json"
 {
   "updateGroups": [
-    { "dependencies": ["storybook", "@storybook/**"], "target": "patch" },
-    { "dependencyTypes": ["dev"], "target": "minor" },
-    { "dependencyTypes": ["peer"], "isIgnored": true },
+    {
+      "dependencies": ["storybook", "@storybook/**"],
+      "target": "patch",
+    },
+    {
+      "dependencyTypes": ["dev"],
+      "target": "minor",
+    },
+    {
+      "dependencyTypes": ["peer"],
+      "isIgnored": true,
+    },
   ],
 }
 ```

@@ -3,6 +3,7 @@ title: .syncpackrc
 description: Configure syncpack behavior through .syncpackrc files in JSON, YAML, JavaScript, or TypeScript
 sidebar:
   order: 1
+  badge: Updated
 ---
 
 Syncpack searches the current directory for a:
@@ -19,6 +20,8 @@ syncpack list --config ./config/syncpack.json
 ```
 
 Your config file only needs to define values for those you want to change from the defaults.
+
+If no config file is found, the defaults are used. If one is found but cannot be loaded, because it cannot be read, parsed or imported, or fails validation, syncpack stops with an error beginning `Could not load config from <file>:`, or `Could not load config from the syncpack property of package.json:`. It does not fall back to the defaults.
 
 ## JSON
 

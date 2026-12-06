@@ -1,14 +1,12 @@
 ---
 title: severity
 description: Per-group control over how each status is treated as fix, warn, or error.
-sidebar:
-  badge: New
 ---
 
 import { Aside } from "@astrojs/starlight/components";
 import { KEYS, GROUP_LABELS, GROUP_LINKS } from "@partials/severity/keys.js";
 
-Every [status code](REF_STATUS_CODES) syncpack assigns has a default treatment: some can be auto-fixed and others are errors or warnings that need to be fixed manually. The optional `severity` map on a [version group](TERM_VERSION_GROUP) lets you override that behaviour for the dependencies the group matches.
+Every [status code](REF_STATUS_CODES) syncpack assigns has a default treatment: some can be auto-fixed and others are errors or warnings that need to be fixed manually. The optional `severity` map on a [version group](TERM_VERSION_GROUP) lets you override that behaviour for the dependencies the group matches. A [value group](CONFIG_VALUE_GROUPS#severity) has its own `severity` map, for the one format status it can configure.
 
 ```jsonc title=".syncpackrc.json"
 {
