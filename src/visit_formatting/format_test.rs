@@ -18,6 +18,20 @@ fn formats_bugs_into_github_shorthand() {
 }
 
 #[test]
+fn leaves_bugs_with_more_than_a_url_alone() {
+  assert_eq!(
+    get_formatted_bugs(&mock::package_json_from_value(json!({
+      "name": "a",
+      "bugs": {
+        "url": "https://github.com/User/repo/issues",
+        "email": "bugs@example.com"
+      }
+    }))),
+    None
+  );
+}
+
+#[test]
 fn formats_repository_into_gitlab_shorthand() {
   assert_eq!(
     get_formatted_repository(&mock::package_json_from_value(json!({

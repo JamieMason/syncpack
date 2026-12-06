@@ -8,9 +8,15 @@ use {
   std::{cmp::Ordering, collections::HashSet},
 };
 
-/// Use a shorthand format for the bugs URL when possible
+/// Use a shorthand format for the bugs URL when it is the only property, so
+/// that nothing else (such as `email`) is lost
 pub fn get_formatted_bugs(contents: &Value) -> Option<Value> {
-  contents.pointer("/bugs/url").cloned()
+  contents
+    .get("bugs")
+    .and_then(Value::as_object)
+    .filter(|bugs| bugs.len() == 1)
+    .and_then(|bugs| bugs.get("url"))
+    .cloned()
 }
 
 /// Use a shorthand format for the repository URL when possible
