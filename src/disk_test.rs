@@ -1030,6 +1030,7 @@ mod disk_ops {
       dependency_type: std::rc::Rc::new(dep_type),
       internal_name: name.into(),
       is_local_dependency: false,
+      key: name.into(),
       name: name.into(),
       source_idx: SourceIdx(0),
       specifier: Specifier::new("0.0.0"), // ignored — overridden by mark_fixable below

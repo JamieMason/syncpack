@@ -184,14 +184,14 @@ pub fn copy_expected_specifier_json(file: &mut File<JsonValue>, instance: &Insta
       set_prop(file, path_to_prop_str, JsonValue::String(raw_specifier));
     }
     Strategy::NamedVersionString => {
-      let full_value = format!("{}@{}", instance.descriptor.name, raw_specifier);
+      let full_value = format!("{}@{}", instance.descriptor.key, raw_specifier);
       set_prop(file, path_to_prop_str, JsonValue::String(full_value));
     }
     Strategy::UnnamedVersionString => {
       set_prop(file, path_to_prop_str, JsonValue::String(raw_specifier));
     }
     Strategy::VersionsByName => {
-      set_nested_prop(file, path_to_prop_str, &instance.descriptor.name, JsonValue::String(raw_specifier));
+      set_nested_prop(file, path_to_prop_str, &instance.descriptor.key, JsonValue::String(raw_specifier));
     }
   };
 }
@@ -207,7 +207,7 @@ pub fn remove_instance_json(file: &mut File<JsonValue>, instance: &Instance) {
         remove_prop(file, parent_pointer, prop_name);
       }
     }
-    Strategy::VersionsByName => remove_prop(file, path, &instance.descriptor.name),
+    Strategy::VersionsByName => remove_prop(file, path, &instance.descriptor.key),
   }
 }
 

@@ -180,7 +180,7 @@ pub(in crate::disk) fn remove_from_block(file: &mut YamlFile, segments: &[String
 /// catalog block, `versionsByName` instances (pnpm `overrides`) from the block
 /// at the dep type's `path`.
 pub fn remove_instance_yaml(file: &mut YamlFile, instance: &Instance) {
-  let dep_name = &instance.descriptor.name;
+  let dep_name = &instance.descriptor.key;
   let dep_type = &instance.descriptor.dependency_type;
   if let Some(catalog_name) = instance.catalog_name() {
     remove_catalog_definition(file, catalog_name, dep_name);
@@ -200,7 +200,7 @@ pub fn copy_expected_specifier_yaml(file: &mut YamlFile, instance: &Instance) {
   let Some(expected) = instance.expected_specifier.borrow().clone() else {
     return;
   };
-  let dep_name = instance.descriptor.name.clone();
+  let dep_name = instance.descriptor.key.clone();
   if let Some(catalog_name) = instance.catalog_name() {
     insert_catalog_definition(file, catalog_name, &dep_name, &expected);
     return;

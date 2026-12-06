@@ -273,6 +273,7 @@ fn share_names_and_specifiers(
         dependency_type: Rc::clone(&dep_types[read.dep_type_idx]),
         internal_name: name.clone(),
         is_local_dependency: name_is_local[name_position],
+        key: name.clone(),
         name: name.clone(),
         source_idx: read.source_idx,
         specifier: Rc::clone(&specifiers[specifier_positions[dependency.specifier as usize]]),

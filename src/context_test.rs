@@ -342,6 +342,19 @@ fn context_package_manager_via_disk() {
 }
 
 #[test]
+fn instance_ids_use_the_raw_key_for_overrides_with_special_characters() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("overrides:\n  \"foo@1>bar\": ^1.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .build();
+  let ids: Vec<&str> = ctx.instances.iter().map(|instance| instance.id.as_str()).collect();
+  assert!(
+    ids.contains(&"foo@1>bar in /overrides of pnpm-workspace.yaml"),
+    "yaml override id; got {ids:?}"
+  );
+}
+
+#[test]
 fn context_create_no_package_name_clone() {
   // Pins the invariant: every Instance.id ends with
   // "of {sources.all[source_idx].name()}" — package_name is read via that

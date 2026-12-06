@@ -899,6 +899,49 @@ fn pnpm_fix_banned_sole_flow_style_override_removes_the_overrides_key() {
 }
 
 #[test]
+fn pnpm_fix_updates_override_keyed_by_a_selector_in_place() {
+  let yaml = "overrides:\n  \"foo@1>react\": 19.2.6\n";
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs(yaml)
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .with_version_group(json!({
+      "label": "pin overrides",
+      "dependencyTypes": ["pnpmOverrides"],
+      "pinVersion": "19.2.7",
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  let yaml = pnpm_yaml(&ctx).unwrap();
+  let overrides = yaml.contents.get("overrides").and_then(|v| v.as_mapping()).unwrap();
+  assert_eq!(overrides.get("foo@1>react").and_then(|v| v.as_str()), Some("19.2.7"));
+  assert_eq!(overrides.len(), 1);
+}
+
+#[test]
+fn fix_banned_package_json_override_key_with_special_characters_is_removed() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "overrides": { "foo@1>bar": "^1.0.0", "keep": "^3.0.0" },
+    })])
+    .with_version_group(json!({
+      "label": "ban",
+      "dependencyTypes": ["overrides"],
+      "dependencies": ["foo@1>bar"],
+      "isBanned": true,
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  let pkg = find_package(&ctx, "pkg-a");
+  let keys: Vec<&String> = pkg.contents.get("overrides").and_then(|v| v.as_object()).unwrap().keys().collect();
+  assert_eq!(keys, ["keep"], "only the sibling should remain in overrides");
+  assert!(pkg.is_dirty());
+}
+
+#[test]
 fn pnpm_fix_banned_override_keys_with_special_characters_are_removed_and_the_emptied_block_pruned() {
   let ctx = fix_banned_overrides(
     "overrides:\n  \"foo>bar\": ^1.0.0\n  \"foo@1>bar\": ^2.0.0\n  \"@scope/pkg\": ^3.0.0\nother: 1\n",

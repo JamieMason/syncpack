@@ -52,6 +52,8 @@ pub struct InstanceDescriptor {
   /// Distinct from `Instance::is_local_instance` (which means this instance
   /// IS a local package's own version declaration).
   pub is_local_dependency: bool,
+  /// The key as written in the file; used to find the entry on disk and in ids.
+  pub key: Name,
   /// The name as written in the file. One `Rc` is shared by every instance
   /// of that name.
   pub name: Name,
@@ -99,7 +101,7 @@ impl Instance {
     preferred_semver_range: Option<SemverRange>,
     preferred_update_policy: Option<UpdatePolicy>,
   ) -> Instance {
-    let id = Self::format_id(&descriptor.name, &descriptor.dependency_type.path, package_name);
+    let id = Self::format_id(&descriptor.key, &descriptor.dependency_type.path, package_name);
     Self::with_id(descriptor, id, preferred_semver_range, preferred_update_policy)
   }
 
@@ -227,6 +229,7 @@ impl Instance {
   pub fn is_used_like(&self, other: &Instance) -> bool {
     Rc::ptr_eq(&self.descriptor.specifier, &other.descriptor.specifier)
       && Rc::ptr_eq(&self.descriptor.dependency_type, &other.descriptor.dependency_type)
+      && self.descriptor.key == other.descriptor.key
       && self.descriptor.name == other.descriptor.name
       && self.descriptor.internal_name == other.descriptor.internal_name
       && self.preferred_semver_range == other.preferred_semver_range

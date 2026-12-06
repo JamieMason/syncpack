@@ -72,7 +72,7 @@ pub(super) fn find_memberships(
     .zip(&read.name_positions)
     .map(|(descriptor, name_position)| NewInstance {
       candidate: Candidate::new(descriptor, packages[descriptor.source_idx.0]),
-      name: &descriptor.name,
+      key: &descriptor.key,
       name_position: *name_position,
       package_position: descriptor.source_idx.0,
       dependency_type_path: &descriptor.dependency_type.path,
@@ -102,7 +102,7 @@ pub(super) fn find_memberships(
   par_map(&candidates, MIN_INSTANCES_PER_THREAD, |new_instance| {
     group_selectors.find(new_instance).map(|membership| GroupMembership {
       id: Instance::format_id(
-        new_instance.name,
+        new_instance.key,
         new_instance.dependency_type_path,
         new_instance.candidate.package_name,
       ),
@@ -132,7 +132,7 @@ pub(super) struct GroupSelectors<'a> {
 /// format its id, as plain borrowed data which can be shared between threads.
 pub(super) struct NewInstance<'a> {
   candidate: Candidate<'a>,
-  name: &'a str,
+  key: &'a str,
   /// Where the dependency's name and its package are in the lists the
   /// selectors were prepared with
   name_position: usize,
