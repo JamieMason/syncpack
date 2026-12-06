@@ -1,5 +1,6 @@
 use {
   crate::{
+    catalog_name::CatalogName,
     context::Context,
     disk::PackageManager,
     instance::{InstanceState, ValidInstance::*},
@@ -103,8 +104,7 @@ async fn instance_is_catalog_via_dep_type_flag() {
 }
 
 #[test]
-fn instance_catalog_name_via_parse() {
-  // catalog_name() returns &str derived from dep_type.name via parse_catalog_name.
+fn instance_catalog_name_from_dep_type() {
   let yaml = "catalogs:\n  react18:\n    react: ^18.0.0\n";
   let ctx = TestBuilder::new()
     .with_pnpm_catalogs(yaml)
@@ -115,9 +115,7 @@ fn instance_catalog_name_via_parse() {
     .iter()
     .find(|i| i.is_catalog_instance() && i.descriptor.name == "react")
     .expect("expected catalog react18 def");
-  // Compile-time gate: catalog_name returns Option<&str>, not Option<&String>
-  let name: Option<&str> = def.catalog_name();
-  assert_eq!(name, Some("react18"));
+  assert_eq!(def.catalog_name(), Some(&CatalogName::Named("react18".to_string())));
 }
 
 #[test]

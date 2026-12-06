@@ -4,6 +4,7 @@ mod fix_test;
 
 use {
   crate::{
+    catalog_name::CatalogName,
     commands::reporter::FixReporter,
     context::Context,
     disk::DiskIo,
@@ -112,7 +113,7 @@ fn apply_fix_actions(ctx: &mut Context, actions: &[(InstanceIdx, bool)]) {
 
 /// The catalog this instance's dependency should be defined in and is not,
 /// and the specifier to define it as.
-fn missing_catalog_definition(instance: &Instance) -> Option<(String, Rc<Specifier>)> {
+fn missing_catalog_definition(instance: &Instance) -> Option<(CatalogName, Rc<Specifier>)> {
   match &*instance.state.borrow() {
     InstanceState::Invalid(InvalidInstance::Fixable(FixableInstance::MissingFromCatalog {
       catalog_name,

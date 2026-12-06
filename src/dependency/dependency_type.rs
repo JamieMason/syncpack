@@ -1,5 +1,5 @@
 use {
-  crate::{errors::UnsupportedConfigError, rcfile::CustomType, source::SourceKind},
+  crate::{catalog_name::CatalogName, errors::UnsupportedConfigError, rcfile::CustomType, source::SourceKind},
   serde::Serialize,
 };
 
@@ -29,7 +29,7 @@ impl Strategy {
   }
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct DependencyType {
   /// JSON pointer to the property holding the dependency name.
   pub name_path: Option<String>,
@@ -40,11 +40,8 @@ pub struct DependencyType {
   /// Defaults to `PackageJson` for user `customTypes`. Auto-generated
   /// catalog dep types set explicitly.
   pub source: SourceKind,
-  /// `true` only for built-in catalog dep types (`pnpmCatalog*`,
-  /// `bunCatalog*`). User `customTypes` cannot set this — `DependencyType::new`
-  /// hard-wires it to `false`. Drives `Instance::is_catalog_instance` /
-  /// `Instance::catalog_name` and `Rcfile::catalog_dep_type_names` selection.
-  pub is_catalog_definition: bool,
+  /// Set only for the built-in catalog dep types; user customTypes get None.
+  pub catalog: Option<CatalogName>,
 }
 
 impl DependencyType {
@@ -68,7 +65,7 @@ impl DependencyType {
       path: normalize_path(config.path.clone()),
       strategy,
       source,
-      is_catalog_definition: false,
+      catalog: None,
     })
   }
 
@@ -121,11 +118,7 @@ mod dependency_type_test {
         SourceKind::PackageJson
       };
       assert_eq!(dt.source, expected_source, "{}: default dep type source mismatch", dt.name);
-      assert!(
-        !dt.is_catalog_definition,
-        "{}: default dep type is_catalog_definition must be false",
-        dt.name
-      );
+      assert!(dt.catalog.is_none(), "{}: default dep type must not be a catalog", dt.name);
     }
     let names: Vec<&str> = dep_types.iter().map(|dt| dt.name.as_str()).collect();
     for expected in ["dev", "prod", "peer", "local", "overrides", "pnpmOverrides", "resolutions"] {

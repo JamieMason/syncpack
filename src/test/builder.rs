@@ -19,7 +19,7 @@
 use {
   super::mock,
   crate::{
-    catalogs,
+    catalog_strategy::CatalogStrategy,
     cli::UpdateTarget,
     context::Context,
     disk::{Disk, File, PackageManager, YarnFlavour, detect_formatting, parse_yaml_file},
@@ -124,7 +124,7 @@ impl TestBuilder {
   /// Inject pnpm-workspace.yaml content. The yaml lands as
   /// `Source::PnpmYaml` in `ctx.sources.all` (last slot). Catalog instances
   /// carry `descriptor.source_idx` pointing at that slot and the dep type
-  /// flag `is_catalog_definition == true`. Implies
+  /// `catalog` set. Implies
   /// `with_pnpm_package_manager()` so discovery actually runs.
   pub fn with_pnpm_catalogs(mut self, yaml_content: &str) -> Self {
     self.pnpm_yaml = Some(yaml_content.to_string());
@@ -497,7 +497,7 @@ impl TestBuilder {
         UpdateTarget::Patch => config.cli.target = UpdateTarget::Patch,
       }
     }
-    let dep_types = catalogs::make_catalog_dep_types(&disk).unwrap_or_default();
+    let dep_types = CatalogStrategy::of(disk.package_manager).dep_types(&disk).unwrap_or_default();
     Context::create(config, disk, sources, dep_types)
   }
 
@@ -515,7 +515,7 @@ impl TestBuilder {
     let mut config = mock::config_from_mock(self.build_config());
     let disk = self.build_disk();
     let sources = build_sources(&disk);
-    let dep_types = catalogs::make_catalog_dep_types(&disk).unwrap_or_default();
+    let dep_types = CatalogStrategy::of(disk.package_manager).dep_types(&disk).unwrap_or_default();
 
     if let Some(target) = self.update_target {
       match target {

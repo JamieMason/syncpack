@@ -3,7 +3,7 @@
 
 use {
   super::{PendingYamlOp, YamlFile},
-  crate::{dependency::Strategy, instance::Instance, specifier::Specifier},
+  crate::{catalog_name::CatalogName, dependency::Strategy, instance::Instance, specifier::Specifier},
   std::rc::Rc,
   yaml_serde::{Mapping, Value as YamlValue},
 };
@@ -18,12 +18,12 @@ pub(in crate::disk) enum YamlTarget<'a> {
 }
 
 impl<'a> YamlTarget<'a> {
-  /// `"default"` is the flat `catalog:` block; any other name nests under
-  /// `catalogs.<name>:`.
-  fn catalog(catalog_name: &'a str) -> Self {
+  /// The default catalog is the flat `catalog:` block; a named one nests
+  /// under `catalogs.<name>:`.
+  fn catalog(catalog_name: &'a CatalogName) -> Self {
     match catalog_name {
-      "default" => YamlTarget::Block("catalog"),
-      name => YamlTarget::NamedCatalog(name),
+      CatalogName::Default => YamlTarget::Block("catalog"),
+      CatalogName::Named(name) => YamlTarget::NamedCatalog(name),
     }
   }
 
@@ -41,11 +41,11 @@ impl<'a> YamlTarget<'a> {
 /// if the value already matches, no mutation occurs and `dirty` stays as it
 /// was. Returns `true` when in-memory state changed.
 ///
-/// `catalog_name == "default"` writes under the bare `catalog:` block; any
-/// other name writes under `catalogs.{name}`. Each non-idempotent call also
+/// The default catalog writes under the bare `catalog:` block; a named one
+/// writes under `catalogs.{name}`. Each non-idempotent call also
 /// pushes a `PendingYamlOp` describing the edit so the write path can replay
 /// it via `yamlpatch` and preserve formatting.
-pub fn insert_catalog_definition(file: &mut YamlFile, catalog_name: &str, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
+pub fn insert_catalog_definition(file: &mut YamlFile, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
   insert_into_target(file, YamlTarget::catalog(catalog_name), dep_name, specifier)
 }
 
@@ -142,7 +142,7 @@ pub(in crate::disk) fn build_insert_patch(
 /// Each remove also pushes one or more `PendingYamlOp::Remove` entries:
 /// the dep first, then any parent that became empty as a result. This
 /// keeps the `yamlpatch` replay aligned with the in-memory state.
-pub fn remove_catalog_definition(file: &mut YamlFile, catalog_name: &str, dep_name: &str) -> bool {
+pub fn remove_catalog_definition(file: &mut YamlFile, catalog_name: &CatalogName, dep_name: &str) -> bool {
   remove_from_block(file, &YamlTarget::catalog(catalog_name).segments(), dep_name)
 }
 

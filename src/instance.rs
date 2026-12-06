@@ -22,7 +22,8 @@ mod source_idx_test;
 
 use {
   crate::{
-    dependency::DependencyType, rcfile::update_group::UpdatePolicy, semver_range::SemverRange, sources::SourceIdx, specifier::Specifier,
+    catalog_name::CatalogName, dependency::DependencyType, rcfile::update_group::UpdatePolicy, semver_range::SemverRange,
+    sources::SourceIdx, specifier::Specifier,
   },
   std::{cell::RefCell, rc::Rc},
 };
@@ -160,11 +161,9 @@ impl Instance {
   }
 
   /// Whether this instance was sourced from a catalog (pnpm or Bun) rather
-  /// than a regular package.json dependency. Reads the dep type's
-  /// `is_catalog_definition` flag — set by `make_catalog_dep_types` for
-  /// auto-generated `pnpmCatalog*` / `bunCatalog*` dep types.
+  /// than a regular package.json dependency.
   pub fn is_catalog_instance(&self) -> bool {
-    self.descriptor.dependency_type.is_catalog_definition
+    self.descriptor.dependency_type.catalog.is_some()
   }
 
   /// Index into `Sources::all` for the file this instance reads from.
@@ -172,28 +171,10 @@ impl Instance {
     self.descriptor.source_idx
   }
 
-  /// Catalog name (`"default"` or named) for catalog instances; `None` for
-  /// regular non-catalog instances. Derives the name cheaply from the dep
-  /// type's `name` (no allocation).
-  pub fn catalog_name(&self) -> Option<&str> {
-    if self.is_catalog_instance() {
-      Some(crate::sources::parse_catalog_name(&self.descriptor.dependency_type.name))
-    } else {
-      None
-    }
-  }
-
-  /// Build the `catalog:` / `catalog:{name}` target specifier this catalog
-  /// definition represents. Returns `None` for non-catalog instances.
-  pub fn catalog_target_specifier(&self) -> Option<Rc<Specifier>> {
-    self.catalog_name().map(|name| {
-      let raw = if name == "default" {
-        "catalog:".to_string()
-      } else {
-        format!("catalog:{name}")
-      };
-      Specifier::new(&raw)
-    })
+  /// Catalog name for catalog instances; `None` for regular non-catalog
+  /// instances.
+  pub fn catalog_name(&self) -> Option<&CatalogName> {
+    self.descriptor.dependency_type.catalog.as_ref()
   }
 
   /// Record what syncpack has determined the state of this instance is and what

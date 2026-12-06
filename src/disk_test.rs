@@ -1,5 +1,7 @@
 use {
   crate::{
+    catalog_name::CatalogName,
+    catalog_strategy::pnpm_or_bun_catalog_name,
     disk::{
       Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, YarnFlavour, detect_formatting, empty_yaml_file,
       ensure_object_path, insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_catalog_definition,
@@ -11,6 +13,10 @@ use {
   serde_json::json,
   std::path::PathBuf,
 };
+
+fn legacy() -> CatalogName {
+  CatalogName::Named("legacy".to_string())
+}
 
 fn json_file_from_value(value: serde_json::Value) -> File<serde_json::Value> {
   File {
@@ -355,7 +361,7 @@ fn insert_catalog_definition_marks_yaml_dirty() {
     .unwrap_or_else(|| empty_yaml_file(PathBuf::from("/test/pnpm-workspace.yaml")));
   yaml.dirty = false;
   let specifier = Specifier::new("^18.0.0");
-  let changed = insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  let changed = insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   assert!(changed, "first insert reports state change");
   assert!(yaml.dirty, "insert_catalog_definition must flip yaml.dirty");
 }
@@ -409,7 +415,7 @@ fn insert_into_existing_default_block_records_add_patch() {
   let raw = "catalog:\n  lodash: ^4.0.0\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^18.0.0");
-  insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   assert_eq!(yaml.patches.len(), 1, "exactly one Add patch expected");
   match &yaml.patches[0] {
     PendingYamlOp::Add { segments, key, value } => {
@@ -428,7 +434,7 @@ fn insert_existing_dep_records_replace_patch() {
   let raw = "catalog:\n  react: ^17.0.0\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^18.0.0");
-  insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   assert_eq!(yaml.patches.len(), 1, "exactly one Replace patch expected");
   match &yaml.patches[0] {
     PendingYamlOp::Replace { segments, value } => {
@@ -446,7 +452,7 @@ fn insert_into_missing_default_block_records_root_add() {
   let raw = "packages:\n  - 'apps/*'\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^18.0.0");
-  insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   assert_eq!(yaml.patches.len(), 1, "exactly one root Add patch expected");
   match &yaml.patches[0] {
     PendingYamlOp::Add { segments, key, value } => {
@@ -468,7 +474,7 @@ fn insert_into_missing_named_catalog_records_named_add() {
   let raw = "catalogs:\n  modern:\n    react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^16.0.0");
-  insert_catalog_definition(&mut yaml, "legacy", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &legacy(), "react", &specifier);
   assert_eq!(yaml.patches.len(), 1);
   match &yaml.patches[0] {
     PendingYamlOp::Add { segments, key, value } => {
@@ -490,7 +496,7 @@ fn insert_into_missing_catalogs_root_records_root_add() {
   let raw = "catalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^16.0.0");
-  insert_catalog_definition(&mut yaml, "legacy", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &legacy(), "react", &specifier);
   assert_eq!(yaml.patches.len(), 1);
   match &yaml.patches[0] {
     PendingYamlOp::Add { segments, key, value } => {
@@ -516,7 +522,7 @@ fn insert_idempotent_records_no_patch() {
   let raw = "catalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^18.0.0");
-  let changed = insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  let changed = insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   assert!(!changed, "idempotent insert reports no state change");
   assert!(yaml.patches.is_empty(), "no patch pushed on idempotent insert");
   assert!(!yaml.dirty, "dirty must stay false on idempotent insert");
@@ -528,7 +534,7 @@ fn remove_dep_with_siblings_records_single_remove() {
   // patch at route ["catalog", dep_name].
   let raw = "catalog:\n  react: ^18.0.0\n  lodash: ^4.0.0\n";
   let mut yaml = yaml_from(raw);
-  let removed = remove_catalog_definition(&mut yaml, "default", "react");
+  let removed = remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
   assert!(removed, "remove returns true when something was removed");
   assert_eq!(yaml.patches.len(), 1, "single Remove patch expected");
   match &yaml.patches[0] {
@@ -544,7 +550,7 @@ fn remove_last_dep_in_default_block_records_two_removes() {
   // Removing the only dep. Block becomes empty → also remove parent.
   let raw = "catalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
-  let removed = remove_catalog_definition(&mut yaml, "default", "react");
+  let removed = remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
   assert!(removed);
   assert_eq!(yaml.patches.len(), 2, "two Remove patches expected (dep + parent)");
   match &yaml.patches[0] {
@@ -567,7 +573,7 @@ fn remove_last_dep_in_only_named_catalog_records_three_removes() {
   // the named catalog, and the `catalogs:` map all become empty.
   let raw = "catalogs:\n  legacy:\n    react: ^16.0.0\n";
   let mut yaml = yaml_from(raw);
-  let removed = remove_catalog_definition(&mut yaml, "legacy", "react");
+  let removed = remove_catalog_definition(&mut yaml, &legacy(), "react");
   assert!(removed);
   assert_eq!(yaml.patches.len(), 3, "three Remove patches expected");
   let segs: Vec<_> = yaml
@@ -588,7 +594,7 @@ fn remove_absent_dep_records_no_patch() {
   // Removing a dep that doesn't exist is a no-op.
   let raw = "catalog:\n  lodash: ^4.0.0\n";
   let mut yaml = yaml_from(raw);
-  let removed = remove_catalog_definition(&mut yaml, "default", "react");
+  let removed = remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
   assert!(!removed, "remove returns false on absent dep");
   assert!(yaml.patches.is_empty(), "no patch pushed when nothing removed");
   assert!(!yaml.dirty, "dirty stays false on no-op remove");
@@ -597,7 +603,7 @@ fn remove_absent_dep_records_no_patch() {
 #[test]
 fn remove_from_non_mapping_block_records_no_patch() {
   let mut yaml = yaml_from("catalog: ~\n");
-  let removed = remove_catalog_definition(&mut yaml, "default", "react");
+  let removed = remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
   assert!(!removed, "remove returns false when block is not a mapping");
   assert!(yaml.patches.is_empty(), "no patch pushed when nothing removed");
   assert!(!yaml.dirty, "dirty stays false on no-op remove");
@@ -611,7 +617,7 @@ fn yamlpatch_add_quotes_keys_with_reserved_chars() {
   let raw = "catalog:\n  typescript: ^5.9.3\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^1.0.0");
-  insert_catalog_definition(&mut yaml, "default", "@astrojs/check", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "@astrojs/check", &specifier);
   let out = render(&yaml);
   // Output must contain a quoted key and parse as valid YAML.
   assert!(
@@ -639,7 +645,7 @@ fn yamlpatch_add_handles_many_scoped_keys_in_one_pass() {
     "lodash",
     "react",
   ] {
-    insert_catalog_definition(&mut yaml, "default", name, &specifier);
+    insert_catalog_definition(&mut yaml, &CatalogName::Default, name, &specifier);
   }
   let out = render(&yaml);
   yaml_serde::from_str::<yaml_serde::Value>(&out).expect("output must be valid YAML");
@@ -652,7 +658,7 @@ fn yamlpatch_replace_preserves_inline_comment() {
   let raw = "catalog:\n  react: ^17.0.0 # pinned for legacy\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^18.0.0");
-  insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   let out = render(&yaml);
   assert_eq!(out, "catalog:\n  react: ^18.0.0 # pinned for legacy\n");
 }
@@ -664,7 +670,7 @@ fn yamlpatch_replace_preserves_blank_lines_between_blocks() {
   let raw = "catalog:\n  react: ^17.0.0\n\ncatalogs:\n  legacy:\n    react: ^16.0.0\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^18.0.0");
-  insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   let out = render(&yaml);
   assert_eq!(out, "catalog:\n  react: ^18.0.0\n\ncatalogs:\n  legacy:\n    react: ^16.0.0\n");
 }
@@ -676,7 +682,7 @@ fn yamlpatch_add_keeps_neighbouring_keys_in_place() {
   let raw = "catalog:\n  react: ^18.0.0\n  lodash: ^4.0.0\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^3.0.0");
-  insert_catalog_definition(&mut yaml, "default", "vue", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "vue", &specifier);
   let out = render(&yaml);
   // Existing keys retain order; new key appended at end of block.
   assert!(out.contains("react: ^18.0.0"), "react retained:\n{out}");
@@ -696,7 +702,7 @@ fn yamlpatch_add_creates_missing_default_block() {
   let raw = "packages:\n  - 'apps/*'\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^18.0.0");
-  insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   let out = render(&yaml);
   assert!(out.contains("packages:\n  - 'apps/*'"), "packages preserved:\n{out}");
   assert!(out.contains("catalog:\n  react: ^18.0.0"), "catalog block created:\n{out}");
@@ -709,7 +715,7 @@ fn yamlpatch_add_creates_missing_named_catalog_parent() {
   let raw = "catalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
   let specifier = Specifier::new("^16.0.0");
-  insert_catalog_definition(&mut yaml, "legacy", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &legacy(), "react", &specifier);
   let out = render(&yaml);
   assert!(out.contains("catalog:\n  react: ^18.0.0"), "default catalog preserved:\n{out}");
   assert!(out.contains("catalogs:"), "catalogs parent created:\n{out}");
@@ -737,7 +743,7 @@ const YAML_ADD_CASES: [(&str, &str, &str); 4] = [
 fn yamlpatch_add_to_crlf_file_writes_crlf_on_every_added_line() {
   for (label, lf_raw, catalog) in YAML_ADD_CASES {
     let mut yaml = yaml_from(&lf_raw.replace('\n', "\r\n"));
-    insert_catalog_definition(&mut yaml, catalog, "lodash", &Specifier::new("^4.0.0"));
+    insert_catalog_definition(&mut yaml, &pnpm_or_bun_catalog_name(catalog), "lodash", &Specifier::new("^4.0.0"));
     let out = render(&yaml);
     assert!(out.contains("lodash: ^4.0.0"), "{label}: lodash inserted:\n{out:?}");
     assert_all_breaks_are_crlf(&out, 3);
@@ -748,17 +754,17 @@ fn yamlpatch_add_to_crlf_file_writes_crlf_on_every_added_line() {
 fn yamlpatch_replace_and_remove_in_crlf_file_keep_crlf() {
   let raw = "catalog:\r\n  react: ^17.0.0\r\n  lodash: ^4.0.0\r\n";
   let mut replaced = yaml_from(raw);
-  insert_catalog_definition(&mut replaced, "default", "react", &Specifier::new("^18.0.0"));
+  insert_catalog_definition(&mut replaced, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
   assert_eq!(render(&replaced), "catalog:\r\n  react: ^18.0.0\r\n  lodash: ^4.0.0\r\n");
   let mut removed = yaml_from(raw);
-  remove_catalog_definition(&mut removed, "default", "react");
+  remove_catalog_definition(&mut removed, &CatalogName::Default, "react");
   assert_eq!(render(&removed), "catalog:\r\n  lodash: ^4.0.0\r\n");
 }
 
 #[test]
 fn fresh_yaml_ends_with_exactly_one_newline() {
   let mut created = empty_yaml_file(PathBuf::from("/test/pnpm-workspace.yaml"));
-  insert_catalog_definition(&mut created, "default", "react", &Specifier::new("^18.0.0"));
+  insert_catalog_definition(&mut created, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
   assert_eq!(render(&created), "catalog:\n  react: ^18.0.0\n", "auto-created file");
   // No recorded patches also takes the fresh-serialise path.
   let unpatched = yaml_from("catalog:\n  react: ^18.0.0\n");
@@ -798,7 +804,7 @@ fn indent_override_noops_on_existing_yaml() {
   // Drive the public write helper with a 2-space override.
   // Add a patch so the yamlpatch path runs.
   let specifier = Specifier::new("^18.0.0");
-  insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   // Write into the mock so we can read back.
   yaml.filepath = io.root().join("pnpm.yaml");
   crate::disk::write_yaml_file(&mut yaml, &io, Some("  ")).expect("write must succeed");
@@ -815,7 +821,7 @@ fn indent_override_applies_to_fresh_yaml() {
   // applied to the fresh-serialized output.
   let mut yaml = empty_yaml_file(PathBuf::from("/test/pnpm-workspace.yaml"));
   let specifier = Specifier::new("^18.0.0");
-  insert_catalog_definition(&mut yaml, "default", "react", &specifier);
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   let io = MockDiskIo::new();
   yaml.filepath = io.root().join("pnpm.yaml");
   crate::disk::write_yaml_file(&mut yaml, &io, Some("    ")).expect("write must succeed");
@@ -840,7 +846,7 @@ fn yamlpatch_remove_last_dep_prunes_default_block() {
   // T9: removing the only dep also prunes the empty parent.
   let raw = "catalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, "default", "react");
+  remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react gone:\n{out}");
   assert!(!out.contains("catalog:"), "empty catalog block pruned:\n{out}");
@@ -852,7 +858,7 @@ fn yamlpatch_remove_last_dep_prunes_named_catalog_and_catalogs() {
   // named catalog AND the surrounding `catalogs:` parent.
   let raw = "catalogs:\n  legacy:\n    react: ^16.0.0\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, "legacy", "react");
+  remove_catalog_definition(&mut yaml, &legacy(), "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react gone:\n{out}");
   assert!(!out.contains("legacy"), "empty legacy catalog pruned:\n{out}");
@@ -865,7 +871,7 @@ fn yamlpatch_remove_sole_flow_dep_prunes_flow_parent() {
   // patch is what removes the emptied `catalog:` key.
   let raw = "packages:\n  - 'apps/*'\ncatalog: {react: ^18.0.0}\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, "default", "react");
+  remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react gone:\n{out}");
   assert!(!out.contains("catalog:"), "emptied flow catalog pruned:\n{out}");
@@ -876,7 +882,7 @@ fn yamlpatch_remove_sole_flow_dep_prunes_flow_parent() {
 fn yamlpatch_remove_sole_flow_dep_in_named_catalog_prunes_parents() {
   let raw = "catalogs:\n  legacy: {react: ^16.0.0}\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, "legacy", "react");
+  remove_catalog_definition(&mut yaml, &legacy(), "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react gone:\n{out}");
   assert!(!out.contains("legacy"), "emptied flow catalog pruned:\n{out}");
@@ -889,7 +895,7 @@ fn yamlpatch_remove_keeps_unrelated_keys_when_block_parent_collapses() {
   // must not disturb the rest of the document.
   let raw = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, "default", "react");
+  remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
   let out = render(&yaml);
   assert_eq!(out, "packages:\n  - 'apps/*'\n", "only the catalog block is removed");
 }
@@ -899,7 +905,7 @@ fn yamlpatch_remove_preserves_neighbouring_comments() {
   // T8: remove a dep with siblings. Comments on sibling keys stay.
   let raw = "catalog:\n  react: ^18.0.0 # to be removed\n  lodash: ^4.0.0 # keep me\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, "default", "react");
+  remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react line removed:\n{out}");
   assert!(out.contains("lodash: ^4.0.0 # keep me"), "lodash + comment preserved:\n{out}");
@@ -1319,7 +1325,7 @@ mod disk_ops {
       path: "/dependencies".to_string(),
       strategy: Strategy::VersionsByName,
       source: SourceKind::PackageJson,
-      is_catalog_definition: false,
+      catalog: None,
     };
     let instance = make_instance("react", dep_type, "18.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1336,7 +1342,7 @@ mod disk_ops {
       path: "/dependencies".to_string(),
       strategy: Strategy::VersionsByName,
       source: SourceKind::PackageJson,
-      is_catalog_definition: false,
+      catalog: None,
     };
     let instance = make_instance("@scope/lib", dep_type, "2.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1354,7 +1360,7 @@ mod disk_ops {
       path: "/config/custom/dependencies".to_string(),
       strategy: Strategy::VersionsByName,
       source: SourceKind::PackageJson,
-      is_catalog_definition: false,
+      catalog: None,
     };
     let instance = make_instance("@scope/lib", dep_type, "2.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1372,7 +1378,7 @@ mod disk_ops {
       path: "/dependencies".to_string(),
       strategy: Strategy::VersionsByName,
       source: SourceKind::PackageJson,
-      is_catalog_definition: false,
+      catalog: None,
     };
     let instance = make_instance("react", dep_type, "18.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1388,7 +1394,7 @@ mod disk_ops {
       path: "/version".to_string(),
       strategy: Strategy::NameAndVersionProps,
       source: SourceKind::PackageJson,
-      is_catalog_definition: false,
+      catalog: None,
     };
     let instance = make_instance("pkg", dep_type, "2.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1405,7 +1411,7 @@ mod disk_ops {
       path: "/packageManager".to_string(),
       strategy: Strategy::NamedVersionString,
       source: SourceKind::PackageJson,
-      is_catalog_definition: false,
+      catalog: None,
     };
     let instance = make_instance("pnpm", dep_type, "8.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1422,7 +1428,7 @@ mod disk_ops {
       path: "/engines/node".to_string(),
       strategy: Strategy::UnnamedVersionString,
       source: SourceKind::PackageJson,
-      is_catalog_definition: false,
+      catalog: None,
     };
     let instance = make_instance("node", dep_type, ">=18");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1514,7 +1520,7 @@ fn write_dirty_writes_only_dirty_files_and_resets_flags() {
   dirty.filepath = io.root().join("dirty/package.json");
   dirty.dirty = true;
   let mut yaml = empty_yaml_file(io.root().join("pnpm-workspace.yaml"));
-  insert_catalog_definition(&mut yaml, "default", "react", &Specifier::new("^18.0.0"));
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
   let mut disk = Disk {
     cwd: PathBuf::from("/test"),
     lerna_json: None,
@@ -1550,7 +1556,7 @@ fn write_dirty_writes_every_file_it_can_and_names_each_which_failed() {
     file
   };
   let mut yaml = empty_yaml_file(io.root().join("pnpm-workspace.yaml"));
-  insert_catalog_definition(&mut yaml, "default", "react", &Specifier::new("^18.0.0"));
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
   let mut disk = Disk {
     cwd: PathBuf::from("/test"),
     lerna_json: None,

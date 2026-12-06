@@ -81,10 +81,9 @@ impl Sources {
   /// only `user_source_indices` (yaml is always included for PnpmWorkspace
   /// dep types when yaml exists).
   ///
-  /// Pass 1 (catalog dep types): walk `dep_types` where
-  /// `is_catalog_definition`. PackageJson catalogs read from
-  /// `disk.package_json_root_idx`'s slot; PnpmWorkspace catalogs read from
-  /// the pnpm yaml.
+  /// Pass 1 (catalog dep types): walk `dep_types` which have a `catalog`.
+  /// PackageJson catalogs read from `disk.package_json_root_idx`'s slot;
+  /// PnpmWorkspace catalogs read from the pnpm yaml.
   ///
   /// Pass 2 (non-catalog dep types): walk `user_source_indices` for
   /// PackageJson dep types; walk yaml for PnpmWorkspace dep types.
@@ -108,7 +107,7 @@ impl Sources {
     let mut reads: Vec<DependencyRead> = Vec::new();
 
     // Pass 1: catalog dep types iterate the canonical source.
-    for (dep_type_idx, dep_type) in dep_types.iter().enumerate().filter(|(_, d)| d.is_catalog_definition) {
+    for (dep_type_idx, dep_type) in dep_types.iter().enumerate().filter(|(_, d)| d.catalog.is_some()) {
       match dep_type.source {
         SourceKind::PackageJson => {
           // Bun catalogs always live in the root pkg.json.
@@ -132,7 +131,7 @@ impl Sources {
 
     // Pass 2: non-catalog dep types iterate user_source_indices (or yaml
     // when source is PnpmWorkspace).
-    for (dep_type_idx, dep_type) in dep_types.iter().enumerate().filter(|(_, d)| !d.is_catalog_definition) {
+    for (dep_type_idx, dep_type) in dep_types.iter().enumerate().filter(|(_, d)| d.catalog.is_none()) {
       match dep_type.source {
         SourceKind::PackageJson => {
           for (source_idx, source) in self.all.iter().enumerate() {

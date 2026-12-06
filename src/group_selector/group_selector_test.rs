@@ -17,7 +17,7 @@ fn make_dep_type() -> DependencyType {
     path: "/dependencies".to_string(),
     strategy: Strategy::VersionsByName,
     source: SourceKind::PackageJson,
-    is_catalog_definition: false,
+    catalog: None,
   }
 }
 

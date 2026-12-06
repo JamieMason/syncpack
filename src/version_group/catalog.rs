@@ -1,8 +1,8 @@
 use {
   super::{Dependencies, DependencyCore, L1, L3, L4, L5},
   crate::{
+    catalog_name::CatalogName,
     context::Context,
-    disk::PackageManager,
     instance::{FixableInstance, Instance, SuspectInstance, UnfixableInstance, ValidInstance},
     specifier::Specifier,
   },
@@ -13,27 +13,28 @@ use {
 pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
   let arena = &ctx.instances;
   let distinct_catalog_count = ctx.distinct_catalog_names().len();
+  let catalog_defs_by_name = ctx.catalog_defs_by_name();
   for dep in dependencies.values() {
     debug!("visit catalog version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
     // Lookup keys by `internal_name` so `dependency_groups` aliasing works
     // — both the def and its consumers carry the alias label.
-    let catalog_defs: Vec<&Instance> = ctx.catalog_defs_for(&dep.internal_name).collect();
+    let catalog_defs: &[&Instance] = catalog_defs_by_name.get(dep.internal_name.as_str()).map_or(&[], Vec::as_slice);
 
     // Precompute the missing-from-catalog merge result so every non-def
     // consumer in the dep can be marked consistently. Only used by the
-    // 0-catalogs (PM=pnpm/bun) and 1-catalog-without-dep branches.
-    let missing_target_catalog_name: Option<String> = if catalog_defs.is_empty() {
+    // 0-catalogs (strategy can create a default) and 1-catalog-without-dep branches.
+    let missing_target_catalog_name: Option<CatalogName> = if catalog_defs.is_empty() {
       match distinct_catalog_count {
-        0 if matches!(ctx.package_manager(), Some(PackageManager::Pnpm) | Some(PackageManager::Bun)) => Some("default".to_string()),
-        1 => ctx.distinct_catalog_names().first().map(|s| s.to_string()),
+        0 if ctx.catalog_strategy.can_create_default() => Some(CatalogName::Default),
+        1 => ctx.distinct_catalog_names().first().map(|name| (*name).clone()),
         _ => None,
       }
     } else {
       None
     };
     let merged_winning_specifier: Option<Result<Rc<Specifier>, ()>> =
-      missing_target_catalog_name.as_deref().map(|_| pick_winning_specifier(dep, arena));
+      missing_target_catalog_name.as_ref().map(|_| pick_winning_specifier(dep, arena));
 
     for instance in dep.visit_peers(arena, 2) {
       let actual_specifier = &instance.descriptor.specifier;
@@ -58,11 +59,10 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
 
       // Branch 3: instance uses the `catalog:` protocol.
       if let Specifier::Catalog(catalog) = &**actual_specifier {
-        let referenced_name = catalog.name.as_deref().unwrap_or("default");
-        let matching_def = catalog_defs.iter().find(|def| def.catalog_name() == Some(referenced_name));
-        if let Some(def) = matching_def {
+        let referenced_name = ctx.catalog_strategy.resolve(catalog.name.as_deref());
+        if catalog_defs.iter().any(|def| def.catalog_name() == Some(&referenced_name)) {
           debug!("{L3}it uses the catalog: protocol referencing existing def '{referenced_name}'");
-          let target = def.catalog_target_specifier().unwrap_or_else(|| Rc::clone(actual_specifier));
+          let target = referenced_name.target_specifier();
           debug!("{L4}mark as IsCatalog (target {target:?})");
           instance.mark_valid(ValidInstance::IsCatalog, &target);
         } else {
@@ -77,10 +77,10 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
       }
 
       // Branch 4: real specifier, dep defined in exactly one catalog.
-      if catalog_defs.len() == 1 {
-        let def = catalog_defs[0];
-        let target_catalog_name = def.catalog_name().unwrap_or("default").to_string();
-        let target = def.catalog_target_specifier().unwrap_or_else(|| Rc::clone(actual_specifier));
+      if let [def] = catalog_defs[..]
+        && let Some(target_catalog_name) = def.catalog_name().cloned()
+      {
+        let target = target_catalog_name.target_specifier();
         debug!("{L3}dep is in exactly one catalog '{target_catalog_name}'");
         debug!("{L4}mark as NotUsingCatalog (target {target:?})");
         instance.mark_fixable(FixableInstance::NotUsingCatalog(target_catalog_name), &target);
@@ -93,7 +93,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
       if let (Some(catalog_name), Some(merge_result)) = (&missing_target_catalog_name, &merged_winning_specifier) {
         match merge_result {
           Ok(winning_specifier) => {
-            let expected = catalog_target_for(catalog_name);
+            let expected = catalog_name.target_specifier();
             debug!("{L3}dep is missing from catalog '{catalog_name}' (winning {winning_specifier:?})");
             debug!("{L4}mark as MissingFromCatalog (expected {expected:?})");
             instance.mark_fixable(
@@ -124,7 +124,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
         continue;
       }
 
-      // Branch 7: 0 catalogs configured AND PM is not pnpm/bun → cannot
+      // Branch 7: 0 catalogs configured AND the strategy cannot create a default → cannot
       // infer which file to auto-create on fix.
       if catalog_defs.is_empty() && distinct_catalog_count == 0 {
         debug!(
@@ -139,16 +139,6 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
       debug!("{L5}fell through every catalog branch — stays Unknown (unexpected)");
     }
   }
-}
-
-/// Build the `catalog:` / `catalog:{name}` Specifier consumers should switch to.
-fn catalog_target_for(catalog_name: &str) -> Rc<Specifier> {
-  let raw = if catalog_name == "default" {
-    "catalog:".to_string()
-  } else {
-    format!("catalog:{catalog_name}")
-  };
-  Specifier::new(&raw)
 }
 
 /// Resolve the specifier to enshrine in the catalog when the dep is missing.

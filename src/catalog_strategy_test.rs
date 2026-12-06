@@ -1,10 +1,12 @@
 use {
   crate::{
-    catalogs::make_catalog_dep_types,
+    catalog_name::CatalogName,
+    catalog_strategy::{CatalogStrategy, pnpm_or_bun_catalog_name},
     disk::{Disk, PackageManager, parse_json_file, parse_yaml_file},
     errors::SyncpackError,
     instance::{InstanceState, ValidInstance::*},
     source::SourceKind,
+    specifier::Specifier,
     test::{
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
@@ -14,7 +16,7 @@ use {
   std::path::PathBuf,
 };
 
-/// Build an empty Disk with a synthetic cwd (`/test`) for catalogs unit tests.
+/// Build an empty Disk with a synthetic cwd (`/test`) for catalog strategy unit tests.
 fn empty_disk() -> Disk {
   Disk {
     cwd: PathBuf::from("/test"),
@@ -28,24 +30,26 @@ fn empty_disk() -> Disk {
 }
 
 #[test]
-fn make_catalog_dep_types_returns_pnpm_dep_types_for_yaml() {
+fn dep_types_returns_pnpm_dep_types_for_yaml() {
   let mut disk = empty_disk();
   disk.package_manager = Some(PackageManager::Pnpm);
   let yaml = "catalog:\n  react: ^18.0.0\ncatalogs:\n  legacy:\n    react: ^17.0.0\n";
   disk.pnpm_workspace = parse_yaml_file(yaml.to_string(), PathBuf::from("/test/pnpm-workspace.yaml"));
 
-  let dep_types = make_catalog_dep_types(&disk).expect("pnpm catalog discovery must not error");
+  let dep_types = CatalogStrategy::of(disk.package_manager)
+    .dep_types(&disk)
+    .expect("pnpm catalog discovery must not error");
   let names: Vec<&str> = dep_types.iter().map(|dt| dt.name.as_str()).collect();
   assert!(names.contains(&"pnpmCatalog"), "default pnpm catalog dep type missing");
   assert!(names.contains(&"pnpmCatalog:legacy"), "named pnpm catalog dep type missing");
   for dt in &dep_types {
     assert_eq!(dt.source, SourceKind::PnpmWorkspace);
-    assert!(dt.is_catalog_definition);
+    assert!(dt.catalog.is_some());
   }
 }
 
 #[test]
-fn make_catalog_dep_types_returns_bun_dep_types_for_root() {
+fn dep_types_returns_bun_dep_types_for_root() {
   let mut disk = empty_disk();
   disk.package_manager = Some(PackageManager::Bun);
   let raw = serde_json::to_string(&json!({
@@ -58,26 +62,30 @@ fn make_catalog_dep_types_returns_bun_dep_types_for_root() {
   disk.package_json_files.push(root);
   disk.package_json_root_idx = Some(0);
 
-  let dep_types = make_catalog_dep_types(&disk).expect("bun catalog discovery must not error");
+  let dep_types = CatalogStrategy::of(disk.package_manager)
+    .dep_types(&disk)
+    .expect("bun catalog discovery must not error");
   let names: Vec<&str> = dep_types.iter().map(|dt| dt.name.as_str()).collect();
   assert!(names.contains(&"bunCatalog"), "default bun catalog dep type missing");
   assert!(names.contains(&"bunCatalog:legacy"), "named bun catalog dep type missing");
   for dt in &dep_types {
     assert_eq!(dt.source, SourceKind::PackageJson);
-    assert!(dt.is_catalog_definition);
+    assert!(dt.catalog.is_some());
     assert!(dt.path.starts_with("/catalog"), "top-level prefix expected: {}", dt.path);
   }
 }
 
 #[test]
-fn make_catalog_dep_types_returns_empty_for_no_catalogs() {
+fn dep_types_returns_empty_for_no_catalogs() {
   let disk = empty_disk();
-  let dep_types = make_catalog_dep_types(&disk).expect("no catalogs must not error");
+  let dep_types = CatalogStrategy::of(disk.package_manager)
+    .dep_types(&disk)
+    .expect("no catalogs must not error");
   assert!(dep_types.is_empty(), "no PM + no files → empty dep types");
 }
 
 #[test]
-fn make_catalog_dep_types_errors_on_bun_dual_path() {
+fn dep_types_errors_on_bun_dual_path() {
   let mut disk = empty_disk();
   disk.package_manager = Some(PackageManager::Bun);
   let raw = serde_json::to_string(&json!({
@@ -90,12 +98,12 @@ fn make_catalog_dep_types_errors_on_bun_dual_path() {
   disk.package_json_files.push(root);
   disk.package_json_root_idx = Some(0);
 
-  let err = make_catalog_dep_types(&disk).unwrap_err();
+  let err = CatalogStrategy::of(disk.package_manager).dep_types(&disk).unwrap_err();
   assert!(matches!(err, SyncpackError::BunDualCatalogPath));
 }
 
 #[test]
-fn make_catalog_dep_types_picks_top_when_workspaces_present_but_empty() {
+fn dep_types_picks_top_when_workspaces_present_but_empty() {
   // Root with `{"workspaces": {"packages": [...]}, "catalog": {...}}`
   // (workspaces is Object but holds no catalog block) discovers the top-level
   // `/catalog` dep types, NOT empty.
@@ -111,11 +119,83 @@ fn make_catalog_dep_types_picks_top_when_workspaces_present_but_empty() {
   disk.package_json_files.push(root);
   disk.package_json_root_idx = Some(0);
 
-  let dep_types = make_catalog_dep_types(&disk).expect("must discover top-level catalog");
+  let dep_types = CatalogStrategy::of(disk.package_manager)
+    .dep_types(&disk)
+    .expect("must discover top-level catalog");
   assert_eq!(dep_types.len(), 1, "exactly one top-level bun catalog dep type expected");
   let dt = &dep_types[0];
   assert_eq!(dt.name, "bunCatalog");
   assert_eq!(dt.path, "/catalog", "must use top-level path, not /workspaces/catalog");
+}
+
+fn bun_disk(root: serde_json::Value) -> Disk {
+  let mut disk = empty_disk();
+  disk.package_manager = Some(PackageManager::Bun);
+  let raw = serde_json::to_string(&root).unwrap();
+  let file = parse_json_file(raw, PathBuf::from("/bun-root/package.json")).unwrap();
+  disk.package_json_files.push(file);
+  disk.package_json_root_idx = Some(0);
+  disk
+}
+
+fn pnpm_disk(yaml: &str) -> Disk {
+  let mut disk = empty_disk();
+  disk.package_manager = Some(PackageManager::Pnpm);
+  disk.pnpm_workspace = parse_yaml_file(yaml.to_string(), PathBuf::from("/test/pnpm-workspace.yaml"));
+  disk
+}
+
+fn names_and_paths(disk: &Disk) -> Vec<(String, String)> {
+  CatalogStrategy::of(disk.package_manager)
+    .dep_types(disk)
+    .expect("catalog discovery must not error")
+    .into_iter()
+    .map(|dt| (dt.name, dt.path))
+    .collect()
+}
+
+fn pair(name: &str, path: &str) -> (String, String) {
+  (name.to_string(), path.to_string())
+}
+
+#[test]
+fn pnpm_catalogs_default_key_yields_the_default_dep_type_path() {
+  let disk = pnpm_disk("catalogs:\n  default:\n    react: ^18.0.0\n");
+  assert_eq!(names_and_paths(&disk), vec![pair("pnpmCatalog", "/catalog")]);
+}
+
+#[test]
+fn pnpm_catalog_and_catalogs_default_yield_the_default_dep_type_twice() {
+  let disk = pnpm_disk("catalog:\n  react: ^18.0.0\ncatalogs:\n  default:\n    react: ^17.0.0\n");
+  assert_eq!(
+    names_and_paths(&disk),
+    vec![pair("pnpmCatalog", "/catalog"), pair("pnpmCatalog", "/catalog")]
+  );
+}
+
+#[test]
+fn bun_catalog_and_catalogs_default_yield_the_default_dep_type_twice() {
+  let disk = bun_disk(json!({
+    "name": "bun-root",
+    "catalog": {"react": "^18.0.0"},
+    "catalogs": {"default": {"react": "^17.0.0"}}
+  }));
+  assert_eq!(
+    names_and_paths(&disk),
+    vec![pair("bunCatalog", "/catalog"), pair("bunCatalog", "/catalog")]
+  );
+}
+
+#[test]
+fn bun_empty_default_catalog_counts_as_a_catalog() {
+  let disk = bun_disk(json!({"name": "bun-root", "catalog": {}}));
+  assert_eq!(names_and_paths(&disk), vec![pair("bunCatalog", "/catalog")]);
+}
+
+#[test]
+fn pnpm_empty_default_catalog_is_not_a_catalog() {
+  let disk = pnpm_disk("catalog: {}\n");
+  assert!(names_and_paths(&disk).is_empty());
 }
 
 #[tokio::test]
@@ -553,4 +633,49 @@ async fn pnpm_catalog_definition_with_no_siblings_still_valid() {
       severity: None,
     },
   ]);
+}
+
+#[test]
+fn pnpm_or_bun_catalog_name_treats_a_catalog_called_default_as_the_default_catalog() {
+  assert_eq!(pnpm_or_bun_catalog_name("default"), CatalogName::Default);
+  assert_eq!(pnpm_or_bun_catalog_name("react18"), CatalogName::Named("react18".to_string()));
+  assert_eq!(pnpm_or_bun_catalog_name("react.18"), CatalogName::Named("react.18".to_string()));
+}
+
+#[test]
+fn of_maps_each_package_manager_to_its_strategy() {
+  assert_eq!(CatalogStrategy::of(Some(PackageManager::Pnpm)), CatalogStrategy::Pnpm);
+  assert_eq!(CatalogStrategy::of(Some(PackageManager::Bun)), CatalogStrategy::Bun);
+  assert_eq!(CatalogStrategy::of(Some(PackageManager::Npm)), CatalogStrategy::None);
+  assert_eq!(CatalogStrategy::of(Some(PackageManager::Yarn)), CatalogStrategy::None);
+  assert_eq!(CatalogStrategy::of(Some(PackageManager::Unknown)), CatalogStrategy::None);
+  assert_eq!(CatalogStrategy::of(None), CatalogStrategy::None);
+}
+
+#[test]
+fn only_pnpm_and_bun_can_create_a_default_catalog() {
+  assert!(CatalogStrategy::Pnpm.can_create_default());
+  assert!(CatalogStrategy::Bun.can_create_default());
+  assert!(!CatalogStrategy::None.can_create_default());
+}
+
+#[test]
+fn resolve_treats_a_bare_or_default_reference_as_the_default_catalog() {
+  for strategy in [CatalogStrategy::Pnpm, CatalogStrategy::Bun] {
+    assert_eq!(strategy.resolve(None), CatalogName::Default);
+    assert_eq!(strategy.resolve(Some("default")), CatalogName::Default);
+  }
+}
+
+#[test]
+fn bun_define_falls_back_to_the_top_level_when_both_catalog_locations_have_content() {
+  let mut disk = bun_disk(json!({
+    "name": "bun-root",
+    "catalog": {"react": "^18.0.0"},
+    "workspaces": {"catalog": {"react": "^17.0.0"}}
+  }));
+  CatalogStrategy::Bun.define(&mut disk, &CatalogName::Default, "vue", &Specifier::new("^3.0.0"));
+  let root = &disk.package_json_files[0].contents;
+  assert_eq!(root.pointer("/catalog/vue"), Some(&json!("^3.0.0")));
+  assert_eq!(root.pointer("/workspaces/catalog/vue"), None);
 }

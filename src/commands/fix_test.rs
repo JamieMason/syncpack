@@ -207,6 +207,80 @@ fn pnpm_fix_missing_from_named_catalog() {
 }
 
 #[test]
+fn pnpm_fix_missing_from_dotted_named_catalog() {
+  let yaml = "catalogs:\n  react.18:\n    lodash: ^4.0.0\n";
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs(yaml)
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"react": "^18.0.0"},
+    })])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["react"],
+      "policy": "catalog",
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  let yaml = pnpm_yaml(&ctx).unwrap();
+  let inserted = yaml
+    .contents
+    .get("catalogs")
+    .and_then(|m| m.get("react.18"))
+    .and_then(|m| m.get("react"))
+    .and_then(|v| v.as_str())
+    .map(str::to_string);
+  assert_eq!(inserted, Some("^18.0.0".to_string()));
+
+  let pkg = find_package(&ctx, "pkg-a");
+  assert_eq!(
+    pkg.contents.pointer("/dependencies/react").and_then(|v| v.as_str()),
+    Some("catalog:react.18"),
+    "consumer should reference the dotted catalog name"
+  );
+}
+
+#[test]
+fn pnpm_fix_not_using_catalog_leaves_catalog_default_consumer_unchanged() {
+  let yaml = "catalog:\n  react: ^18.0.0\n";
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs(yaml)
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "catalog:default"}}),
+    ])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["react"],
+      "policy": "catalog",
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  assert_eq!(
+    find_package(&ctx, "pkg-a")
+      .contents
+      .pointer("/dependencies/react")
+      .and_then(|v| v.as_str()),
+    Some("catalog:"),
+  );
+  assert_eq!(
+    find_package(&ctx, "pkg-b")
+      .contents
+      .pointer("/dependencies/react")
+      .and_then(|v| v.as_str()),
+    Some("catalog:default"),
+  );
+  assert!(
+    !find_package(&ctx, "pkg-b").is_dirty(),
+    "catalog:default consumer should not be rewritten"
+  );
+  assert!(!pnpm_yaml(&ctx).unwrap().is_dirty());
+}
+
+#[test]
 fn pnpm_fix_missing_from_catalog_idempotent_inserts() {
   // Two consumers of the same dep. Yaml insert should run once, not twice.
   let yaml = "catalog:\n  lodash: ^4.0.0\n";
@@ -453,6 +527,42 @@ fn bun_fix_missing_from_named_catalog() {
 }
 
 #[test]
+fn bun_fix_missing_from_dotted_named_catalog() {
+  let ctx = TestBuilder::new()
+    .with_bun_catalogs(json!({
+      "name": "bun-root",
+      "catalogs": {"react.18": {"lodash": "^4.0.0"}},
+    }))
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"react": "^18.0.0"},
+    })])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["react"],
+      "policy": "catalog",
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  let root = find_package(&ctx, "bun-root");
+  let inserted = root
+    .contents
+    .get("catalogs")
+    .and_then(|m| m.get("react.18"))
+    .and_then(|m| m.get("react"))
+    .and_then(|v| v.as_str());
+  assert_eq!(inserted, Some("^18.0.0"));
+
+  let pkg = find_package(&ctx, "pkg-a");
+  assert_eq!(
+    pkg.contents.pointer("/dependencies/react").and_then(|v| v.as_str()),
+    Some("catalog:react.18"),
+  );
+}
+
+#[test]
 fn bun_fix_insert_idempotent() {
   let ctx = TestBuilder::new()
     .with_bun_catalogs(json!({
@@ -583,8 +693,8 @@ fn fix_creates_default_catalog_when_zero_catalogs_bun_no_workspaces() {
 fn fix_creates_default_catalog_when_zero_catalogs_bun_with_workspaces() {
   // Bun root pkg has empty `workspaces` (no catalog content anywhere) →
   // discovery returns None and the auto-create path falls back to top-level
-  // `/catalog`. The single `detect_bun_catalogs` helper is used by both
-  // discovery and fix-time so the locations agree.
+  // `/catalog`. The single `detect_catalogs` helper in `catalog_strategy/bun.rs` is used by both
+  // discovery and `define`, so the locations agree.
   let ctx = TestBuilder::new()
     .with_bun_catalogs(json!({"name": "bun-root", "workspaces": {}}))
     .with_packages(vec![json!({
@@ -1478,4 +1588,111 @@ fn fix_leaves_yarn_2_globs_and_paths_of_more_than_one_parent_untouched() {
   for pointer in ["/resolutions/**~1zoo", "/resolutions/*~1zoo", "/resolutions/a~1b~1zoo"] {
     assert_eq!(value_at(pointer), Some("1.0.0"), "{pointer}");
   }
+}
+
+fn cannot_infer_catalog_file_fixture(ctx: TestBuilder) -> Context {
+  ctx
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"react": "^18.0.0"},
+    })])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["react"],
+      "policy": "catalog",
+    }))
+    .build_and_visit_packages()
+}
+
+fn assert_unfixable_and_nothing_written(ctx: Context) {
+  let consumer = find_instance(&ctx, "react in /dependencies of pkg-a");
+  assert_eq!(consumer.state.borrow().get_status_type(), "Unfixable");
+  assert!(ctx.disk.pnpm_workspace.is_none(), "no pnpm-workspace.yaml should exist");
+
+  let disk = recording_disk();
+  let result = fix::run(ctx, &SilentReporter, &disk);
+  assert!(
+    matches!(result, Err(SyncpackError::IssuesFound)),
+    "expected IssuesFound, got {result:?}"
+  );
+  assert!(
+    disk.recorded_writes().is_empty(),
+    "nothing should be written; got {:?}",
+    disk.recorded_writes()
+  );
+}
+
+#[test]
+fn fix_cannot_infer_catalog_file_when_zero_catalogs_yarn() {
+  assert_unfixable_and_nothing_written(cannot_infer_catalog_file_fixture(TestBuilder::new().with_yarn_package_manager()));
+}
+
+#[test]
+fn fix_cannot_infer_catalog_file_when_zero_catalogs_unknown_package_manager() {
+  assert_unfixable_and_nothing_written(cannot_infer_catalog_file_fixture(TestBuilder::new().with_unknown_package_manager()));
+}
+
+#[test]
+fn bun_fix_missing_from_named_catalog_in_workspaces() {
+  let ctx = TestBuilder::new()
+    .with_bun_workspaces_catalogs(json!({
+      "catalogs": {"react18": {"lodash": "^4.0.0"}},
+    }))
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"react": "^18.0.0"},
+    })])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["react"],
+      "policy": "catalog",
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  let root = find_package(&ctx, "bun-root");
+  assert_eq!(
+    root.contents.pointer("/workspaces/catalogs/react18/react").and_then(|v| v.as_str()),
+    Some("^18.0.0"),
+    "react should be inserted into /workspaces/catalogs/react18",
+  );
+  assert!(
+    root.contents.pointer("/catalogs").is_none(),
+    "no top-level /catalogs should be created"
+  );
+  assert!(root.is_dirty(), "root package.json should be dirty");
+
+  let pkg = find_package(&ctx, "pkg-a");
+  assert_eq!(
+    pkg.contents.pointer("/dependencies/react").and_then(|v| v.as_str()),
+    Some("catalog:react18"),
+  );
+}
+
+#[test]
+fn pnpm_fix_adds_default_catalog_to_existing_workspace_yaml_without_catalogs() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("packages:\n  - \"packages/*\"\n")
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"react": "^18.0.0"},
+    })])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["react"],
+      "policy": "catalog",
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  assert!(pnpm_yaml(&ctx).unwrap().is_dirty(), "yaml should be dirty");
+  assert_eq!(rendered_yaml(&ctx), "packages:\n  - \"packages/*\"\ncatalog:\n  react: ^18.0.0\n");
+  let pkg = find_package(&ctx, "pkg-a");
+  assert_eq!(
+    pkg.contents.pointer("/dependencies/react").and_then(|v| v.as_str()),
+    Some("catalog:"),
+  );
 }

@@ -1,11 +1,12 @@
 use {
   crate::{
     context::Context,
+    catalog_name::CatalogName,
     dependency::{DependencyType, Strategy},
     disk::{Disk, File, detect_formatting, parse_yaml_file},
     instance::{InstanceState, ValidInstance::IsScopedOverride},
     source::SourceKind,
-    sources::{Sources, parse_catalog_name},
+    sources::Sources,
   },
   serde_json::json,
   std::path::PathBuf,
@@ -18,7 +19,7 @@ fn pkg_json_dep_type(name: &str, path: &str, strategy: Strategy) -> DependencyTy
     path: path.to_string(),
     strategy,
     source: SourceKind::PackageJson,
-    is_catalog_definition: false,
+    catalog: None,
   }
 }
 
@@ -29,18 +30,18 @@ fn pnpm_yaml_user_dep_type(name: &str, path: &str) -> DependencyType {
     path: path.to_string(),
     strategy: Strategy::VersionsByName,
     source: SourceKind::PnpmWorkspace,
-    is_catalog_definition: false,
+    catalog: None,
   }
 }
 
-fn auto_gen_pnpm_catalog_dep_type(name: &str, path: &str) -> DependencyType {
+fn auto_gen_pnpm_catalog_dep_type(catalog_name: CatalogName) -> DependencyType {
   DependencyType {
     name_path: None,
-    name: name.to_string(),
-    path: path.to_string(),
+    name: catalog_name.dep_type_name("pnpmCatalog"),
+    path: catalog_name.json_pointer(""),
     strategy: Strategy::VersionsByName,
     source: SourceKind::PnpmWorkspace,
-    is_catalog_definition: true,
+    catalog: Some(catalog_name),
   }
 }
 
@@ -51,7 +52,7 @@ fn name_version_props_dep_type(name: &str, name_path: &str, path: &str) -> Depen
     path: path.to_string(),
     strategy: Strategy::NameAndVersionProps,
     source: SourceKind::PackageJson,
-    is_catalog_definition: false,
+    catalog: None,
   }
 }
 
@@ -109,14 +110,6 @@ fn sources_find_package_returns_idx_or_none() {
 }
 
 #[test]
-fn parse_catalog_name_default_for_bare() {
-  assert_eq!(parse_catalog_name("pnpmCatalog"), "default");
-  assert_eq!(parse_catalog_name("bunCatalog"), "default");
-  assert_eq!(parse_catalog_name("pnpmCatalog:react18"), "react18");
-  assert_eq!(parse_catalog_name("bunCatalog:react.18"), "react.18");
-}
-
-#[test]
 fn iter_skips_dep_type_with_mismatched_source() {
   let (disk, file_paths) = disk_with_packages(
     &[json!({
@@ -135,41 +128,41 @@ fn iter_skips_dep_type_with_mismatched_source() {
 fn iter_emits_instance_for_matching_source() {
   let (disk, file_paths) = disk_with_packages(&[], Some("catalog:\n  react: ^18.0.0\n"));
   let sources = Sources::from_disk(&disk, &file_paths);
-  let dep_types = vec![auto_gen_pnpm_catalog_dep_type("pnpmCatalog", "/catalog")];
+  let dep_types = vec![auto_gen_pnpm_catalog_dep_type(CatalogName::Default)];
   let descriptors: Vec<_> = sources.iter_instances(&disk, &dep_types).collect();
   assert_eq!(descriptors.len(), 1);
   assert_eq!(descriptors[0].name, "react");
-  assert!(
-    descriptors[0].dependency_type.is_catalog_definition,
+  assert_eq!(
+    descriptors[0].dependency_type.catalog,
+    Some(CatalogName::Default),
     "expected catalog instance source"
   );
-  assert_eq!(parse_catalog_name(&descriptors[0].dependency_type.name), "default");
 }
 
 #[test]
-fn iter_emits_catalog_variant_for_is_catalog_definition_dep_type() {
+fn iter_emits_catalog_variant_for_catalog_dep_type() {
   let (disk, file_paths) = disk_with_packages(&[], Some("catalogs:\n  react18:\n    react: ^18.0.0\n"));
   let sources = Sources::from_disk(&disk, &file_paths);
-  let dep_types = vec![auto_gen_pnpm_catalog_dep_type("pnpmCatalog:react18", "/catalogs/react18")];
+  let dep_types = vec![auto_gen_pnpm_catalog_dep_type(CatalogName::Named("react18".to_string()))];
   let descriptors: Vec<_> = sources.iter_instances(&disk, &dep_types).collect();
   assert_eq!(descriptors.len(), 1);
-  assert!(
-    descriptors[0].dependency_type.is_catalog_definition,
-    "expected catalog source for is_catalog_definition dep type"
+  assert_eq!(
+    descriptors[0].dependency_type.catalog,
+    Some(CatalogName::Named("react18".to_string())),
+    "expected catalog source for catalog dep type"
   );
-  assert_eq!(parse_catalog_name(&descriptors[0].dependency_type.name), "react18");
 }
 
 #[test]
 fn iter_emits_package_variant_for_user_customtype_pnpm_workspace_source() {
   let (disk, file_paths) = disk_with_packages(&[], Some("foo:\n  react: ^18.0.0\n"));
   let sources = Sources::from_disk(&disk, &file_paths);
-  // User customType reading yaml — is_catalog_definition is FALSE.
+  // User customType reading yaml — not a catalog.
   let dep_types = vec![pnpm_yaml_user_dep_type("foo", "/foo")];
   let descriptors: Vec<_> = sources.iter_instances(&disk, &dep_types).collect();
   assert_eq!(descriptors.len(), 1);
   assert!(
-    !descriptors[0].dependency_type.is_catalog_definition,
+    descriptors[0].dependency_type.catalog.is_none(),
     "user customType yaml source must NOT produce a catalog instance"
   );
 }
@@ -178,7 +171,7 @@ fn iter_emits_package_variant_for_user_customtype_pnpm_workspace_source() {
 fn iter_handles_versions_by_name_strategy() {
   let (disk, file_paths) = disk_with_packages(&[], Some("catalog:\n  react: ^18.0.0\n  vue: ^3.0.0\n"));
   let sources = Sources::from_disk(&disk, &file_paths);
-  let dep_types = vec![auto_gen_pnpm_catalog_dep_type("pnpmCatalog", "/catalog")];
+  let dep_types = vec![auto_gen_pnpm_catalog_dep_type(CatalogName::Default)];
   let mut names: Vec<String> = sources.iter_instances(&disk, &dep_types).map(|d| d.name.to_string()).collect();
   names.sort();
   assert_eq!(names, vec!["react".to_string(), "vue".to_string()]);
@@ -223,7 +216,7 @@ fn iter_silent_skip_on_no_match() {
     path: "/catalog/version".to_string(),
     strategy: Strategy::NameAndVersionProps,
     source: SourceKind::PnpmWorkspace,
-    is_catalog_definition: false,
+    catalog: None,
   }];
   let descriptors: Vec<_> = sources.iter_instances(&disk, &dep_types).collect();
   assert!(descriptors.is_empty());
@@ -238,7 +231,7 @@ fn iter_local_package_names_excludes_yaml_sources() {
     Some("catalog:\n  pnpm-workspace.yaml: ^1.0.0\n  real-package: ^2.0.0\n"),
   );
   let sources = Sources::from_disk(&disk, &file_paths);
-  let dep_types = vec![auto_gen_pnpm_catalog_dep_type("pnpmCatalog", "/catalog")];
+  let dep_types = vec![auto_gen_pnpm_catalog_dep_type(CatalogName::Default)];
   let mut got: Vec<(String, bool)> = sources
     .iter_instances(&disk, &dep_types)
     .map(|d| (d.name.to_string(), d.is_local_dependency))
@@ -264,7 +257,7 @@ fn iter_pkg_json_dep_type_emits_package_variant() {
   let descriptors: Vec<_> = sources.iter_instances(&disk, &dep_types).collect();
   assert_eq!(descriptors.len(), 1);
   assert_eq!(descriptors[0].name, "react");
-  assert!(!descriptors[0].dependency_type.is_catalog_definition);
+  assert!(descriptors[0].dependency_type.catalog.is_none());
 }
 
 #[test]

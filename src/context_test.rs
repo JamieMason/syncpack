@@ -238,7 +238,7 @@ async fn context_create_uses_sources_for_bun_catalog_instances() {
 async fn context_create_user_customtype_pnpm_workspace_source_emits_instance() {
   // User customType reading pnpm-workspace.yaml emits a regular (non-catalog)
   // instance — observable via PreferredSemver state, not via the
-  // is_catalog_definition flag.
+  // dep type's catalog.
   let yaml = "myStuff:\n  myDep: ^1.0.0\n";
   let ctx = TestBuilder::new()
     .with_pnpm_catalogs(yaml)

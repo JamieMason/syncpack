@@ -17,10 +17,14 @@ use {
   std::{process::exit, sync::Arc},
 };
 
-mod catalogs;
+mod catalog_name;
 #[cfg(test)]
-#[path = "catalogs_test.rs"]
-mod catalogs_test;
+#[path = "catalog_name_test.rs"]
+mod catalog_name_test;
+mod catalog_strategy;
+#[cfg(test)]
+#[path = "catalog_strategy_test.rs"]
+mod catalog_strategy_test;
 mod cli;
 mod commands;
 mod context;

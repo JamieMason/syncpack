@@ -1,5 +1,6 @@
 use {
   crate::{
+    catalog_name::CatalogName,
     context::Context,
     instance::{FixableInstance::*, InstanceState, SuspectInstance::*, UnfixableInstance::*, ValidInstance::*},
     specifier::Specifier,
@@ -436,7 +437,7 @@ async fn a_missing_catalog_entry_takes_its_version_from_unscoped_siblings() {
     states_of(&ctx, &[PROD, PARENT]),
     [
       InstanceState::fixable(MissingFromCatalog {
-        catalog_name: "default".to_string(),
+        catalog_name: CatalogName::Default,
         winning_specifier: Specifier::new("^1.0.0"),
       }),
       InstanceState::valid(IsScopedOverride),

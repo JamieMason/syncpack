@@ -1,12 +1,9 @@
 use {
-  crate::specifier::Specifier,
+  crate::{catalog_name::CatalogName, specifier::Specifier},
   std::{cmp::Ordering, rc::Rc},
 };
 
-/// Strip the Debug payload off an enum variant's `format!("{:?}", ..)` so
-/// `MissingFromCatalog { catalog_name: "default", winning_specifier: .. }`
-/// renders as `MissingFromCatalog` and `NotUsingCatalog("react18")` renders as
-/// `NotUsingCatalog`. Unit variants pass through unchanged.
+/// Strip the Debug payload so `NotUsingCatalog(..)` renders as `NotUsingCatalog`.
 fn trim_variant_name(debug: String) -> String {
   let cut = debug.find(['(', ' ', '{']).unwrap_or(debug.len());
   debug[..cut].to_string()
@@ -211,18 +208,18 @@ pub enum FixableInstance {
   /// - ✓ Instance's dependency is defined in exactly one catalog
   /// - ✘ Instance does not use the catalog: protocol
   /// - ! Fix: replace specifier with `catalog:` or `catalog:{name}`
-  /// - String carries the target catalog name (`"default"` for the unnamed catalog).
-  NotUsingCatalog(String),
+  /// - Carries the target catalog name.
+  NotUsingCatalog(CatalogName),
   /// - ✓ Instance is in a catalog version group
-  /// - ✓ One catalog (or zero — implicit "default") exists in the project
+  /// - ✓ One catalog (or zero — implicit default) exists in the project
   /// - ✘ Instance's dependency is not defined in any catalog
   /// - ✘ Instance does not use the catalog: protocol
   /// - ! Fix: add dependency to the catalog and replace specifier with catalog:
-  /// - `catalog_name` carries the target catalog (`"default"` for the unnamed catalog)
+  /// - `catalog_name` carries the target catalog
   /// - `winning_specifier` carries the value to enshrine in the catalog (resolved at visit time: unique value when all-identical, highest
   ///   semver otherwise)
   MissingFromCatalog {
-    catalog_name: String,
+    catalog_name: CatalogName,
     winning_specifier: Rc<Specifier>,
   },
   /// - ✘ Instance mismatches the version of its locally-developed package
@@ -298,8 +295,8 @@ pub enum UnfixableInstance {
   /// - ✓ MissingFromCatalog applies to multiple instances of the same dep
   /// - ✘ Their specifiers differ AND at least one is non-semver
   /// - ? Syncpack cannot pick which specifier to enshrine in the catalog
-  /// - String carries the target catalog name (`"default"` for the unnamed catalog).
-  MissingFromCatalogAndNonSemverMismatch(String),
+  /// - Carries the target catalog name.
+  MissingFromCatalogAndNonSemverMismatch(CatalogName),
   /// - ✓ Instance is in a catalog version group
   /// - ✓ Two or more catalogs exist in the project
   /// - ✓ Instance's dependency is defined in zero OR two-or-more of those catalogs

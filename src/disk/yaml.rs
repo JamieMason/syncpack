@@ -15,7 +15,7 @@ pub use {edit::*, write::*};
 
 /// A YAML file held in memory alongside its raw text and a queue of
 /// pending edit operations. The dual model lets reads (`json_view`,
-/// `pnpm_catalog_names`, etc.) hit the parsed `yaml_serde::Value` while
+/// catalog name scans, etc.) hit the parsed `yaml_serde::Value` while
 /// writes replay `patches` against the original `raw` text via the
 /// `yamlpatch` crate so comments / blank lines / indent are preserved.
 #[derive(Debug)]

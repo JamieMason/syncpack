@@ -1,5 +1,6 @@
 use {
   crate::{
+    catalog_name::CatalogName,
     instance::{FixableInstance::*, InstanceState, SuspectInstance::*, UnfixableInstance::*, ValidInstance::*},
     specifier::Specifier,
     test::{
@@ -67,9 +68,151 @@ mod definition_and_consumer {
   }
 
   #[tokio::test]
+  async fn catalog_default_consumer_resolves_to_default_catalog_pnpm() {
+    // An explicit `catalog:default` reference points at the unnamed default catalog.
+    let yaml = "catalog:\n  react: ^18.0.0\n";
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(yaml)
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"react": "catalog:default"},
+      })])
+      .with_version_group(json!({
+        "label": "enforce catalog",
+        "dependencies": ["react"],
+        "policy": "catalog",
+      }))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-a",
+        id: "pkg-a in /version of pkg-a",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalog),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:default",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "react",
+        id: "react in /catalog of pnpm-workspace.yaml",
+        actual: "^18.0.0",
+        expected: Some("^18.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  #[tokio::test]
+  async fn catalog_default_consumer_with_only_named_catalogs_depends_on_missing_definition_pnpm() {
+    // No default catalog exists, so `catalog:default` has nothing to resolve to.
+    let yaml = "catalogs:\n  react18:\n    react: ^18.0.0\n";
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(yaml)
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"react": "catalog:default"},
+      })])
+      .with_version_group(json!({
+        "label": "enforce catalog",
+        "dependencies": ["react"],
+        "policy": "catalog",
+      }))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-a",
+        id: "pkg-a in /version of pkg-a",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:default",
+        expected: Some("catalog:default"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "react",
+        id: "react in /catalogs/react18 of pnpm-workspace.yaml",
+        actual: "^18.0.0",
+        expected: Some("^18.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  #[tokio::test]
+  async fn bare_catalog_consumer_with_catalogs_default_key_depends_on_missing_definition_pnpm() {
+    // A `default` key under `catalogs` is not read as the default catalog: no
+    // definition is emitted, so the consumer has nothing to resolve to.
+    let yaml = "catalogs:\n  default:\n    react: ^18.0.0\n";
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(yaml)
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"react": "catalog:"},
+      })])
+      .with_version_group(json!({
+        "label": "enforce catalog",
+        "dependencies": ["react"],
+        "policy": "catalog",
+      }))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-a",
+        id: "pkg-a in /version of pkg-a",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  #[tokio::test]
   async fn catalog_group_aliased_dep_via_dependency_groups_uses_internal_name_lookup() {
     // dependency_groups aliases the catalog def + its consumer to the same
-    // alias label. CatalogGroup queries `catalog_defs_for(&dep.internal_name)`
+    // alias label. CatalogGroup looks up `dep.internal_name` in `catalog_defs_by_name`
     // — not `descriptor.name` — so the def lookup matches even though both
     // instances now carry the alias label as their internal_name.
     let yaml = "catalog:\n  react: ^18.0.0\n";
@@ -105,7 +248,7 @@ mod definition_and_consumer {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::fixable(NotUsingCatalog("default".to_string())),
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
         dependency_name: "react-alias",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -239,7 +382,7 @@ mod refuse_to_catalog_local {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "package-a",
@@ -321,7 +464,7 @@ mod refuse_to_catalog_local {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "package-a",
@@ -392,7 +535,7 @@ mod missing_catalog_definition_reference {
   #[tokio::test]
   async fn catalog_group_depends_on_missing_catalog_definition_dep_not_in_catalog() {
     // Default catalog exists but does NOT define `react`. Consumer uses bare
-    // `catalog:` (= "default") → Suspect::DependsOnMissingCatalogDefinition.
+    // `catalog:` (= default) → Suspect::DependsOnMissingCatalogDefinition.
     let yaml = "catalog:\n  lodash: ^4.0.0\n";
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(yaml)
@@ -570,7 +713,7 @@ mod not_using_catalog {
   async fn catalog_group_not_using_catalog_fixable() {
     // pnpm default catalog has react: ^18.0.0. Sibling has react: ^18.0.0
     // (real specifier, not `catalog:`). CatalogGroup → sibling is
-    // `Fixable::NotUsingCatalog("default")`.
+    // `Fixable::NotUsingCatalog(Default)`.
     let yaml = "catalog:\n  react: ^18.0.0\n";
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(yaml)
@@ -598,7 +741,7 @@ mod not_using_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::fixable(NotUsingCatalog("default".to_string())),
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -649,7 +792,7 @@ mod not_using_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::fixable(NotUsingCatalog("react18".to_string())),
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Named("react18".to_string()))),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -702,7 +845,7 @@ mod not_using_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::fixable(NotUsingCatalog("react17".to_string())),
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Named("react17".to_string()))),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^17.0.0",
@@ -734,7 +877,7 @@ mod not_using_catalog {
   #[tokio::test]
   async fn catalog_group_not_using_catalog_bun_fixable() {
     // Bun + 1 catalog (default) containing react + consumer using real specifier
-    // → NotUsingCatalog("default"). Mirror of `catalog_group_not_using_catalog_fixable`.
+    // → NotUsingCatalog(Default). Mirror of `catalog_group_not_using_catalog_fixable`.
     let ctx = TestBuilder::new()
       .with_bun_catalogs(json!({
         "name": "bun-root",
@@ -782,7 +925,7 @@ mod not_using_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::fixable(NotUsingCatalog("default".to_string())),
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -800,7 +943,7 @@ mod missing_from_catalog {
   #[tokio::test]
   async fn catalog_group_missing_single_catalog_fixable() {
     // 1 catalog (default) exists but does NOT define `react`. A consumer with
-    // a real specifier in the CatalogGroup → MissingFromCatalog("default") with
+    // a real specifier in the CatalogGroup → MissingFromCatalog(Default) with
     // the consumer's specifier as `winning_specifier`.
     let yaml = "catalog:\n  lodash: ^4.0.0\n";
     let winning = Specifier::new("^18.0.0");
@@ -831,7 +974,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -855,7 +998,7 @@ mod missing_from_catalog {
 
   #[tokio::test]
   async fn catalog_group_missing_zero_catalogs_pnpm() {
-    // No catalogs configured, PM=pnpm → MissingFromCatalog("default").
+    // No catalogs configured, PM=pnpm → MissingFromCatalog(Default).
     let winning = Specifier::new("^18.0.0");
     let ctx = TestBuilder::new()
       .with_pnpm_package_manager()
@@ -884,7 +1027,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -899,7 +1042,7 @@ mod missing_from_catalog {
 
   #[tokio::test]
   async fn catalog_group_missing_zero_catalogs_bun() {
-    // No catalogs configured, PM=bun → MissingFromCatalog("default").
+    // No catalogs configured, PM=bun → MissingFromCatalog(Default).
     let winning = Specifier::new("^18.0.0");
     let ctx = TestBuilder::new()
       .with_bun_package_manager()
@@ -928,7 +1071,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -982,7 +1125,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -994,7 +1137,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1059,7 +1202,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1071,7 +1214,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1132,7 +1275,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("default".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -1141,7 +1284,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("default".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-b",
         actual: "git+https://github.com/facebook/react.git",
@@ -1200,7 +1343,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("default".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "git+https://github.com/facebook/react.git#a",
@@ -1209,7 +1352,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("default".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-b",
         actual: "git+https://github.com/facebook/react.git#b",
@@ -1268,7 +1411,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1280,7 +1423,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1334,7 +1477,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1346,7 +1489,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1396,7 +1539,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("default".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -1405,7 +1548,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("default".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-b",
         actual: "git+https://github.com/facebook/react.git",
@@ -1455,7 +1598,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1467,7 +1610,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1521,7 +1664,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1533,7 +1676,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1583,7 +1726,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("default".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -1592,7 +1735,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("default".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-b",
         actual: "git+https://github.com/facebook/react.git",
@@ -1646,7 +1789,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "react18".to_string(),
+          catalog_name: CatalogName::Named("react18".to_string()),
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1658,7 +1801,7 @@ mod missing_from_catalog {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "react18".to_string(),
+          catalog_name: CatalogName::Named("react18".to_string()),
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -1719,7 +1862,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("react18".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Named("react18".to_string()))),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -1728,7 +1871,7 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch("react18".to_string())),
+        state: InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(CatalogName::Named("react18".to_string()))),
         dependency_name: "react",
         id: "react in /dependencies of pkg-b",
         actual: "git+https://github.com/facebook/react.git",
@@ -2076,7 +2219,7 @@ mod severity {
   use {super::*, crate::instance::Severity};
 
   /// Scenario: pnpm yaml has catalog react ^18.0.0; pkg-a uses `^18.0.0`
-  /// (real specifier, not `catalog:`) → `NotUsingCatalog("default")` Fixable.
+  /// (real specifier, not `catalog:`) → `NotUsingCatalog(Default)` Fixable.
   /// severity downgrades to `Warn`.
   #[tokio::test]
   async fn not_using_catalog_warn() {
@@ -2107,7 +2250,7 @@ mod severity {
         severity: Some(Severity::None),
       },
       ExpectedInstance {
-        state: InstanceState::fixable(NotUsingCatalog("default".to_string())),
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -2157,7 +2300,7 @@ mod severity {
         severity: Some(Severity::None),
       },
       ExpectedInstance {
-        state: InstanceState::fixable(NotUsingCatalog("default".to_string())),
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
@@ -2209,7 +2352,7 @@ mod severity {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",
@@ -2253,7 +2396,7 @@ mod severity {
       },
       ExpectedInstance {
         state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: "default".to_string(),
+          catalog_name: CatalogName::Default,
           winning_specifier: Rc::clone(&winning),
         }),
         dependency_name: "react",

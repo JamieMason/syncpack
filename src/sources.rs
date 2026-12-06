@@ -105,12 +105,3 @@ impl Default for Sources {
     Self::new()
   }
 }
-
-/// Extract the catalog name suffix from a built-in catalog dep type name.
-/// Bare `pnpmCatalog` / `bunCatalog` → `"default"`. Suffixed
-/// `pnpmCatalog:react18` → `"react18"`. Dots in the suffix are preserved
-/// because dep type names are field-literal constructed. Returns a borrowed
-/// `&str` (no allocation).
-pub fn parse_catalog_name(dep_type_name: &str) -> &str {
-  dep_type_name.split_once(':').map(|(_, suffix)| suffix).unwrap_or("default")
-}

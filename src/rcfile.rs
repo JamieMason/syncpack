@@ -465,14 +465,14 @@ impl Rcfile {
   /// Names of catalog dep types currently registered in `all_dependency_types`
   /// (e.g. `pnpmCatalog`, `bunCatalog`, `pnpmCatalog:react18`).
   ///
-  /// Filters by the `is_catalog_definition` flag — set to `true` only for
+  /// Filters by the dep type's `catalog` — set to `Some` only for
   /// built-in auto-generated catalog dep types. User `customTypes` named
   /// like `pnpmCatalogLike` are NOT picked up.
   pub(crate) fn catalog_dep_type_names(&self) -> Vec<String> {
     self
       .all_dependency_types
       .iter()
-      .filter(|dt| dt.is_catalog_definition)
+      .filter(|dt| dt.catalog.is_some())
       .map(|dt| dt.name.clone())
       .collect()
   }

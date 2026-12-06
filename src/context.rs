@@ -9,6 +9,8 @@
 
 use {
   crate::{
+    catalog_name::CatalogName,
+    catalog_strategy::CatalogStrategy,
     cli::Cli,
     dependency::DependencyType,
     disk::{Disk, PackageManager},
@@ -19,7 +21,7 @@ use {
     sources::{InstancesRead, Sources},
     version_group::VersionGroup,
   },
-  std::mem,
+  std::{collections::HashMap, mem},
   thiserror::Error,
 };
 
@@ -52,6 +54,7 @@ pub struct Config {
 /// The central data structure that owns all project data.
 #[derive(Debug)]
 pub struct Context {
+  pub catalog_strategy: CatalogStrategy,
   pub config: Config,
   /// Mutation goes through `ctx.disk.package_json_files[idx]` or
   /// `ctx.disk.pnpm_workspace`.
@@ -96,6 +99,7 @@ impl Context {
     let instances = assemble_instances(read, memberships, &labels, &label_positions, &mut groups);
 
     Ok(Self {
+      catalog_strategy: CatalogStrategy::of(disk.package_manager),
       config,
       disk,
       instances,
@@ -128,21 +132,28 @@ impl Context {
     self.disk.package_manager
   }
 
-  /// All catalog-def instances for this internal dep name (one per catalog the
-  /// dep appears in across pnpm and Bun). Keys by `descriptor.internal_name`
-  /// so callers inside a `DependencyCore` visit can pass `dep.internal_name`
-  /// directly — this works under `dependency_groups` aliasing because the
+  /// Every catalog-def instance (one per catalog the dep appears in across
+  /// pnpm and Bun), grouped by `descriptor.internal_name` in instance order.
+  /// Keying by internal name lets a `DependencyCore` visit look up
+  /// `dep.internal_name` even under `dependency_groups` aliasing, because the
   /// def and its consumers share the same alias label.
-  pub fn catalog_defs_for<'a>(&'a self, internal_name: &'a str) -> impl Iterator<Item = &'a Instance> + 'a {
+  pub fn catalog_defs_by_name(&self) -> HashMap<&str, Vec<&Instance>> {
     self
       .instances
       .iter()
-      .filter(move |i| i.is_catalog_instance() && *i.descriptor.internal_name == *internal_name)
+      .filter(|i| i.is_catalog_instance())
+      .fold(HashMap::new(), |mut defs_by_name, instance| {
+        defs_by_name
+          .entry(instance.descriptor.internal_name.as_str())
+          .or_default()
+          .push(instance);
+        defs_by_name
+      })
   }
 
-  /// Distinct catalog names across the whole project (`"default"` + named).
-  pub fn distinct_catalog_names(&self) -> Vec<&str> {
-    let mut names: Vec<&str> = self.instances.iter().filter_map(|i| i.catalog_name()).collect();
+  /// Distinct catalog names across the whole project (default + named).
+  pub fn distinct_catalog_names(&self) -> Vec<&CatalogName> {
+    let mut names: Vec<&CatalogName> = self.instances.iter().filter_map(|i| i.catalog_name()).collect();
     names.sort_unstable();
     names.dedup();
     names

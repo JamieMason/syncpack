@@ -272,7 +272,7 @@ fn custom_type_with_explicit_source_parses() {
     .find(|dt| dt.name == "x")
     .expect("custom type x should produce a dep type");
   assert_eq!(dt.source, SourceKind::PnpmWorkspace);
-  assert!(!dt.is_catalog_definition);
+  assert!(dt.catalog.is_none());
 }
 
 #[test]
@@ -312,8 +312,11 @@ fn custom_type_without_source_field_defaults_package_json() {
 fn rcfile_catalog_dep_type_names_uses_flag() {
   // Even a customType named "pnpmCatalogLike" (matching v2's prefix filter)
   // must NOT be treated as a catalog dep type — it isn't auto-generated and
-  // its `is_catalog_definition` flag is false.
-  use crate::dependency::{DependencyType, Strategy};
+  // its `catalog` is `None`.
+  use crate::{
+    catalog_name::CatalogName,
+    dependency::{DependencyType, Strategy},
+  };
   let mut rcfile = Rcfile::default();
   // Add a regular user dep type whose name happens to start with "pnpmCatalog".
   rcfile.all_dependency_types.push(DependencyType {
@@ -322,7 +325,7 @@ fn rcfile_catalog_dep_type_names_uses_flag() {
     path: "/x".to_string(),
     strategy: Strategy::VersionsByName,
     source: crate::source::SourceKind::PackageJson,
-    is_catalog_definition: false,
+    catalog: None,
   });
   // Add an actual auto-gen catalog dep type.
   rcfile.all_dependency_types.push(DependencyType {
@@ -331,7 +334,7 @@ fn rcfile_catalog_dep_type_names_uses_flag() {
     path: "/catalog".to_string(),
     strategy: Strategy::VersionsByName,
     source: crate::source::SourceKind::PnpmWorkspace,
-    is_catalog_definition: true,
+    catalog: Some(CatalogName::Default),
   });
   let names = rcfile.catalog_dep_type_names_for_test();
   assert_eq!(names, vec!["pnpmCatalog".to_string()]);

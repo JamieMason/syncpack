@@ -1,4 +1,5 @@
 use crate::{
+  catalog_name::CatalogName,
   instance::{FixableInstance, InstanceState, SuspectInstance, UnfixableInstance, ValidInstance},
   specifier::Specifier,
 };
@@ -9,14 +10,14 @@ fn name_of(state: InstanceState) -> String {
 
 #[test]
 fn state_get_name_strips_payload_for_not_using_catalog_tuple_variant() {
-  let s = InstanceState::fixable(FixableInstance::NotUsingCatalog("react18".to_string()));
+  let s = InstanceState::fixable(FixableInstance::NotUsingCatalog(CatalogName::Named("react18".to_string())));
   assert_eq!(name_of(s), "NotUsingCatalog");
 }
 
 #[test]
 fn state_get_name_strips_payload_for_missing_from_catalog_struct_variant() {
   let s = InstanceState::fixable(FixableInstance::MissingFromCatalog {
-    catalog_name: "default".to_string(),
+    catalog_name: CatalogName::Default,
     winning_specifier: Specifier::new("^18.0.0"),
   });
   assert_eq!(name_of(s), "MissingFromCatalog");
@@ -24,7 +25,9 @@ fn state_get_name_strips_payload_for_missing_from_catalog_struct_variant() {
 
 #[test]
 fn state_get_name_strips_payload_for_missing_from_catalog_and_non_semver_mismatch_tuple_variant() {
-  let s = InstanceState::unfixable(UnfixableInstance::MissingFromCatalogAndNonSemverMismatch("react18".to_string()));
+  let s = InstanceState::unfixable(UnfixableInstance::MissingFromCatalogAndNonSemverMismatch(CatalogName::Named(
+    "react18".to_string(),
+  )));
   assert_eq!(name_of(s), "MissingFromCatalogAndNonSemverMismatch");
 }
 
