@@ -36,7 +36,7 @@ pub fn get_sorted_exports(rcfile: &Rcfile, contents: &Value) -> Option<Value> {
     if let Value::Object(obj) = value {
       sort_keys_with_priority(sort_exports, false, obj);
       // Ensure that the key "default", if present, is always last.
-      if let Some(default) = obj.remove("default") {
+      if let Some(default) = obj.shift_remove("default") {
         obj.insert("default".to_string(), default);
       }
       for next_value in obj.values_mut() {
@@ -110,13 +110,13 @@ fn sort_keys_with_priority(order: &[String], sort_remaining_keys: bool, obj: &mu
   }
 
   for key in order {
-    if let Some(val) = obj.remove(key) {
+    if let Some(val) = obj.shift_remove(key) {
       sorted_obj.insert(key.clone(), val);
     }
   }
 
   for key in remaining_keys {
-    if let Some(val) = obj.remove(&key) {
+    if let Some(val) = obj.shift_remove(&key) {
       sorted_obj.insert(key, val);
     }
   }

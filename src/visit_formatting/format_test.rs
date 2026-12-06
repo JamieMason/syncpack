@@ -85,6 +85,33 @@ fn sorts_conditional_exports() {
 }
 
 #[test]
+fn keeps_the_order_of_unknown_conditions_when_moving_default_last() {
+  let exports = json!({
+    "types": "./index.d.ts",
+    "default": "./index.js",
+    "custom1": "./custom1.js",
+    "custom2": "./custom2.js",
+  });
+  let sorted = get_sorted_exports(&mock::rcfile(), &json!({ "name": "a", "exports": exports })).unwrap();
+  let keys: Vec<_> = sorted.as_object().unwrap().keys().cloned().collect();
+  assert_eq!(keys, ["types", "custom1", "custom2", "default"]);
+  assert_eq!(
+    get_sorted_exports(&mock::rcfile(), &json!({ "name": "a", "exports": sorted })),
+    None,
+    "sorting what was sorted changes nothing"
+  );
+}
+
+#[test]
+fn sorts_named_properties_first_keeping_the_order_of_the_rest() {
+  let rcfile = mock::rcfile_from_mock(json!({ "sortFirst": ["name", "version"], "sortPackages": false }));
+  let contents = json!({ "c": 1, "version": "1.0.0", "a": 1, "name": "pkg", "b": 1 });
+  let sorted = get_sorted_first(&rcfile, &contents).unwrap();
+  let keys: Vec<_> = sorted.as_object().unwrap().keys().cloned().collect();
+  assert_eq!(keys, ["name", "version", "c", "a", "b"]);
+}
+
+#[test]
 fn returns_none_when_conditional_exports_already_sorted() {
   assert_eq!(
     get_sorted_exports(
