@@ -4,7 +4,7 @@
 use {
   super::{
     DiskIoError, File, FoundPackageJsons, NodeJsError, YamlFile, detect_formatting, get_pretty_json_bytes, nodejs, parse_text_file,
-    parse_yaml_file_strict, read_package_jsons, render_yaml_bytes, walk,
+    parse_yaml_file_strict, read_package_jsons, walk,
   },
   std::{
     fs,
@@ -39,10 +39,6 @@ pub trait DiskIo: Sync {
   fn write_bytes(&self, filepath: &Path, bytes: &[u8]) -> Result<(), DiskIoError>;
   /// Write a JSON file to disk
   fn write_json_file<V: serde::ser::Serialize>(&self, file: &File<V>) -> Result<(), DiskIoError>;
-  /// Write a YAML file to disk. Format-preserving via `yamlpatch` when
-  /// `file.raw` is non-empty and `file.patches` is non-empty; otherwise
-  /// the in-memory `contents` is serialised fresh via `yaml_serde`.
-  fn write_yaml_file(&self, file: &YamlFile) -> Result<(), DiskIoError>;
   /// Find every `package.json` under `root` that matches `patterns`,
   /// honouring `.gitignore` and skipping `node_modules`/`.git`. Patterns
   /// use Override semantics: bare globs include, `!`-prefixed globs
@@ -136,12 +132,6 @@ impl DiskIo for LiveDiskIo {
     let pretty_bytes = get_pretty_json_bytes(file)?;
     ensure_parent_dir(&file.filepath)?;
     fs::write(&file.filepath, &pretty_bytes).map_err(DiskIoError::FileWrite)
-  }
-
-  fn write_yaml_file(&self, file: &YamlFile) -> Result<(), DiskIoError> {
-    let bytes = render_yaml_bytes(file)?;
-    ensure_parent_dir(&file.filepath)?;
-    fs::write(&file.filepath, &bytes).map_err(DiskIoError::FileWrite)
   }
 
   fn find_package_jsons(&self, root: &Path, patterns: &[String]) -> Vec<PathBuf> {

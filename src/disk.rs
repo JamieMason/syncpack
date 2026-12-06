@@ -86,11 +86,23 @@ impl Disk {
 
   /// Write every dirty package.json and the pnpm workspace yaml, if any.
   /// A failed write does not stop the others; `Err` lists every file which
-  /// could not be written.
+  /// could not be written. A pnpm workspace yaml which cannot be rendered
+  /// stops every write, as package.json files may point at its catalogs.
   pub fn write_dirty<D: DiskIo>(&mut self, io: &D, indent: Option<&str>) -> Result<(), WriteErrors> {
+    let rendered = self.render_dirty_pnpm_workspace().map_err(|error| WriteErrors(vec![error]))?;
     let mut errors = self.write_dirty_package_jsons(io, indent);
-    errors.extend(self.write_dirty_pnpm_workspace(io, indent));
+    errors.extend(self.write_dirty_pnpm_workspace(io, indent, rendered));
     if errors.is_empty() { Ok(()) } else { Err(WriteErrors(errors)) }
+  }
+
+  fn render_dirty_pnpm_workspace(&self) -> Result<Option<Vec<u8>>, WriteError> {
+    match self.pnpm_workspace.as_ref().filter(|yaml| yaml.dirty) {
+      Some(yaml) => render_yaml_bytes(yaml).map(Some).map_err(|error| WriteError {
+        path: yaml.filepath.clone(),
+        error,
+      }),
+      None => Ok(None),
+    }
   }
 
   /// Write every dirty package.json and return the files which could not be
@@ -116,11 +128,12 @@ impl Disk {
     errors
   }
 
-  /// Write the pnpm workspace yaml if it has changed, and return it if it
-  /// could not be written.
-  fn write_dirty_pnpm_workspace<D: DiskIo>(&mut self, io: &D, indent: Option<&str>) -> Option<WriteError> {
+  /// Write the `rendered` pnpm workspace yaml, if it has changed, and return
+  /// it if it could not be written.
+  fn write_dirty_pnpm_workspace<D: DiskIo>(&mut self, io: &D, indent: Option<&str>, rendered: Option<Vec<u8>>) -> Option<WriteError> {
     let yaml = self.pnpm_workspace.as_mut()?;
-    write_yaml_file(yaml, io, indent).err().map(|error| WriteError {
+    let bytes = rendered?;
+    write_rendered_yaml_file(yaml, io, indent, &bytes).err().map(|error| WriteError {
       path: yaml.filepath.clone(),
       error,
     })

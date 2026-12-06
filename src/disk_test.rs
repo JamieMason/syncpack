@@ -771,6 +771,38 @@ fn fresh_yaml_ends_with_exactly_one_newline() {
   assert_eq!(render(&unpatched), "catalog:\n  react: ^18.0.0\n", "existing file without patches");
 }
 
+const BOM: &str = "\u{FEFF}";
+
+/// Load yaml through the reader `Disk::from_workspace` uses.
+fn yaml_loaded_from_workspace(raw: &str) -> Result<crate::disk::YamlFile, DiskIoError> {
+  let mut io = MockDiskIo::new();
+  io.add_file("pnpm-workspace.yaml", raw.to_string());
+  Disk::from_workspace(&io, io.root()).map(|disk| disk.pnpm_workspace.expect("pnpm-workspace.yaml should be loaded"))
+}
+
+#[test]
+fn yaml_with_byte_order_mark_keeps_it_and_changes_only_the_added_line_on_render() {
+  let body = "packages:\n  - \"packages/*\"\ncatalog:\n  react: ^18.0.0\n";
+  let mut yaml = yaml_loaded_from_workspace(&format!("{BOM}{body}")).unwrap_or_else(|err| panic!("BOM-prefixed yaml must load: {err:?}"));
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "lodash", &Specifier::new("^4.0.0"));
+  assert_eq!(render(&yaml), format!("{BOM}{body}  lodash: ^4.0.0\n"));
+}
+
+#[test]
+fn comment_only_yaml_gets_new_block_after_the_comment() {
+  let mut yaml = yaml_from("# my workspace\n");
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
+  let out = render(&yaml);
+  assert_eq!(out, "# my workspace\ncatalog:\n  react: ^18.0.0\n");
+}
+
+#[test]
+fn comment_only_crlf_yaml_gets_crlf_on_every_added_line() {
+  let mut yaml = yaml_from("# c\r\n");
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
+  assert_eq!(render(&yaml), "# c\r\ncatalog:\r\n  react: ^18.0.0\r\n");
+}
+
 #[test]
 fn yamlpatch_error_surfaces_as_disk_io_error() {
   // T11: pushing a Replace patch at a route that does not exist in
@@ -807,7 +839,8 @@ fn indent_override_noops_on_existing_yaml() {
   insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   // Write into the mock so we can read back.
   yaml.filepath = io.root().join("pnpm.yaml");
-  crate::disk::write_yaml_file(&mut yaml, &io, Some("  ")).expect("write must succeed");
+  let bytes = crate::disk::render_yaml_bytes(&yaml).expect("render must succeed");
+  crate::disk::write_rendered_yaml_file(&mut yaml, &io, Some("  "), &bytes).expect("write must succeed");
   let written = io.written_text(&yaml.filepath).expect("yaml was written");
   assert!(
     written.contains("    react: ^18.0.0"),
@@ -824,7 +857,8 @@ fn indent_override_applies_to_fresh_yaml() {
   insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &specifier);
   let io = MockDiskIo::new();
   yaml.filepath = io.root().join("pnpm.yaml");
-  crate::disk::write_yaml_file(&mut yaml, &io, Some("    ")).expect("write must succeed");
+  let bytes = crate::disk::render_yaml_bytes(&yaml).expect("render must succeed");
+  crate::disk::write_rendered_yaml_file(&mut yaml, &io, Some("    "), &bytes).expect("write must succeed");
   let written = io.written_text(&yaml.filepath).expect("yaml was written");
   // yaml_serde's to_string respects the `formatting.indent` we set —
   // it actually uses 2 spaces by default, so the assertion targets
@@ -834,7 +868,7 @@ fn indent_override_applies_to_fresh_yaml() {
   // through (the indent on disk for fresh files is the yaml_serde
   // default of 2 spaces — but the formatting struct should reflect
   // what the user asked for so future render passes can honour it).
-  // The contract under test: write_yaml_file rewrites file.formatting
+  // The contract under test: write_rendered_yaml_file rewrites file.formatting
   // for the empty-raw branch.
   assert_eq!(yaml.formatting.indent, "    ", "formatting.indent updated for fresh file");
   // Output is non-empty and contains the inserted dep.
@@ -990,13 +1024,10 @@ fn render_yaml_bytes_skips_a_remove_whose_route_no_longer_resolves() {
   // second Remove that still targets `catalog` no longer resolves. Per
   // `render_yaml_bytes`'s documented contract this is skipped, not an error.
   let mut yaml = yaml_from("catalog:\n  react: ^18.0.0\n");
-  yaml.patches.push(PendingYamlOp::Remove {
-    segments: vec!["catalog".to_string(), "react".to_string()],
-  });
+  assert!(remove_catalog_definition(&mut yaml, &CatalogName::Default, "react"));
   yaml.patches.push(PendingYamlOp::Remove {
     segments: vec!["catalog".to_string()],
   });
-  yaml.dirty = true;
   let result = render_yaml_bytes(&yaml);
   assert!(result.is_ok(), "dangling remove should be skipped, not error: {result:?}");
 }
@@ -2114,6 +2145,32 @@ mod nodejs {
   }
 }
 
+/// Records `op` as production edits do: the patch and the same change to `contents`,
+/// so the render reads back as `contents`.
+fn push_patch(yaml: &mut crate::disk::YamlFile, op: PendingYamlOp) {
+  fn mapping_at<'a>(value: &'a mut yaml_serde::Value, segments: &[String]) -> &'a mut yaml_serde::Mapping {
+    segments
+      .iter()
+      .fold(value, |value, segment| value.get_mut(segment.as_str()).expect("segment exists"))
+      .as_mapping_mut()
+      .expect("a mapping")
+  }
+  match &op {
+    PendingYamlOp::Replace { segments, value } => {
+      let (key, parent) = segments.split_last().expect("a key");
+      mapping_at(&mut yaml.contents, parent).insert(key.clone().into(), value.clone());
+    }
+    PendingYamlOp::Add { segments, key, value } => {
+      mapping_at(&mut yaml.contents, segments).insert(key.clone().into(), value.clone());
+    }
+    PendingYamlOp::Remove { segments } => {
+      let (key, parent) = segments.split_last().expect("a key");
+      mapping_at(&mut yaml.contents, parent).remove(key.as_str());
+    }
+  }
+  yaml.patches.push(op);
+}
+
 #[test]
 fn render_yaml_bytes_replaces_and_removes_any_mapping_key_as_written() {
   let keys = [
@@ -2143,7 +2200,7 @@ fn render_yaml_bytes_replaces_and_removes_any_mapping_key_as_written() {
     let raw = format!("overrides:\n  {written}: 0.8.0 # note\n  keep: 1.0.0\n");
     let segments = vec!["overrides".to_string(), key.to_string()];
     let mut replaced = yaml_from(&raw);
-    replaced.patches.push(PendingYamlOp::Replace {
+    push_patch(&mut replaced, PendingYamlOp::Replace {
       segments: segments.clone(),
       value: yaml_serde::Value::String("^1.0.0".to_string()),
     });
@@ -2153,7 +2210,7 @@ fn render_yaml_bytes_replaces_and_removes_any_mapping_key_as_written() {
       "replace {key:?} written as {written}"
     );
     let mut removed = yaml_from(&raw);
-    removed.patches.push(PendingYamlOp::Remove { segments });
+    push_patch(&mut removed, PendingYamlOp::Remove { segments });
     assert_eq!(
       render(&removed),
       "overrides:\n  keep: 1.0.0\n",
@@ -2183,7 +2240,7 @@ fn render_yaml_bytes_adds_any_mapping_key_as_valid_yaml() {
     "? a",
   ] {
     let mut yaml = yaml_from("overrides:\n  keep: 1.0.0\n");
-    yaml.patches.push(PendingYamlOp::Add {
+    push_patch(&mut yaml, PendingYamlOp::Add {
       segments: vec!["overrides".to_string()],
       key: key.to_string(),
       value: yaml_serde::Value::String("^1.0.0".to_string()),
@@ -2216,10 +2273,40 @@ fn render_yaml_bytes_replaces_an_alias_without_touching_its_anchor() {
   ];
   for (raw, expected) in cases {
     let mut yaml = yaml_from(raw);
-    yaml.patches.push(PendingYamlOp::Replace {
+    push_patch(&mut yaml, PendingYamlOp::Replace {
       segments: vec!["catalog".to_string(), "zoo".to_string()],
       value: yaml_serde::Value::String("3.0.0".to_string()),
     });
     assert_eq!(render(&yaml), expected, "replace zoo in {raw:?}");
   }
+}
+
+/// Adds a catalog entry to `raw` and renders it, returning the render result.
+fn render_after_adding_react(raw: &str) -> Result<Vec<u8>, DiskIoError> {
+  let mut yaml = parse_yaml_file(raw.to_string(), PathBuf::from("/test/pnpm-workspace.yaml")).expect("fixture must load");
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &Specifier::new("^17.0.0"));
+  render_yaml_bytes(&yaml)
+}
+
+fn assert_render_refuses_instead_of_writing_unparseable_yaml(raw: &str) {
+  match render_after_adding_react(raw) {
+    Ok(bytes) => panic!("render must refuse, but returned {:?}", String::from_utf8_lossy(&bytes)),
+    Err(err) => {
+      let message = format!("{err:?} {err}");
+      let marker = raw.trim_matches(|c: char| c == '\u{FEFF}' || c.is_whitespace());
+      assert!(
+        marker.is_empty() || !message.contains(marker),
+        "error must not include the file contents: {message}"
+      );
+    }
+  }
+}
+
+#[test]
+fn render_refuses_edits_that_would_not_read_back() {
+  let double_bom = format!("{BOM}{BOM}packages:\n  - 'packages/*'\n");
+  for raw in ["null\n", "~\n", "---\n...\n", double_bom.as_str()] {
+    assert_render_refuses_instead_of_writing_unparseable_yaml(raw);
+  }
+  assert!(matches!(render_after_adding_react(&double_bom), Err(DiskIoError::YamlNotReadBack)));
 }

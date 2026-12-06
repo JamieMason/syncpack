@@ -73,17 +73,29 @@ pub fn parse_yaml_file(raw: String, filepath: PathBuf) -> Option<YamlFile> {
 
 /// Strict parse: returns `Err` on invalid YAML. Used by `LiveDiskIo`
 /// where the I/O layer already wraps errors.
-pub(in crate::disk) fn parse_yaml_file_strict(raw: String, filepath: PathBuf) -> Result<YamlFile, DiskIoError> {
-  let formatting = detect_formatting(&raw);
-  let contents = yaml_serde::from_str::<YamlValue>(&raw).map_err(DiskIoError::YamlParse)?;
-  Ok(YamlFile {
+pub(crate) fn parse_yaml_file_strict(raw: String, filepath: PathBuf) -> Result<YamlFile, DiskIoError> {
+  parse_contents(&raw).map_err(DiskIoError::YamlParse).map(|contents| YamlFile {
     filepath,
-    formatting,
+    formatting: detect_formatting(&raw),
     contents,
     raw,
     patches: Vec::new(),
     dirty: false,
   })
+}
+
+/// Parse yaml text as syncpack reads it, ignoring a leading byte order mark.
+pub(in crate::disk) fn parse_contents(raw: &str) -> Result<YamlValue, yaml_serde::Error> {
+  yaml_serde::from_str::<YamlValue>(without_byte_order_mark(raw).1)
+}
+
+const BYTE_ORDER_MARK: &str = "\u{feff}";
+
+/// Split `text` into its byte order mark, if any, and the text after it.
+pub(in crate::disk) fn without_byte_order_mark(text: &str) -> (&str, &str) {
+  text
+    .strip_prefix(BYTE_ORDER_MARK)
+    .map_or(("", text), |body| (BYTE_ORDER_MARK, body))
 }
 
 /// Construct an empty `pnpm-workspace.yaml` shell. Used by the fix-time

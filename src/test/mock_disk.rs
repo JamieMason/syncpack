@@ -1,5 +1,5 @@
 use {
-  crate::disk::{DiskIo, DiskIoError, File, NodeJsError, YamlFile, detect_formatting},
+  crate::disk::{DiskIo, DiskIoError, File, NodeJsError, YamlFile, detect_formatting, parse_yaml_file_strict},
   std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -149,19 +149,10 @@ impl DiskIo for MockDiskIo {
   }
 
   fn read_yaml_file(&self, filepath: &Path) -> Option<Result<YamlFile, DiskIoError>> {
-    self.files.get(filepath).map(|raw| {
-      let formatting = detect_formatting(raw);
-      yaml_serde::from_str::<yaml_serde::Value>(raw)
-        .map_err(DiskIoError::YamlParse)
-        .map(|contents| YamlFile {
-          filepath: filepath.to_path_buf(),
-          formatting,
-          contents,
-          raw: raw.clone(),
-          patches: Vec::new(),
-          dirty: false,
-        })
-    })
+    self
+      .files
+      .get(filepath)
+      .map(|raw| parse_yaml_file_strict(raw.clone(), filepath.to_path_buf()))
   }
 
   fn read_yaml_typed<V: serde::de::DeserializeOwned>(&self, filepath: &Path) -> Option<Result<File<V>, DiskIoError>> {
@@ -181,11 +172,6 @@ impl DiskIo for MockDiskIo {
 
   fn write_json_file<V: serde::ser::Serialize>(&self, file: &File<V>) -> Result<(), DiskIoError> {
     let bytes = crate::disk::get_pretty_json_bytes(file)?;
-    self.record_write(&file.filepath, bytes)
-  }
-
-  fn write_yaml_file(&self, file: &YamlFile) -> Result<(), DiskIoError> {
-    let bytes = crate::disk::render_yaml_bytes(file)?;
     self.record_write(&file.filepath, bytes)
   }
 

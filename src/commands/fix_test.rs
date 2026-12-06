@@ -884,11 +884,6 @@ impl crate::disk::DiskIo for RecordingDiskIo {
     Ok(())
   }
 
-  fn write_yaml_file(&self, file: &crate::disk::YamlFile) -> Result<(), crate::disk::DiskIoError> {
-    self.writes.lock().unwrap().push(file.filepath.clone());
-    Ok(())
-  }
-
   fn find_package_jsons(&self, root: &Path, patterns: &[String]) -> Vec<PathBuf> {
     self.inner.find_package_jsons(root, patterns)
   }
@@ -1295,7 +1290,21 @@ fn pnpm_fix_overrides_sharing_an_anchor_each_get_their_own_value() {
 }
 
 #[test]
-fn pnpm_fix_pinned_anchored_catalog_entry_keeps_its_anchor() {
+fn pnpm_fix_pinned_anchored_catalog_entry_and_its_alias_keep_the_anchor() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("catalog:\n  zoo: &v 1.0.0\n  other: *v\n")
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "catalog:", "other": "catalog:"}}),
+    ])
+    .with_version_group(json!({"dependencies": ["zoo", "other"], "pinVersion": "3.0.0"}))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  assert_eq!(rendered_yaml(&ctx), "catalog:\n  zoo: &v 3.0.0\n  other: 3.0.0\n");
+}
+
+/// Keeping the anchor would also change `other`, which syncpack did not mean to change.
+#[test]
+fn pnpm_fix_refuses_to_write_an_anchored_catalog_entry_whose_alias_keeps_its_value() {
   let ctx = TestBuilder::new()
     .with_pnpm_catalogs("catalog:\n  zoo: &v 1.0.0\n  other: *v\n")
     .with_packages(vec![
@@ -1304,7 +1313,8 @@ fn pnpm_fix_pinned_anchored_catalog_entry_keeps_its_anchor() {
     .with_version_group(json!({"dependencies": ["zoo"], "pinVersion": "3.0.0"}))
     .build_and_visit_packages();
   let ctx = run_fix_ok(ctx);
-  assert_eq!(rendered_yaml(&ctx), "catalog:\n  zoo: &v 3.0.0\n  other: *v\n");
+  let result = crate::disk::render_yaml_bytes(pnpm_yaml(&ctx).expect("yaml loaded"));
+  assert!(matches!(result, Err(crate::disk::DiskIoError::YamlNotReadBack)), "{result:?}");
 }
 
 mod override_directives {
@@ -1742,4 +1752,97 @@ fn pnpm_fix_adds_default_catalog_to_existing_workspace_yaml_without_catalogs() {
     pkg.contents.pointer("/dependencies/react").and_then(|v| v.as_str()),
     Some("catalog:"),
   );
+}
+
+/// Banning the only catalog entry leaves a comment-only file; a later fix
+/// must still be able to add a catalog entry to it.
+#[test]
+fn pnpm_fix_adds_catalog_entry_to_file_left_comment_only_by_a_ban() {
+  let banned = TestBuilder::new()
+    .with_pnpm_catalogs("# my workspace\ncatalog:\n  foo: ^1.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .with_version_group(json!({
+      "label": "ban foo",
+      "dependencies": ["foo"],
+      "dependencyTypes": ["pnpmCatalog"],
+      "isBanned": true,
+    }))
+    .build_and_visit_packages();
+  let banned = run_fix_ok(banned);
+  let left_behind = String::from_utf8(crate::disk::render_yaml_bytes(pnpm_yaml(&banned).unwrap()).expect("ban render")).unwrap();
+  assert_eq!(left_behind, "# my workspace\n");
+
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs(&left_behind)
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"react": "^18.0.0"},
+    })])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["react"],
+      "policy": "catalog",
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+  let rendered = crate::disk::render_yaml_bytes(pnpm_yaml(&ctx).unwrap()).expect("add after ban must render");
+  assert_eq!(String::from_utf8(rendered).unwrap(), "# my workspace\ncatalog:\n  react: ^18.0.0\n");
+}
+
+fn pnpm_catalog_policy_run(yaml: &str, version_groups: Vec<serde_json::Value>) -> TestBuilder {
+  let mut builder = TestBuilder::new()
+    .with_subcommand("fix")
+    .with_pnpm_catalogs(yaml)
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"react": "^17.0.0"},
+    })]);
+  for group in version_groups {
+    builder = builder.with_version_group(group);
+  }
+  builder
+}
+
+#[tokio::test]
+async fn pnpm_fix_does_not_write_yaml_it_cannot_parse_back_when_the_workspace_file_is_a_null_scalar() {
+  let run = pnpm_catalog_policy_run(
+    "null\n",
+    vec![json!({"label": "enforce catalog", "dependencies": ["react"], "policy": "catalog"})],
+  )
+  .run_command()
+  .await;
+
+  let root = run.disk.root().to_path_buf();
+  let yaml_written = run.disk.written_text(&root.join("pnpm-workspace.yaml"));
+  let consumer_written = run.disk.written_text(&root.join("packages/pkg-a/package.json"));
+  assert!(run.result.is_err(), "fix must not report success");
+  assert_eq!(yaml_written, None, "the yaml must be left untouched");
+  assert_eq!(
+    consumer_written, None,
+    "package.json must not be written when the yaml cannot be rendered"
+  );
+}
+
+#[tokio::test]
+async fn pnpm_fix_bans_the_last_catalog_entry_and_adds_another_in_one_run() {
+  let run = pnpm_catalog_policy_run(
+    "# ws\ncatalog:\n  foo: ^1.0.0\n",
+    vec![
+      json!({"label": "ban foo", "dependencies": ["foo"], "dependencyTypes": ["pnpmCatalog"], "isBanned": true}),
+      json!({"label": "enforce catalog", "dependencies": ["react"], "policy": "catalog"}),
+    ],
+  )
+  .run_command()
+  .await;
+
+  assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result);
+  let written = run
+    .disk
+    .written_text(&run.disk.root().join("pnpm-workspace.yaml"))
+    .expect("the yaml is written");
+  assert_eq!(written, "# ws\ncatalog:\n  react: ^17.0.0\n");
+  let reparsed: serde_json::Value = yaml_serde::from_str(&written).expect("written yaml must parse");
+  assert_eq!(reparsed, json!({"catalog": {"react": "^17.0.0"}}));
 }

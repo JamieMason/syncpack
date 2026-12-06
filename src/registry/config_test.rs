@@ -3163,10 +3163,6 @@ impl DiskIo for ProjectCwdDisk<'_> {
     unimplemented!()
   }
 
-  fn write_yaml_file(&self, _: &YamlFile) -> Result<(), DiskIoError> {
-    unimplemented!()
-  }
-
   fn find_package_jsons(&self, _: &Path, _: &[String]) -> Vec<PathBuf> {
     unimplemented!()
   }

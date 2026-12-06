@@ -3,44 +3,87 @@
 //! indentation survive.
 
 use {
-  super::{PendingYamlOp, YamlFile},
-  crate::disk::{DetectedFormatting, DiskIo, DiskIoError, normalise_newlines},
+  crate::disk::{
+    DetectedFormatting, DiskIo, DiskIoError, PendingYamlOp, YamlFile, normalise_newlines, parse_contents, without_byte_order_mark,
+  },
   yaml_serde::Value as YamlValue,
 };
 
-/// Render a `YamlFile` to bytes for writing.
-///
-/// Two paths:
-///
-/// - **Empty `raw` (auto-created file) OR no patches recorded**: serialize `contents` fresh via `yaml_serde::to_string`. Nothing exists to
-///   preserve.
-/// - **Non-empty `raw` AND patches recorded**: build a `yamlpath::Document` from the original text, replay each `PendingYamlOp` onto it,
-///   and return the resulting `.source()` text. Comments, blank lines, key order, and indent are preserved.
-///
-/// Patches apply one at a time against the previous result. A `Remove`
-/// whose route no longer resolves is skipped, because `yamlpath` collapses
-/// block parents which a removal leaves dangling. Flow parents
-/// (`catalog: {}`) are not collapsed, so their prune patch still applies.
-///
-/// Every other error from the format-preserving path surfaces as
-/// `DiskIoError::YamlPatch{Parse,Apply}` so callers refuse the write
-/// instead of silently degrading.
+/// Render a `YamlFile` to bytes for writing, keeping any byte order mark.
+/// Without original text or patches `contents` is serialised fresh, otherwise
+/// the patches are replayed onto the original text so its formatting survives.
+/// Text which cannot be patched or does not read back as `contents` is an error.
 pub fn render_yaml_bytes(file: &YamlFile) -> Result<Vec<u8>, DiskIoError> {
-  if file.raw.is_empty() || file.patches.is_empty() {
-    return yaml_serde::to_string(&file.contents)
-      .map_err(DiskIoError::YamlSerialize)
-      .map(|yaml| normalise_newlines(&yaml, &file.formatting.newline).into_bytes());
-  }
-  yamlpath::Document::new(file.raw.clone())
+  let (byte_order_mark, body) = without_byte_order_mark(&file.raw);
+  let rendered_body = match body.is_empty() || file.patches.is_empty() {
+    true => serialise_fresh(&file.contents),
+    false => apply_patches(file, body),
+  };
+  rendered_body
+    .map(|text| format!("{byte_order_mark}{}", normalise_newlines(&text, &file.formatting.newline)))
+    .and_then(|rendered| refuse_unless_it_reads_back(rendered, &file.contents))
+    .map(String::into_bytes)
+}
+
+fn serialise_fresh(contents: &YamlValue) -> Result<String, DiskIoError> {
+  yaml_serde::to_string(contents).map_err(DiskIoError::YamlSerialize)
+}
+
+fn apply_patches(file: &YamlFile, body: &str) -> Result<String, DiskIoError> {
+  yamlpath::Document::new(body)
     .map_err(DiskIoError::YamlPatchParse)
-    .and_then(|document| {
-      file
-        .patches
-        .iter()
-        .try_fold(document, apply_pending_op)
-        .map_err(DiskIoError::YamlPatchApply)
-    })
-    .map(|document| normalise_newlines(document.source(), &file.formatting.newline).into_bytes())
+    .and_then(|document| apply_to_document(file, document))
+}
+
+fn apply_to_document(file: &YamlFile, mut document: yamlpath::Document) -> Result<String, DiskIoError> {
+  for op in &file.patches {
+    // yamlpatch cannot add to a document with no node.
+    if matches!(op, PendingYamlOp::Add { .. }) && has_no_content(document.source()) {
+      return append_fresh(document.source(), &file.contents);
+    }
+    document = apply_pending_op(document, op).map_err(DiskIoError::YamlPatchApply)?;
+  }
+  Ok(document.source().to_string())
+}
+
+fn append_fresh(text: &str, contents: &YamlValue) -> Result<String, DiskIoError> {
+  serialise_fresh(contents).map(|fresh| format!("{}{fresh}", ending_in_newline(text)))
+}
+
+/// True when every line is blank, a comment, a `---` document start or a `%`
+/// directive. A `...` document end or a `null` scalar is content.
+fn has_no_content(text: &str) -> bool {
+  text
+    .lines()
+    .map(str::trim)
+    .all(|line| line.is_empty() || line.starts_with('#') || line.starts_with('%') || line == "---")
+}
+
+fn ending_in_newline(text: &str) -> String {
+  match text.ends_with('\n') {
+    true => text.to_string(),
+    false => format!("{text}\n"),
+  }
+}
+
+fn refuse_unless_it_reads_back(rendered: String, contents: &YamlValue) -> Result<String, DiskIoError> {
+  match parse_contents(&rendered) {
+    Ok(read_back) if holds_the_same(&read_back, contents) => Ok(rendered),
+    _ => Err(DiskIoError::YamlNotReadBack),
+  }
+}
+
+/// A document with no content reads as null, which holds the same as an empty mapping.
+fn holds_the_same(read_back: &YamlValue, contents: &YamlValue) -> bool {
+  read_back == contents || (is_empty_document(read_back) && is_empty_document(contents))
+}
+
+fn is_empty_document(value: &YamlValue) -> bool {
+  match value {
+    YamlValue::Null => true,
+    YamlValue::Mapping(mapping) => mapping.is_empty(),
+    _ => false,
+  }
 }
 
 /// Replay one `PendingYamlOp` onto `document`, returning the patched document.
@@ -143,29 +186,25 @@ pub(in crate::disk) fn yaml_quote_key(key: &str) -> String {
   serialised.trim_end().to_string()
 }
 
-/// Persist a YAML file when dirty. Returns `Ok(true)` on actual write,
-/// `Ok(false)` when no-op. Resets `dirty = false` post-write.
-///
-/// `indent_override` only takes effect when `file.raw` is empty — i.e.
-/// when the file is being serialised fresh because there's no original
-/// text to preserve. For existing files the on-disk indent is kept by
-/// `yamlpatch`.
-pub fn write_yaml_file<D: DiskIo>(file: &mut YamlFile, io: &D, indent_override: Option<&str>) -> Result<bool, DiskIoError> {
-  if !file.dirty {
-    return Ok(false);
-  }
-  if file.raw.is_empty() {
-    let effective_formatting = match indent_override {
-      Some(indent) => DetectedFormatting {
-        indent: indent.to_string(),
-        newline: file.formatting.newline.clone(),
-      },
-      None => file.formatting.clone(),
+/// `indent_override` only takes effect when `file.raw` is empty.
+pub fn write_rendered_yaml_file<D: DiskIo>(
+  file: &mut YamlFile,
+  io: &D,
+  indent_override: Option<&str>,
+  bytes: &[u8],
+) -> Result<(), DiskIoError> {
+  apply_indent_override(file, indent_override);
+  io.write_bytes(&file.filepath, bytes).map(|()| {
+    file.dirty = false;
+    file.patches.clear();
+  })
+}
+
+fn apply_indent_override(file: &mut YamlFile, indent_override: Option<&str>) {
+  if let (true, Some(indent)) = (file.raw.is_empty(), indent_override) {
+    file.formatting = DetectedFormatting {
+      indent: indent.to_string(),
+      newline: file.formatting.newline.clone(),
     };
-    file.formatting = effective_formatting;
   }
-  io.write_yaml_file(file)?;
-  file.dirty = false;
-  file.patches.clear();
-  Ok(true)
 }

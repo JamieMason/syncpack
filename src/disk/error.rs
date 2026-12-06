@@ -32,4 +32,6 @@ pub enum DiskIoError {
   YamlPatchParse(#[source] yamlpath::QueryError),
   #[error("Failed to apply YAML patch:\n\n{0}")]
   YamlPatchApply(#[source] yamlpatch::Error),
+  #[error("The edited YAML could not be read back; the file was left unchanged")]
+  YamlNotReadBack,
 }
