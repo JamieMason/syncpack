@@ -2529,3 +2529,25 @@ mod catalogs_default {
     );
   }
 }
+
+/// A catalog name containing `/` or `~` is edited in place, under the
+/// literal key, never as nested keys.
+#[tokio::test]
+async fn pnpm_fix_edits_a_catalog_whose_name_contains_slash_or_tilde() {
+  for name in ["a/b", "t~x", "~1"] {
+    let yaml = format!("catalogs:\n  {name}:\n    react: ^17.0.0\n    lodash: ^4.0.0\n");
+    let run = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs(&yaml)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["react"], "dependencyTypes": ["!local", "!prod"], "pinVersion": "2.5.0"}))
+      .with_version_group(json!({"dependencies": ["lodash"], "dependencyTypes": ["!local", "!prod"], "isBanned": true}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    assert_eq!(
+      run.disk.written_text(&run.disk.root().join("pnpm-workspace.yaml")),
+      Some(format!("catalogs:\n  {name}:\n    react: 2.5.0\n"))
+    );
+  }
+}

@@ -1,5 +1,5 @@
 use {
-  crate::specifier::Specifier,
+  crate::{json_pointer, specifier::Specifier},
   std::{fmt, rc::Rc},
 };
 
@@ -19,12 +19,12 @@ impl CatalogName {
     }
   }
 
-  /// `{prefix}/catalog` / `{prefix}/catalogs/{name}`, with dots in the name
-  /// kept as they are.
+  /// `{prefix}/catalog` / `{prefix}/catalogs/{name}`, with the name escaped
+  /// and dots in it kept as they are.
   pub fn json_pointer(&self, prefix: &str) -> String {
     match self {
       CatalogName::Default => format!("{prefix}/catalog"),
-      CatalogName::Named(name) => format!("{prefix}/catalogs/{name}"),
+      CatalogName::Named(name) => json_pointer::child(&format!("{prefix}/catalogs"), name),
     }
   }
 

@@ -4,6 +4,7 @@ use {
     context::Context,
     disk::Disk,
     instance::{Instance, InstanceState, InvalidInstance, Severity, ValidInstance},
+    json_pointer,
     logger::{self, info_line},
     source::Source,
   },
@@ -193,7 +194,7 @@ impl<'a> InstanceLine<'a> {
     } else {
       "".to_string()
     };
-    let path_to_prop = self.dependency_type_path.replace("/", ".");
+    let path_to_prop: String = json_pointer::keys(self.dependency_type_path).map(|key| format!(".{key}")).collect();
     ui::util::join_line(vec![
       &alias_info,
       &"in".to_string(),
