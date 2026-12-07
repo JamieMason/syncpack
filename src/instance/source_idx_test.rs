@@ -155,6 +155,7 @@ fn context_sources_arena_owns_pkg_json_and_pnpm_yaml() {
     .map(|s| match s {
       Source::Package { .. } => "Package",
       Source::PnpmYaml => "PnpmYaml",
+      Source::YarnRc => "YarnRc",
     })
     .collect();
   assert_eq!(kinds, vec!["Package", "PnpmYaml"]);

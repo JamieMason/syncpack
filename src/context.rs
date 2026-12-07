@@ -99,7 +99,7 @@ impl Context {
     let instances = assemble_instances(read, memberships, &labels, &label_positions, &mut groups);
 
     Ok(Self {
-      catalog_strategy: CatalogStrategy::of(disk.package_manager),
+      catalog_strategy: CatalogStrategy::of(&disk),
       config,
       disk,
       instances,

@@ -278,3 +278,37 @@ fn instances_alike_but_for_their_key_have_lines_of_their_own() {
     ]
   );
 }
+
+#[tokio::test]
+async fn an_instance_defined_in_the_yarnrc_names_it_as_its_file() {
+  let ctx = TestBuilder::new()
+    .with_yarn_package_manager()
+    .with_text_file(".yarnrc.yml", "catalog:\n  react: ^18.3.1\n")
+    .with_packages(vec![json!({ "name": "pkg-a", "version": "0.0.0" })])
+    .run()
+    .await;
+  let instance = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.id == "react in /catalog of .yarnrc.yml")
+    .expect("the catalog definition is read from .yarnrc.yml");
+  let line = without_colours(&InstanceLine::new(&ctx, instance).expect("state is known").render());
+  assert!(line.contains(".yarnrc.yml"), "line should name .yarnrc.yml: {line}");
+  assert!(!line.contains("pnpm-workspace.yaml"), "line should not name the pnpm file: {line}");
+}
+
+#[tokio::test]
+async fn an_instance_defined_in_the_pnpm_workspace_names_it_as_its_file() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("catalog:\n  react: ^18.3.1\n")
+    .with_packages(vec![json!({ "name": "pkg-a", "version": "0.0.0" })])
+    .run()
+    .await;
+  let instance = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.id == "react in /catalog of pnpm-workspace.yaml")
+    .expect("the catalog definition is read from pnpm-workspace.yaml");
+  let line = without_colours(&InstanceLine::new(&ctx, instance).expect("state is known").render());
+  assert!(line.contains("pnpm-workspace.yaml"), "line should name pnpm-workspace.yaml: {line}");
+}

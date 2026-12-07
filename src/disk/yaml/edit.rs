@@ -59,10 +59,11 @@ pub(in crate::disk) fn insert_into_target(file: &mut YamlFile, target: YamlTarge
   // `file.contents` below.
   let pending = build_insert_patch(file, &target.segments(), dep_name, &next_value);
   let block = ensure_block(file, target);
-  if block.get(dep_name) == Some(&next_value) {
+  let key = key_for(block, dep_name);
+  if block.get(&key) == Some(&next_value) {
     return false;
   }
-  block.insert(YamlValue::String(dep_name.to_string()), next_value);
+  block.insert(key, next_value);
   if let Some(op) = pending {
     file.patches.push(op);
   }
@@ -74,9 +75,32 @@ pub(in crate::disk) fn insert_into_target(file: &mut YamlFile, target: YamlTarge
 /// every segment exists and is itself a mapping. `segments == []` yields
 /// `root` unchanged.
 pub(in crate::disk) fn descend_to_block<'a>(root: Option<&'a Mapping>, segments: &[String]) -> Option<&'a Mapping> {
-  segments
-    .iter()
-    .fold(root, |node, seg| node.and_then(|m| m.get(seg)).and_then(|v| v.as_mapping()))
+  segments.iter().fold(root, |node, seg| {
+    node.and_then(|m| m.get(key_for(m, seg))).and_then(|v| v.as_mapping())
+  })
+}
+
+/// The key of `mapping` written as `text`, or a new string key. Keys are
+/// matched by their text, as Yarn reads them, so `1`, `1.10` and `true` match.
+/// When `'1'` and `1` are both present the last wins, as it does for Yarn.
+fn key_for(mapping: &Mapping, text: &str) -> YamlValue {
+  let as_string = YamlValue::String(text.to_string());
+  let as_scalar = plain_scalar(text);
+  mapping
+    .keys()
+    .filter(|key| **key == as_string || Some(*key) == as_scalar.as_ref())
+    .last()
+    .cloned()
+    .unwrap_or(as_string)
+}
+
+/// `text` read as an unquoted number, boolean or null. Text with whitespace
+/// could hold a comment, so is never read.
+fn plain_scalar(text: &str) -> Option<YamlValue> {
+  (!text.contains(char::is_whitespace))
+    .then(|| yaml_serde::from_str::<YamlValue>(text).ok())
+    .flatten()
+    .filter(|value| matches!(value, YamlValue::Number(_) | YamlValue::Bool(_) | YamlValue::Null))
 }
 
 /// Wrap `dep_name → value` in one nested single-key mapping per `suffix`
@@ -103,7 +127,7 @@ pub(in crate::disk) fn build_insert_patch(
 ) -> Option<PendingYamlOp> {
   let root = file.contents.as_mapping();
   let existing_block = descend_to_block(root, segments);
-  let existing_value = existing_block.and_then(|b| b.get(dep_name));
+  let existing_value = existing_block.and_then(|b| b.get(key_for(b, dep_name)));
   if existing_value == Some(next_value) {
     return None;
   }
@@ -128,10 +152,22 @@ pub(in crate::disk) fn build_insert_patch(
     .rev()
     .find(|&i| descend_to_block(root, &segments[..i]).is_some())
     .unwrap_or(0);
-  Some(PendingYamlOp::Add {
-    segments: segments[..depth].to_vec(),
-    key: segments[depth].clone(),
-    value: nest(&segments[depth + 1..], dep_name, next_value),
+  let value = nest(&segments[depth + 1..], dep_name, next_value);
+  // Any other non-mapping value makes the `Add` fail, so nothing is written over it.
+  let holds_null = descend_to_block(root, &segments[..depth])
+    .and_then(|parent| parent.get(key_for(parent, &segments[depth])))
+    .is_some_and(YamlValue::is_null);
+  Some(if holds_null {
+    PendingYamlOp::Replace {
+      segments: segments[..=depth].to_vec(),
+      value,
+    }
+  } else {
+    PendingYamlOp::Add {
+      segments: segments[..depth].to_vec(),
+      key: segments[depth].clone(),
+      value,
+    }
   })
 }
 
@@ -151,7 +187,7 @@ pub fn remove_catalog_definition(file: &mut YamlFile, catalog_name: &CatalogName
 /// removed.
 pub(in crate::disk) fn remove_from_block(file: &mut YamlFile, segments: &[String], dep_name: &str) -> bool {
   let root = file.contents.as_mapping();
-  if !descend_to_block(root, segments).is_some_and(|block| block.contains_key(dep_name)) {
+  if !descend_to_block(root, segments).is_some_and(|block| block.contains_key(key_for(block, dep_name))) {
     return false;
   }
   let mut path = segments.to_vec();
@@ -163,11 +199,10 @@ pub(in crate::disk) fn remove_from_block(file: &mut YamlFile, segments: &[String
   let YamlValue::Mapping(ref mut root) = file.contents else {
     return false;
   };
-  if let Some(parent) = path[..cut - 1]
-    .iter()
-    .try_fold(root, |node, seg| node.get_mut(seg).and_then(|value| value.as_mapping_mut()))
-  {
-    parent.remove(&path[cut - 1]);
+  if let Some(parent) = path[..cut - 1].iter().try_fold(root, |node, seg| {
+    node.get_mut(key_for(node, seg)).and_then(|value| value.as_mapping_mut())
+  }) {
+    parent.remove(key_for(parent, &path[cut - 1]));
   }
   file.patches.extend((cut..=path.len()).rev().map(|n| PendingYamlOp::Remove {
     segments: path[..n].to_vec(),
@@ -216,7 +251,7 @@ pub fn copy_expected_specifier_yaml(file: &mut YamlFile, instance: &Instance) {
 /// Get-or-create the child mapping at `key`, replacing any non-mapping value
 /// already there. The returned reference borrows `map`.
 pub(in crate::disk) fn get_or_insert_mapping<'a>(map: &'a mut Mapping, key: &str) -> &'a mut Mapping {
-  let map_key = YamlValue::String(key.to_string());
+  let map_key = key_for(map, key);
   if !matches!(map.get(&map_key), Some(YamlValue::Mapping(_))) {
     map.insert(map_key.clone(), YamlValue::Mapping(Mapping::new()));
   }

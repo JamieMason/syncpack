@@ -35,7 +35,7 @@ pub fn visit_formatting(mut ctx: Context) -> Context {
   // are in source order.
   let mismatches_by_source: Vec<Vec<FormatMismatch>> = par_map(&ctx.sources.all, MIN_FILES_PER_THREAD, |source| match source {
     Source::Package { file_idx, .. } => get_mismatches(rcfile, &files[*file_idx].contents),
-    Source::PnpmYaml => vec![],
+    Source::PnpmYaml | Source::YarnRc => vec![],
   });
   for (source, mismatches) in ctx.sources.all.iter_mut().zip(mismatches_by_source) {
     if let Source::Package { formatting_mismatches, .. } = source {

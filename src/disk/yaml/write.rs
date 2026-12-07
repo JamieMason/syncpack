@@ -123,6 +123,10 @@ fn replace_value(
   route: yamlpath::Route<'static>,
   value: &YamlValue,
 ) -> Result<yamlpath::Document, yamlpatch::Error> {
+  // A mapping or list cannot be written into a scalar's span, such as filling in `catalog: ~`.
+  if matches!(value, YamlValue::Mapping(_) | YamlValue::Sequence(_)) {
+    return apply_patch(&document, route, yamlpatch::Op::Replace(value.clone()));
+  }
   // yamlpatch's `Op::Replace` splits the entry at its first `:`, which corrupts keys such as `zoo:prod`.
   match document.query_exact(&route)? {
     Some(feature) => {

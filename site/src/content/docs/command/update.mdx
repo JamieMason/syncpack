@@ -24,7 +24,7 @@ import SourceModeOption from "@partials/option/source-mode.mdx";
 import SpecifierTypesOption from "@partials/option/specifier-types.mdx";
 import TargetOption from "@partials/option/target.mdx";
 
-Update dependencies in your monorepo to newer versions from the registries your package manager is configured to use (see [Registries](#registries)). Checks for available updates and modifies package.json files (and `pnpm-workspace.yaml` catalog entries when present) to use them. Unlike `fix` which synchronises versions across packages, `update` fetches the latest published versions. Use `--target` to control update strategy (latest, minor, patch), or define [updateGroups](CONFIG_UPDATE_GROUPS) for per-dependency control. Versions newer than [minimumReleaseAge](CONFIG_MINIMUM_RELEASE_AGE) are excluded by default to reduce supply chain attack risk. The threshold is inherited from your package manager's config when the rcfile does not set it, and [minimumReleaseAgeExclude](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) exempts packages from it.
+Update dependencies in your monorepo to newer versions from the registries your package manager is configured to use (see [Registries](#registries)). Checks for available updates and modifies package.json files (and catalog entries in `pnpm-workspace.yaml` or the root `.yarnrc.yml` when present) to use them. Unlike `fix` which synchronises versions across packages, `update` fetches the latest published versions. Use `--target` to control update strategy (latest, minor, patch), or define [updateGroups](CONFIG_UPDATE_GROUPS) for per-dependency control. Versions newer than [minimumReleaseAge](CONFIG_MINIMUM_RELEASE_AGE) are excluded by default to reduce supply chain attack risk. The threshold is inherited from your package manager's config when the rcfile does not set it, and [minimumReleaseAgeExclude](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) exempts packages from it.
 
 `update` makes no registry request for:
 
@@ -396,6 +396,8 @@ syncpack update --dependency-types dev,prod
 syncpack update --dependency-types pnpmCatalog
 # Update only the named pnpm catalog 'react18'
 syncpack update --dependency-types 'pnpmCatalog:react18'
+# Update only Yarn catalog entries in .yarnrc.yml
+syncpack update --dependency-types yarnCatalog
 # Only update dependencies with a semver range specifier (^, ~, etc.)
 syncpack update --specifier-types range
 # Update dependencies where name exactly matches 'react'

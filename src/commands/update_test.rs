@@ -3581,3 +3581,51 @@ async fn a_semver_range_only_group_selecting_a_scoped_override_by_key_does_not_o
     .await;
   assert!(build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW).is_empty());
 }
+
+mod yarn_catalog_update {
+  use super::*;
+
+  fn written_yarnrc(run: &crate::test::builder::CommandRun) -> Option<String> {
+    run.disk.written_text(&run.disk.root().join(".yarnrc.yml"))
+  }
+
+  #[tokio::test]
+  async fn update_bumps_an_entry_of_a_named_yarn_catalog_and_changes_only_its_version() {
+    let yarnrc = "# project settings\nnodeLinker: node-modules\ncatalogs:\n  react17:\n    react: ^17.0.0 # legacy\n    lodash: ^4.0.0\n";
+    let run = TestBuilder::new()
+      .with_yarn_catalogs(yarnrc)
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"react": "catalog:react17"},
+      })])
+      .with_registry_updates(json!({"react": ["17.0.0", "17.0.1"], "lodash": ["4.0.0"]}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "update should succeed: {:?}", run.result.as_ref().err());
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is written"),
+      "# project settings\nnodeLinker: node-modules\ncatalogs:\n  react17:\n    react: ^17.0.1 # legacy\n    lodash: ^4.0.0\n"
+    );
+    assert_eq!(
+      run.disk.written_text(&run.disk.root().join("packages/pkg-a/package.json")),
+      None,
+      "the consumer still says `catalog:react17`"
+    );
+  }
+
+  #[tokio::test]
+  async fn update_bumps_an_entry_of_the_default_yarn_catalog() {
+    let run = TestBuilder::new()
+      .with_yarn_catalogs("catalog:\n  react: ^17.0.0\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_registry_updates(json!({"react": ["17.0.0", "17.0.1"]}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "update should succeed: {:?}", run.result.as_ref().err());
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is written"),
+      "catalog:\n  react: ^17.0.1\n"
+    );
+  }
+}

@@ -4,6 +4,7 @@ mod yarnrc_test;
 
 use {
   crate::{
+    disk::without_byte_order_mark,
     env::Env,
     registry::config::{
       Auth, AuthEntry, ConfigWarning, JSR_REGISTRY, MatchRule, RawReleaseAge, RawSetting, RegistryConfig, Route, ScopeRoute, YARN_REGISTRY,
@@ -217,7 +218,7 @@ fn has_null_entry(text: &str, entries: &[String]) -> bool {
 
 /// `None` when the one key `T` reads holds the wrong type, as `parse` has already checked the rest of the file
 fn read_alone<T: DeserializeOwned + Default>(text: &str) -> Option<T> {
-  yaml_serde::from_str::<Option<T>>(without_bom(text))
+  yaml_serde::from_str::<Option<T>>(without_byte_order_mark(text).1)
     .ok()
     .map(Option::unwrap_or_default)
 }
@@ -269,8 +270,9 @@ fn expand(input: &str, env: &Env) -> Result<String, String> {
 
 /// Never quotes the text in an error, as it may hold a token; null text, such as only comments, has no settings
 fn parse(text: &str) -> Result<Settings, String> {
-  let text = without_bom(text);
-  // Checked whole first, so a key repeated where Settings skips it still fails as it does in Yarn
+  // Yarn's YAML parser ignores a leading byte order mark
+  let text = without_byte_order_mark(text).1;
+  // Checked whole first, so a repeated key fails here, though in Yarn the last value wins
   yaml_serde::from_str::<yaml_serde::Value>(text)
     .and_then(|_| yaml_serde::from_str::<Option<Settings>>(text))
     .map(Option::unwrap_or_default)
@@ -281,11 +283,6 @@ fn parse(text: &str) -> Result<Settings, String> {
         .unwrap_or_default();
       format!("It is not valid YAML, repeats a key, leaves a setting Yarn reads empty, or has a list or map where Yarn expects text{at}")
     })
-}
-
-/// Yarn's YAML parser ignores a leading byte order mark
-fn without_bom(text: &str) -> &str {
-  text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
 /// Yarn rejects a read key left empty, so it never falls through to a lower layer or a default

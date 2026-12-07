@@ -13,24 +13,32 @@ use {
 
 mod bun;
 mod pnpm;
+mod yarn;
 
 /// Where the project's package manager keeps its catalogs, and how they are
 /// read and written.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogStrategy {
-  /// The package manager has no catalogs, or could not be told.
+  /// The package manager has no catalogs, could not be told, or there is no file to keep them in.
   None,
   /// Catalogs live in pnpm-workspace.yaml.
   Pnpm,
   /// Catalogs live in the root package.json, at the top or under `/workspaces`.
   Bun,
+  /// Catalogs live in the root `.yarnrc.yml`, which can only be given a default
+  /// catalog when the project's Yarn reads catalogs.
+  Yarn { can_create_default: bool },
 }
 
 impl CatalogStrategy {
-  pub fn of(package_manager: Option<PackageManager>) -> Self {
-    match package_manager {
+  /// A Bun project without a root package.json has nowhere to keep catalogs.
+  pub fn of(disk: &Disk) -> Self {
+    match disk.package_manager {
       Some(PackageManager::Pnpm) => Self::Pnpm,
-      Some(PackageManager::Bun) => Self::Bun,
+      Some(PackageManager::Bun) if disk.package_json_root().is_some() => Self::Bun,
+      Some(PackageManager::Yarn) => Self::Yarn {
+        can_create_default: yarn::supports_catalogs(disk),
+      },
       _ => Self::None,
     }
   }
@@ -42,18 +50,22 @@ impl CatalogStrategy {
       Self::None => Ok(vec![]),
       Self::Pnpm => Ok(pnpm::dep_types(disk)),
       Self::Bun => bun::dep_types(disk),
+      Self::Yarn { .. } => Ok(yarn::dep_types(disk)),
     }
     .inspect(|_| debug!("Catalog discovery completed in {:?}", start.elapsed()))
   }
 
   /// The catalog a `catalog:` / `catalog:{name}` reference points at.
   pub fn resolve(self, reference: Option<&str>) -> CatalogName {
-    reference.map_or(CatalogName::Default, pnpm_or_bun_catalog_name)
+    match self {
+      Self::Yarn { .. } => yarn::resolve(reference),
+      Self::None | Self::Pnpm | Self::Bun => reference.map_or(CatalogName::Default, pnpm_or_bun_catalog_name),
+    }
   }
 
   /// Whether a default catalog can be created when the project has none.
   pub fn can_create_default(self) -> bool {
-    matches!(self, Self::Pnpm | Self::Bun)
+    matches!(self, Self::Pnpm | Self::Bun | Self::Yarn { can_create_default: true })
   }
 
   /// Define `dep_name` as `specifier` in the catalog called `catalog_name`,
@@ -63,6 +75,7 @@ impl CatalogStrategy {
       Self::None => false,
       Self::Pnpm => pnpm::define(disk, catalog_name, dep_name, specifier),
       Self::Bun => bun::define(disk, catalog_name, dep_name, specifier),
+      Self::Yarn { .. } => yarn::define(disk, catalog_name, dep_name, specifier),
     }
   }
 }

@@ -8,7 +8,7 @@ use {
       remove_prop, render_yaml_bytes, set_nested_prop, set_prop,
     },
     specifier::Specifier,
-    test::mock_disk::MockDiskIo,
+    test::{builder::TestBuilder, mock_disk::MockDiskIo},
   },
   serde_json::json,
   std::path::PathBuf,
@@ -225,6 +225,7 @@ fn disk_constructs_without_io_field() {
     package_manager: None,
     pnpm_workspace: None,
     yarn_flavour: None,
+    yarnrc: None,
   };
   assert_eq!(disk.cwd, std::path::PathBuf::from("/test"));
 }
@@ -1560,6 +1561,7 @@ fn write_dirty_writes_only_dirty_files_and_resets_flags() {
     package_manager: None,
     pnpm_workspace: Some(yaml),
     yarn_flavour: None,
+    yarnrc: None,
   };
   disk.write_dirty(&io, None).expect("write must succeed");
   assert!(
@@ -1576,10 +1578,9 @@ fn write_dirty_writes_only_dirty_files_and_resets_flags() {
 }
 
 #[test]
-fn write_dirty_writes_every_file_it_can_and_names_each_which_failed() {
+fn write_dirty_writes_every_package_json_it_can_and_names_each_which_failed() {
   let mut io = MockDiskIo::new();
   io.fail_write_at("b/package.json");
-  io.fail_write_at("pnpm-workspace.yaml");
   let dirty_package_json = |dir: &str| {
     let mut file = json_file_from_value(json!({ "name": dir }));
     file.filepath = io.root().join(dir).join("package.json");
@@ -1596,6 +1597,7 @@ fn write_dirty_writes_every_file_it_can_and_names_each_which_failed() {
     package_manager: None,
     pnpm_workspace: Some(yaml),
     yarn_flavour: None,
+    yarnrc: None,
   };
   let err = disk
     .write_dirty(&io, None)
@@ -1610,9 +1612,10 @@ fn write_dirty_writes_every_file_it_can_and_names_each_which_failed() {
     err.contains(&b.display().to_string()),
     "error must name the failed file, got: {err}"
   );
+  assert!(io.written_text(&yaml_path).is_some(), "writable yaml written");
   assert!(
-    err.contains(&yaml_path.display().to_string()),
-    "error must name the failed yaml, got: {err}"
+    !err.contains(&yaml_path.display().to_string()),
+    "error must not name the written yaml, got: {err}"
   );
   assert!(
     !err.contains(&a.display().to_string()),
@@ -1647,6 +1650,7 @@ fn write_dirty_writes_many_files_and_reports_failures_in_file_order() {
     package_manager: None,
     pnpm_workspace: None,
     yarn_flavour: None,
+    yarnrc: None,
   };
   let errors = disk.write_dirty(&io, None).expect_err("failed writes must be an error");
   let failed_paths: Vec<PathBuf> = errors.0.iter().map(|error| error.path.clone()).collect();
@@ -2309,4 +2313,155 @@ fn render_refuses_edits_that_would_not_read_back() {
     assert_render_refuses_instead_of_writing_unparseable_yaml(raw);
   }
   assert!(matches!(render_after_adding_react(&double_bom), Err(DiskIoError::YamlNotReadBack)));
+}
+
+const SECRET: &str = "SECRET-TOKEN-123";
+
+fn yarn_io(yarnrc: impl Into<Vec<u8>>) -> MockDiskIo {
+  let mut io = MockDiskIo::new();
+  io.add_file("yarn.lock", String::new());
+  io.add_bytes(".yarnrc.yml", &yarnrc.into());
+  io
+}
+
+/// Every way a `.yarnrc.yml` can be unreadable: (label, contents, key text
+/// which must not be quoted, phrase the error must contain).
+fn unreadable_yarnrcs() -> Vec<(&'static str, Vec<u8>, &'static str, &'static str)> {
+  let secret_key = "npmRegistries:\n  //r:SECRET-TOKEN-123@x: {}\n  //r:SECRET-TOKEN-123@x: {}\n";
+  vec![
+    (
+      "syntax error",
+      b"npmAuthToken: ok\ncatalog: [unclosed\n".to_vec(),
+      "npmAuthToken",
+      "not valid YAML at line",
+    ),
+    (
+      "tagged secret",
+      b"npmAuthToken: !!int SECRET-TOKEN-123\n".to_vec(),
+      "npmAuthToken",
+      "not valid YAML",
+    ),
+    (
+      "repeated key",
+      b"npmAuthToken: SECRET-TOKEN-123\nnpmAuthToken: other\n".to_vec(),
+      "npmAuthToken",
+      "not valid YAML",
+    ),
+    (
+      "repeated secret key",
+      secret_key.as_bytes().to_vec(),
+      "npmRegistries",
+      "not valid YAML",
+    ),
+    (
+      "non-UTF-8 byte",
+      b"# caf\xe9\nnpmAuthToken: SECRET-TOKEN-123\n".to_vec(),
+      "npmAuthToken",
+      "not valid UTF-8",
+    ),
+    (
+      "scalar catalog",
+      b"catalog: SECRET-TOKEN-123\n".to_vec(),
+      "SECRET",
+      "must map names to versions",
+    ),
+    (
+      "sequence entry",
+      b"catalog:\n  react: [x]\nnpmAuthToken: SECRET-TOKEN-123\n".to_vec(),
+      "npmAuthToken",
+      "must map names to versions",
+    ),
+  ]
+}
+
+#[test]
+fn invalid_yarnrc_is_not_reported_when_the_package_manager_is_not_yarn() {
+  let mut io = MockDiskIo::new();
+  io.add_file("pnpm-lock.yaml", "lockfileVersion: '6.0'\n".to_string());
+  io.add_file(".yarnrc.yml", "catalog: [unclosed\n".to_string());
+  assert!(Disk::from_workspace(&io, io.root()).is_ok());
+}
+
+#[test]
+fn debug_output_of_a_disk_with_a_yarnrc_omits_the_file_text() {
+  let io = yarn_io(format!("npmAuthToken: \"{SECRET}\"\ncatalog:\n  react: ^18.3.1\n"));
+  let disk = Disk::from_workspace(&io, io.root()).unwrap();
+  assert!(!format!("{disk:?}").contains(SECRET), "Debug of Disk leaked .yarnrc.yml");
+}
+
+#[tokio::test]
+async fn debug_output_of_a_context_with_a_yarnrc_omits_the_file_text() {
+  let ctx = TestBuilder::new()
+    .with_yarn_package_manager()
+    .with_text_file(".yarnrc.yml", &format!("npmAuthToken: \"{SECRET}\"\ncatalog:\n  react: ^18.3.1\n"))
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .run()
+    .await;
+  assert!(
+    ctx.instances.iter().any(|instance| instance.id.contains(".yarnrc.yml")),
+    "the .yarnrc.yml must be loaded for this test to mean anything"
+  );
+  assert!(!format!("{ctx:?}").contains(SECRET), "Debug of Context leaked .yarnrc.yml");
+}
+
+#[test]
+fn unreadable_yarnrc_is_reported_by_name_without_quoting_the_file() {
+  for (label, contents, hidden_key, phrase) in unreadable_yarnrcs() {
+    let io = yarn_io(contents);
+    let err = Disk::from_workspace(&io, io.root()).expect_err("an unreadable .yarnrc.yml must be reported");
+    assert!(matches!(err, DiskIoError::YarnrcUnreadable { .. }), "[{label}] got {err:?}");
+    let display = format!("{err}");
+    let debug = format!("{err:?}");
+    assert!(display.contains(".yarnrc.yml"), "[{label}] Display must name the file: {display}");
+    assert!(display.contains(phrase), "[{label}] Display must contain {phrase:?}: {display}");
+    for (kind, text) in [("Display", &display), ("Debug", &debug)] {
+      assert!(!text.contains(SECRET), "[{label}] {kind} leaked the file: {text}");
+      assert!(!text.contains(hidden_key), "[{label}] {kind} quoted a key: {text}");
+    }
+  }
+}
+
+#[tokio::test]
+async fn unreadable_yarnrc_aborts_the_command_without_quoting_the_file() {
+  for (label, contents, _, phrase) in unreadable_yarnrcs() {
+    let Ok(contents) = String::from_utf8(contents) else {
+      continue;
+    };
+    let result = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_text_file(".yarnrc.yml", &contents)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .try_run_with_updates()
+      .await;
+    let Err(err) = result else {
+      panic!("[{label}] an unreadable .yarnrc.yml must abort the command");
+    };
+    let text = format!("{err} {err:?}");
+    assert!(text.contains(phrase), "[{label}] error must contain {phrase:?}: {text}");
+    assert!(!text.contains(SECRET), "[{label}] the error leaked the file: {text}");
+  }
+}
+
+#[test]
+fn invalid_pnpm_workspace_yaml_keeps_the_generic_yaml_error() {
+  let mut io = MockDiskIo::new();
+  io.add_file("pnpm-workspace.yaml", "catalogs:\n  tooling: [\n".to_string());
+  let err = Disk::from_workspace(&io, io.root()).unwrap_err();
+  assert!(matches!(err, DiskIoError::YamlParse(_)), "got {err:?}");
+  assert!(
+    !format!("{err}").contains(".yarnrc.yml"),
+    "pnpm error must not mention .yarnrc.yml: {err}"
+  );
+}
+
+#[test]
+fn insert_dep_name_with_whitespace_does_not_edit_a_numeric_key() {
+  let mut yaml = yaml_from("catalog:\n  1: x\n");
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "1 ", &Specifier::new("^18.0.0"));
+  assert_eq!(yaml.patches.len(), 1, "exactly one patch expected");
+  assert!(
+    matches!(&yaml.patches[0], PendingYamlOp::Add { key, .. } if key == "1 "),
+    "expected an Add of the key \"1 \", got {:?}",
+    yaml.patches[0]
+  );
 }

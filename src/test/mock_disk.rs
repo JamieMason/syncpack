@@ -138,21 +138,36 @@ impl DiskIo for MockDiskIo {
     if self.unreadable_files.iter().any(|unreadable| unreadable == filepath) {
       return Some(Err(DiskIoError::FileRead(std::io::ErrorKind::PermissionDenied.into())));
     }
-    self.files.get(filepath).map(|raw| {
-      Ok(File {
+    if let Some(raw) = self.files.get(filepath) {
+      return Some(Ok(File {
         filepath: filepath.to_path_buf(),
         formatting: detect_formatting(raw),
         contents: raw.clone(),
         dirty: false,
-      })
+      }));
+    }
+    // Like `fs::read_to_string`, bytes which are not UTF-8 are a read error.
+    self.byte_files.get(filepath).map(|bytes| {
+      String::from_utf8(bytes.clone())
+        .map_err(|_| {
+          DiskIoError::FileRead(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+          ))
+        })
+        .map(|raw| File {
+          filepath: filepath.to_path_buf(),
+          formatting: detect_formatting(&raw),
+          contents: raw,
+          dirty: false,
+        })
     })
   }
 
   fn read_yaml_file(&self, filepath: &Path) -> Option<Result<YamlFile, DiskIoError>> {
     self
-      .files
-      .get(filepath)
-      .map(|raw| parse_yaml_file_strict(raw.clone(), filepath.to_path_buf()))
+      .read_textfile(filepath)
+      .map(|res| res.and_then(|file| parse_yaml_file_strict(file.contents, file.filepath)))
   }
 
   fn read_yaml_typed<V: serde::de::DeserializeOwned>(&self, filepath: &Path) -> Option<Result<File<V>, DiskIoError>> {

@@ -19,6 +19,7 @@ enum FileOf {
   /// A package.json file, by its position in `Disk::package_json_files`.
   PackageJson(usize),
   PnpmWorkspace,
+  YarnRc,
 }
 
 impl Context {
@@ -33,6 +34,11 @@ impl Context {
           copy_expected_specifier_yaml(yaml, instance);
         }
       }
+      FileOf::YarnRc => {
+        if let Some(yaml) = self.disk.yarnrc.as_mut() {
+          copy_expected_specifier_yaml(yaml, instance);
+        }
+      }
     }
   }
 
@@ -43,6 +49,11 @@ impl Context {
       FileOf::PackageJson(file_idx) => remove_instance_json(&mut self.disk.package_json_files[file_idx], instance),
       FileOf::PnpmWorkspace => {
         if let Some(yaml) = self.disk.pnpm_workspace.as_mut() {
+          remove_instance_yaml(yaml, instance);
+        }
+      }
+      FileOf::YarnRc => {
+        if let Some(yaml) = self.disk.yarnrc.as_mut() {
           remove_instance_yaml(yaml, instance);
         }
       }
@@ -62,6 +73,7 @@ impl Context {
     match &self.sources.all[instance.source_idx().0] {
       Source::Package { file_idx, .. } => FileOf::PackageJson(*file_idx),
       Source::PnpmYaml => FileOf::PnpmWorkspace,
+      Source::YarnRc => FileOf::YarnRc,
     }
   }
 }

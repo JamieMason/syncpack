@@ -558,7 +558,7 @@ mod instances_are_read_only_for_commands_which_use_them {
           name.as_str(),
           formatting_mismatches.iter().map(|mismatch| mismatch.variant.clone()).collect(),
         )),
-        Source::PnpmYaml => None,
+        Source::PnpmYaml | Source::YarnRc => None,
       })
       .collect();
     found.sort_by_key(|(name, _)| *name);

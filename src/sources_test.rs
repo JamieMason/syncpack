@@ -86,6 +86,7 @@ fn disk_with_packages(values: &[serde_json::Value], yaml: Option<&str>) -> (Disk
     package_manager: None,
     pnpm_workspace,
     yarn_flavour: None,
+    yarnrc: None,
   };
   (disk, all_paths)
 }

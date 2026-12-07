@@ -13,11 +13,13 @@ mod source_test;
 /// Embedded on `DependencyType` so iteration can pair sources × dep types.
 /// Default for user `customTypes` is `PackageJson`. Auto-generated catalog
 /// dep types set this explicitly (`pnpmCatalog*` → `PnpmWorkspace`,
-/// `bunCatalog*` → `PackageJson`).
+/// `bunCatalog*` → `PackageJson`, `yarnCatalog*` → `YarnRc`).
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum SourceKind {
   PackageJson,
   PnpmWorkspace,
+  /// Not accepted by `parse`, as only Yarn's catalogs are read from `.yarnrc.yml`
+  YarnRc,
 }
 
 impl SourceKind {
@@ -96,8 +98,9 @@ pub enum FormatMismatchVariant {
 }
 
 /// A file containing dependency declarations. Either a `package.json`
-/// (`Package`) or the workspace's `pnpm-workspace.yaml` (`PnpmYaml`, unit
-/// variant — yaml lives on `Disk.pnpm_workspace`). `Package` is a struct
+/// (`Package`), the workspace's `pnpm-workspace.yaml` (`PnpmYaml`, unit
+/// variant — yaml lives on `Disk.pnpm_workspace`) or the root `.yarnrc.yml`
+/// (`YarnRc`, unit variant — yaml lives on `Disk.yarnrc`). `Package` is a struct
 /// variant carrying an index into `disk.package_json_files`, the cached
 /// package name, and any formatting mismatches detected by
 /// `visit_formatting`.
@@ -112,15 +115,17 @@ pub enum Source {
     formatting_mismatches: Vec<FormatMismatch>,
   },
   PnpmYaml,
+  YarnRc,
 }
 
 impl Source {
   /// A short label for this source. Returns the package's name for
-  /// `Package`, or the literal string `"pnpm-workspace.yaml"` for `PnpmYaml`.
+  /// `Package`, or the yaml file's name for `PnpmYaml` and `YarnRc`.
   pub fn name(&self) -> &str {
     match self {
       Source::Package { name, .. } => name.as_str(),
       Source::PnpmYaml => "pnpm-workspace.yaml",
+      Source::YarnRc => ".yarnrc.yml",
     }
   }
 
@@ -129,6 +134,7 @@ impl Source {
     match self {
       Source::Package { .. } => SourceKind::PackageJson,
       Source::PnpmYaml => SourceKind::PnpmWorkspace,
+      Source::YarnRc => SourceKind::YarnRc,
     }
   }
 }

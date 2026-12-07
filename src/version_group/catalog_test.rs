@@ -1042,8 +1042,60 @@ mod missing_from_catalog {
 
   #[tokio::test]
   async fn catalog_group_missing_zero_catalogs_bun() {
-    // No catalogs configured, PM=bun → MissingFromCatalog(Default).
+    // No catalogs configured, PM=bun, root package.json exists → MissingFromCatalog(Default).
     let winning = Specifier::new("^18.0.0");
+    let ctx = TestBuilder::new()
+      .with_bun_catalogs(json!({"name": "bun-root", "version": "1.0.0"}))
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"react": "^18.0.0"},
+      })])
+      .with_version_group(json!({
+        "label": "enforce catalog",
+        "dependencies": ["react"],
+        "policy": "catalog",
+      }))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "bun-root",
+        id: "bun-root in /version of bun-root",
+        actual: "1.0.0",
+        expected: Some("1.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-a",
+        id: "pkg-a in /version of pkg-a",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(MissingFromCatalog {
+          catalog_name: CatalogName::Default,
+          winning_specifier: Rc::clone(&winning),
+        }),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^18.0.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  #[tokio::test]
+  async fn catalog_group_zero_catalogs_bun_without_root_package_json_cannot_infer_catalog_file() {
+    // There is no root package.json to write the catalog to.
     let ctx = TestBuilder::new()
       .with_bun_package_manager()
       .with_packages(vec![json!({
@@ -1070,14 +1122,11 @@ mod missing_from_catalog {
         severity: None,
       },
       ExpectedInstance {
-        state: InstanceState::fixable(MissingFromCatalog {
-          catalog_name: CatalogName::Default,
-          winning_specifier: Rc::clone(&winning),
-        }),
+        state: InstanceState::unfixable(CannotInferCatalogFile),
         dependency_name: "react",
         id: "react in /dependencies of pkg-a",
         actual: "^18.0.0",
-        expected: Some("catalog:"),
+        expected: Some("^18.0.0"),
         overridden: None,
         severity: None,
       },
@@ -1564,7 +1613,7 @@ mod missing_from_catalog {
     // 0 catalogs + PM=bun + multi semver → highest wins.
     let winning = Specifier::new("^18.0.0");
     let ctx = TestBuilder::new()
-      .with_bun_package_manager()
+      .with_bun_catalogs(json!({"name": "bun-root", "version": "1.0.0"}))
       .with_packages(vec![
         json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^17.0.0"}}),
         json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
@@ -1578,6 +1627,15 @@ mod missing_from_catalog {
       .await;
 
     expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "bun-root",
+        id: "bun-root in /version of bun-root",
+        actual: "1.0.0",
+        expected: Some("1.0.0"),
+        overridden: None,
+        severity: None,
+      },
       ExpectedInstance {
         state: InstanceState::valid(IsLocalAndValid),
         dependency_name: "pkg-a",
@@ -1630,7 +1688,7 @@ mod missing_from_catalog {
     let url = "git+https://github.com/facebook/react.git#abc";
     let winning = Specifier::new(url);
     let ctx = TestBuilder::new()
-      .with_bun_package_manager()
+      .with_bun_catalogs(json!({"name": "bun-root", "version": "1.0.0"}))
       .with_packages(vec![
         json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": url}}),
         json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": url}}),
@@ -1644,6 +1702,15 @@ mod missing_from_catalog {
       .await;
 
     expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "bun-root",
+        id: "bun-root in /version of bun-root",
+        actual: "1.0.0",
+        expected: Some("1.0.0"),
+        overridden: None,
+        severity: None,
+      },
       ExpectedInstance {
         state: InstanceState::valid(IsLocalAndValid),
         dependency_name: "pkg-a",
@@ -1693,7 +1760,7 @@ mod missing_from_catalog {
   async fn catalog_group_zero_catalogs_bun_conflict_mixed() {
     // 0 catalogs + PM=bun + mixed → unfixable.
     let ctx = TestBuilder::new()
-      .with_bun_package_manager()
+      .with_bun_catalogs(json!({"name": "bun-root", "version": "1.0.0"}))
       .with_packages(vec![
         json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
         json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "git+https://github.com/facebook/react.git"}}),
@@ -1707,6 +1774,15 @@ mod missing_from_catalog {
       .await;
 
     expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "bun-root",
+        id: "bun-root in /version of bun-root",
+        actual: "1.0.0",
+        expected: Some("1.0.0"),
+        overridden: None,
+        severity: None,
+      },
       ExpectedInstance {
         state: InstanceState::valid(IsLocalAndValid),
         dependency_name: "pkg-a",
@@ -2430,5 +2506,522 @@ mod severity {
       }))
       .run()
       .await;
+  }
+}
+
+/// Yarn reads catalogs from `<root>/.yarnrc.yml`: `catalog:` is the top-level
+/// `catalog` mapping and `catalog:<x>` is `catalogs.<x>`, `default` included.
+mod yarn {
+  use super::*;
+
+  fn catalog_group() -> serde_json::Value {
+    json!({"label": "enforce catalog", "dependencies": ["react", "lodash", "@scope/pkg"], "policy": "catalog"})
+  }
+
+  fn local(name: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: name,
+      id: Box::leak(format!("{name} in /version of {name}").into_boxed_str()),
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn instance(state: InstanceState, name: &'static str, id: &'static str, actual: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state,
+      dependency_name: name,
+      id,
+      actual,
+      expected: Some(actual),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  async fn run_yarn(yarnrc: &str, consumers: Vec<serde_json::Value>) -> crate::context::Context {
+    TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_text_file(".yarnrc.yml", yarnrc)
+      .with_packages(consumers)
+      .with_version_group(catalog_group())
+      .run()
+      .await
+  }
+
+  fn consumer(name: &str, dep: &str, specifier: &str) -> serde_json::Value {
+    json!({"name": name, "version": "0.0.0", "dependencies": {dep: specifier}})
+  }
+
+  #[tokio::test]
+  async fn default_and_named_catalogs_are_read_from_yarnrc() {
+    let yarnrc = "catalog:\n  react: ^18.3.1\ncatalogs:\n  react17:\n    react: ^17.0.2\n";
+    let ctx = run_yarn(
+      yarnrc,
+      vec![
+        consumer("pkg-a", "react", "catalog:"),
+        consumer("pkg-b", "react", "catalog:react17"),
+      ],
+    )
+    .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      instance(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "react in /dependencies of pkg-a",
+        "catalog:",
+      ),
+      instance(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "react in /dependencies of pkg-b",
+        "catalog:react17",
+      ),
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "react in /catalog of .yarnrc.yml",
+        "^18.3.1",
+      ),
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "react in /catalogs/react17 of .yarnrc.yml",
+        "^17.0.2",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn scoped_package_in_catalog_resolves() {
+    let ctx = run_yarn(
+      "catalog:\n  '@scope/pkg': ^1.0.0\n",
+      vec![consumer("pkg-a", "@scope/pkg", "catalog:")],
+    )
+    .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      instance(
+        InstanceState::valid(IsCatalog),
+        "@scope/pkg",
+        "@scope/pkg in /dependencies of pkg-a",
+        "catalog:",
+      ),
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "@scope/pkg",
+        "@scope/pkg in /catalog of .yarnrc.yml",
+        "^1.0.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn catalog_default_does_not_resolve_to_the_top_level_catalog() {
+    let ctx = run_yarn("catalog:\n  react: ^18.3.1\n", vec![consumer("pkg-a", "react", "catalog:default")]).await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      instance(
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "react",
+        "react in /dependencies of pkg-a",
+        "catalog:default",
+      ),
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "react in /catalog of .yarnrc.yml",
+        "^18.3.1",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn catalog_default_resolves_to_the_catalogs_default_entry() {
+    let yarnrc = "catalog:\n  react: ^18.3.1\ncatalogs:\n  default:\n    react: ^17.0.2\n";
+    let ctx = run_yarn(
+      yarnrc,
+      vec![
+        consumer("pkg-a", "react", "catalog:default"),
+        consumer("pkg-b", "react", "catalog:"),
+      ],
+    )
+    .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      instance(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "react in /dependencies of pkg-a",
+        "catalog:default",
+      ),
+      instance(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "react in /dependencies of pkg-b",
+        "catalog:",
+      ),
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "react in /catalog of .yarnrc.yml",
+        "^18.3.1",
+      ),
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "react in /catalogs/default of .yarnrc.yml",
+        "^17.0.2",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn catalog_default_resolves_to_the_default_catalog_under_pnpm() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  react: ^18.3.1\n")
+      .with_packages(vec![consumer("pkg-a", "react", "catalog:default")])
+      .with_version_group(catalog_group())
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      ExpectedInstance {
+        expected: Some("catalog:"),
+        ..instance(
+          InstanceState::valid(IsCatalog),
+          "react",
+          "react in /dependencies of pkg-a",
+          "catalog:default",
+        )
+      },
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "react in /catalog of pnpm-workspace.yaml",
+        "^18.3.1",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn unquoted_numeric_values_are_read_as_their_text() {
+    let yarnrc = "catalog:\n  react: 18\n  lodash: 1.10\n";
+    let ctx = run_yarn(
+      yarnrc,
+      vec![consumer("pkg-a", "react", "catalog:"), consumer("pkg-b", "lodash", "1.10")],
+    )
+    .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      instance(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "react in /dependencies of pkg-a",
+        "catalog:",
+      ),
+      ExpectedInstance {
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
+        dependency_name: "lodash",
+        id: "lodash in /dependencies of pkg-b",
+        actual: "1.10",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "react in /catalog of .yarnrc.yml",
+        "18",
+      ),
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "lodash",
+        "lodash in /catalog of .yarnrc.yml",
+        "1.10",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn yarnrc_with_a_byte_order_mark_is_read() {
+    let ctx = run_yarn("\u{feff}catalog:\n  react: ^18.3.1\n", vec![consumer("pkg-a", "react", "catalog:")]).await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      instance(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "react in /dependencies of pkg-a",
+        "catalog:",
+      ),
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "react in /catalog of .yarnrc.yml",
+        "^18.3.1",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn yarnrc_is_ignored_when_the_package_manager_is_not_yarn() {
+    for builder in [
+      TestBuilder::new().with_pnpm_package_manager(),
+      TestBuilder::new().with_npm_package_manager(),
+    ] {
+      let ctx = builder
+        .with_text_file(".yarnrc.yml", "catalog:\n  react: ^18.3.1\n")
+        .with_packages(vec![consumer("pkg-a", "react", "catalog:")])
+        .with_version_group(catalog_group())
+        .run()
+        .await;
+      assert!(
+        !ctx.instances.iter().any(|instance| instance.id.contains(".yarnrc.yml")),
+        "a .yarnrc.yml must only be read under Yarn"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn yarnrc_without_catalogs_behaves_as_no_yarnrc() {
+    let ctx = run_yarn("nodeLinker: node-modules\n", vec![consumer("pkg-a", "react", "catalog:")]).await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      instance(
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "react",
+        "react in /dependencies of pkg-a",
+        "catalog:",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn yarn_without_yarnrc_behaves_as_before() {
+    let ctx = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_packages(vec![consumer("pkg-a", "react", "catalog:")])
+      .with_version_group(catalog_group())
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      instance(
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "react",
+        "react in /dependencies of pkg-a",
+        "catalog:",
+      ),
+    ]);
+  }
+
+  fn react_consumers() -> Vec<serde_json::Value> {
+    vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^17.0.0"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
+    ]
+  }
+
+  fn react_consumers_in(
+    state_a: InstanceState,
+    expected_a: &'static str,
+    state_b: InstanceState,
+    expected_b: &'static str,
+  ) -> Vec<ExpectedInstance> {
+    vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      ExpectedInstance {
+        state: state_a,
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^17.0.0",
+        expected: Some(expected_a),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: state_b,
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-b",
+        actual: "^18.0.0",
+        expected: Some(expected_b),
+        overridden: None,
+        severity: None,
+      },
+    ]
+  }
+
+  fn missing(catalog_name: CatalogName) -> InstanceState {
+    InstanceState::fixable(MissingFromCatalog {
+      catalog_name,
+      winning_specifier: Specifier::new("^18.0.0"),
+    })
+  }
+
+  fn root_local() -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: "root",
+      id: "root in /version of root",
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  async fn run_react(package_manager_field: Option<&str>, yarnrc: Option<&str>) -> crate::context::Context {
+    let mut builder = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_packages(react_consumers())
+      .with_version_group(catalog_group());
+    if let Some(field) = package_manager_field {
+      builder = builder.with_package_manager_field(field);
+    }
+    if let Some(yarnrc) = yarnrc {
+      builder = builder.with_text_file(".yarnrc.yml", yarnrc);
+    }
+    builder.run().await
+  }
+
+  #[tokio::test]
+  async fn a_default_catalog_can_be_created_when_the_package_manager_is_yarn_4_10_or_later() {
+    for field in ["yarn@4.10.0", "yarn@4.10.0+sha512.0123abcd", "yarn@5.0.0"] {
+      for yarnrc in [
+        None,
+        Some("nodeLinker: node-modules\n"),
+        Some("nodeLinker: node-modules\ncatalog:\n"),
+        Some("nodeLinker: node-modules\ncatalog: ~\n"),
+      ] {
+        let ctx = run_react(Some(field), yarnrc).await;
+        let mut expected = vec![root_local()];
+        expected.extend(react_consumers_in(
+          missing(CatalogName::Default),
+          "catalog:",
+          missing(CatalogName::Default),
+          "catalog:",
+        ));
+        expect(&ctx).to_have_instances(expected);
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn a_default_catalog_can_be_created_when_the_yarnrc_has_a_catalog_key_and_no_package_manager_field() {
+    for yarnrc in ["catalog: {}\n", "catalogs: {}\n", "catalog:\n", "catalog: ~\n"] {
+      let ctx = run_react(None, Some(yarnrc)).await;
+      expect(&ctx).to_have_instances(react_consumers_in(
+        missing(CatalogName::Default),
+        "catalog:",
+        missing(CatalogName::Default),
+        "catalog:",
+      ));
+    }
+  }
+
+  #[tokio::test]
+  async fn no_default_catalog_can_be_created_when_yarn_is_older_than_4_10_or_cannot_be_told() {
+    let unsupported = [
+      Some("yarn@4.10.0-rc.1"),
+      Some("yarn@4.11.0-rc.1"),
+      Some("yarn@4.10.1-git.20240101.hash-abc"),
+      Some("yarn@4.9.4"),
+      Some("yarn@1.22.22"),
+      Some("yarn@5"),
+      Some("yarn@4.10"),
+      Some("yarn@not-a-version"),
+      Some("junk"),
+      Some(""),
+      None,
+    ];
+    for field in unsupported {
+      for yarnrc in [None, Some("nodeLinker: node-modules\n")] {
+        let ctx = run_react(field, yarnrc).await;
+        let mut expected = if field.is_some() { vec![root_local()] } else { vec![] };
+        expected.extend(react_consumers_in(
+          InstanceState::unfixable(CannotInferCatalogFile),
+          "^17.0.0",
+          InstanceState::unfixable(CannotInferCatalogFile),
+          "^18.0.0",
+        ));
+        expect(&ctx).to_have_instances(expected);
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn an_existing_catalog_proves_support_without_a_package_manager_field() {
+    let ctx = run_react(None, Some("catalog:\n  lodash: ^4.0.0\n")).await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      ExpectedInstance {
+        state: missing(CatalogName::Default),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^17.0.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: missing(CatalogName::Default),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-b",
+        actual: "^18.0.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "lodash",
+        "lodash in /catalog of .yarnrc.yml",
+        "^4.0.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_dependency_missing_from_the_only_named_catalog_is_missing_from_that_catalog() {
+    let ctx = run_react(None, Some("catalogs:\n  react17:\n    lodash: ^4.0.0\n")).await;
+    let named = || missing(CatalogName::Named("react17".to_string()));
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      ExpectedInstance {
+        state: named(),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^17.0.0",
+        expected: Some("catalog:react17"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: named(),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-b",
+        actual: "^18.0.0",
+        expected: Some("catalog:react17"),
+        overridden: None,
+        severity: None,
+      },
+      instance(
+        InstanceState::valid(IsCatalogDefinition),
+        "lodash",
+        "lodash in /catalogs/react17 of .yarnrc.yml",
+        "^4.0.0",
+      ),
+    ]);
   }
 }

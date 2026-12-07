@@ -1,6 +1,6 @@
 use {
   super::instance::{InstanceLine, file_link},
-  crate::{commands::ui, context::Context, instance::Instance, source::Source},
+  crate::{commands::ui, context::Context, instance::Instance},
 };
 
 /// How many of the most recent kinds of line of a dependency an instance is
@@ -33,17 +33,13 @@ struct KindOfLine<'a> {
 impl<'a> InstanceLines<'a> {
   pub fn new(ctx: &'a Context) -> Self {
     let without_ansi = ui::util::is_without_ansi(ctx);
-    let file_of = |source: &'a Source| match source {
-      Source::Package { file_idx, .. } => Some(ctx.disk.package_json_files[*file_idx].filepath.as_path()),
-      Source::PnpmYaml => None,
-    };
     Self {
       ctx,
       file_links: ctx
         .sources
         .all
         .iter()
-        .map(|source| file_link(without_ansi, &ctx.disk.cwd, file_of(source)))
+        .map(|source| file_link(without_ansi, &ctx.disk, source))
         .collect(),
       kinds: vec![],
     }

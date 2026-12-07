@@ -16,20 +16,29 @@ The default dependency types in syncpack are the ones defined by npm, pnpm, and 
 
 ## Catalog Names
 
-Catalog dependency types are added automatically when syncpack detects [pnpm catalogs](https://pnpm.io/catalogs) in `pnpm-workspace.yaml` or [Bun catalogs](https://bun.sh/docs/install/catalogs) in the root `package.json`.
+Catalog dependency types are added automatically when syncpack detects [pnpm catalogs](https://pnpm.io/catalogs) in `pnpm-workspace.yaml` or [Bun catalogs](https://bun.sh/docs/install/catalogs) in the root `package.json`, or [Yarn catalogs](https://yarnpkg.com/features/catalogs) (Yarn 4.10+) in the root `.yarnrc.yml`.
 
-| Name                 | Source                                  | When                                 |
-| :------------------- | :-------------------------------------- | :----------------------------------- |
-| `pnpmCatalog`        | `pnpm-workspace.yaml` `catalog`         | the pnpm default catalog has entries |
-| `pnpmCatalog:<name>` | `pnpm-workspace.yaml` `catalogs.<name>` | one per named pnpm catalog           |
-| `bunCatalog`         | root `package.json` `catalog`           | the Bun default catalog is present   |
-| `bunCatalog:<name>`  | root `package.json` `catalogs.<name>`   | one per named Bun catalog            |
+| Name                 | Source                                  | When                                   |
+| :------------------- | :-------------------------------------- | :------------------------------------- |
+| `pnpmCatalog`        | `pnpm-workspace.yaml` `catalog`         | the pnpm default catalog has entries   |
+| `pnpmCatalog:<name>` | `pnpm-workspace.yaml` `catalogs.<name>` | one per named pnpm catalog             |
+| `bunCatalog`         | root `package.json` `catalog`           | the Bun default catalog is present     |
+| `bunCatalog:<name>`  | root `package.json` `catalogs.<name>`   | one per named Bun catalog              |
+| `yarnCatalog`        | root `.yarnrc.yml` `catalog`            | the Yarn top-level catalog has entries |
+| `yarnCatalog:<name>` | root `.yarnrc.yml` `catalogs.<name>`    | one per named Yarn catalog             |
 
 Bun also recognises `workspaces.catalog` and `workspaces.catalogs.<name>`. These names work everywhere a dependency type is accepted.
+
+In a Yarn project (detected from `yarn.lock`), syncpack reads the root `.yarnrc.yml` only, not parent or home rc files or `YARN_RC_FILENAME`. Versions are read as written, so `react: 18` is `18`. YAML aliases are resolved, as Yarn resolves them.
+
+In Yarn, `catalog:` means the top-level `catalog` and `catalog:<name>` means `catalogs.<name>`. That includes `catalog:default`, which means `catalogs.default`. In pnpm, `catalog:default` means the default catalog.
+
+If `.yarnrc.yml` is not valid YAML or UTF-8, repeats a key, or has a `catalog` or `catalogs` which does not map names to versions, every command stops with an error naming the file, line and column. The file is never quoted, as it can hold auth tokens. Yarn accepts repeated keys (last wins); syncpack does not, so fix the file.
 
 ```bash frame="none"
 syncpack lint --dependency-types pnpmCatalog
 syncpack list --dependency-types 'pnpmCatalog:react18'
+syncpack list --dependency-types yarnCatalog
 ```
 
 ## pnpm Override Keys

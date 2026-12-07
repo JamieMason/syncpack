@@ -26,6 +26,7 @@ fn empty_disk() -> Disk {
     package_manager: None,
     pnpm_workspace: None,
     yarn_flavour: None,
+    yarnrc: None,
   }
 }
 
@@ -36,7 +37,7 @@ fn dep_types_returns_pnpm_dep_types_for_yaml() {
   let yaml = "catalog:\n  react: ^18.0.0\ncatalogs:\n  legacy:\n    react: ^17.0.0\n";
   disk.pnpm_workspace = parse_yaml_file(yaml.to_string(), PathBuf::from("/test/pnpm-workspace.yaml"));
 
-  let dep_types = CatalogStrategy::of(disk.package_manager)
+  let dep_types = CatalogStrategy::of(&disk)
     .dep_types(&disk)
     .expect("pnpm catalog discovery must not error");
   let names: Vec<&str> = dep_types.iter().map(|dt| dt.name.as_str()).collect();
@@ -62,7 +63,7 @@ fn dep_types_returns_bun_dep_types_for_root() {
   disk.package_json_files.push(root);
   disk.package_json_root_idx = Some(0);
 
-  let dep_types = CatalogStrategy::of(disk.package_manager)
+  let dep_types = CatalogStrategy::of(&disk)
     .dep_types(&disk)
     .expect("bun catalog discovery must not error");
   let names: Vec<&str> = dep_types.iter().map(|dt| dt.name.as_str()).collect();
@@ -78,9 +79,7 @@ fn dep_types_returns_bun_dep_types_for_root() {
 #[test]
 fn dep_types_returns_empty_for_no_catalogs() {
   let disk = empty_disk();
-  let dep_types = CatalogStrategy::of(disk.package_manager)
-    .dep_types(&disk)
-    .expect("no catalogs must not error");
+  let dep_types = CatalogStrategy::of(&disk).dep_types(&disk).expect("no catalogs must not error");
   assert!(dep_types.is_empty(), "no PM + no files → empty dep types");
 }
 
@@ -98,7 +97,7 @@ fn dep_types_errors_on_bun_dual_path() {
   disk.package_json_files.push(root);
   disk.package_json_root_idx = Some(0);
 
-  let err = CatalogStrategy::of(disk.package_manager).dep_types(&disk).unwrap_err();
+  let err = CatalogStrategy::of(&disk).dep_types(&disk).unwrap_err();
   assert!(matches!(err, SyncpackError::BunDualCatalogPath));
 }
 
@@ -119,7 +118,7 @@ fn dep_types_picks_top_when_workspaces_present_but_empty() {
   disk.package_json_files.push(root);
   disk.package_json_root_idx = Some(0);
 
-  let dep_types = CatalogStrategy::of(disk.package_manager)
+  let dep_types = CatalogStrategy::of(&disk)
     .dep_types(&disk)
     .expect("must discover top-level catalog");
   assert_eq!(dep_types.len(), 1, "exactly one top-level bun catalog dep type expected");
@@ -146,7 +145,7 @@ fn pnpm_disk(yaml: &str) -> Disk {
 }
 
 fn names_and_paths(disk: &Disk) -> Vec<(String, String)> {
-  CatalogStrategy::of(disk.package_manager)
+  CatalogStrategy::of(disk)
     .dep_types(disk)
     .expect("catalog discovery must not error")
     .into_iter()
@@ -644,12 +643,17 @@ fn pnpm_or_bun_catalog_name_treats_a_catalog_called_default_as_the_default_catal
 
 #[test]
 fn of_maps_each_package_manager_to_its_strategy() {
-  assert_eq!(CatalogStrategy::of(Some(PackageManager::Pnpm)), CatalogStrategy::Pnpm);
-  assert_eq!(CatalogStrategy::of(Some(PackageManager::Bun)), CatalogStrategy::Bun);
-  assert_eq!(CatalogStrategy::of(Some(PackageManager::Npm)), CatalogStrategy::None);
-  assert_eq!(CatalogStrategy::of(Some(PackageManager::Yarn)), CatalogStrategy::None);
-  assert_eq!(CatalogStrategy::of(Some(PackageManager::Unknown)), CatalogStrategy::None);
-  assert_eq!(CatalogStrategy::of(None), CatalogStrategy::None);
+  let of = |package_manager: Option<PackageManager>| {
+    let mut disk = bun_disk(json!({"name": "root"}));
+    disk.package_manager = package_manager;
+    CatalogStrategy::of(&disk)
+  };
+  assert_eq!(of(Some(PackageManager::Pnpm)), CatalogStrategy::Pnpm);
+  assert_eq!(of(Some(PackageManager::Bun)), CatalogStrategy::Bun);
+  assert_eq!(of(Some(PackageManager::Npm)), CatalogStrategy::None);
+  assert_eq!(of(Some(PackageManager::Yarn)), CatalogStrategy::Yarn { can_create_default: false });
+  assert_eq!(of(Some(PackageManager::Unknown)), CatalogStrategy::None);
+  assert_eq!(of(None), CatalogStrategy::None);
 }
 
 #[test]
@@ -688,4 +692,65 @@ fn bun_define_reports_nothing_written_when_there_is_no_root_package_json() {
   let wrote = CatalogStrategy::Bun.define(&mut disk, &CatalogName::Default, "zod", &Specifier::new("^3.0.0"));
   assert!(!wrote, "no root package.json exists to hold the catalog");
   assert!(disk.package_json_files.is_empty());
+}
+
+mod yarn {
+  use super::*;
+
+  const YARNRC: &str = "catalog:\n  react: ^18.3.1\ncatalogs:\n  react17:\n    react: ^17.0.2\n";
+
+  async fn ids_with_dependency_types(types: &str) -> Vec<String> {
+    let ctx = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_text_file(".yarnrc.yml", YARNRC)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_flag("--dependency-types")
+      .with_flag(types)
+      .run()
+      .await;
+    ctx.instances.iter().map(|instance| instance.id.clone()).collect()
+  }
+
+  #[tokio::test]
+  async fn catalog_definitions_are_emitted_as_yarn_catalog_dependency_types() {
+    let ctx = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_text_file(".yarnrc.yml", YARNRC)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .run()
+      .await;
+    let mut types: Vec<(String, String)> = ctx
+      .instances
+      .iter()
+      .filter(|instance| instance.id.contains(".yarnrc.yml"))
+      .map(|instance| {
+        let dep_type = &instance.descriptor.dependency_type;
+        (dep_type.name.clone(), dep_type.path.clone())
+      })
+      .collect();
+    types.sort();
+    assert_eq!(
+      types,
+      vec![
+        ("yarnCatalog".to_string(), "/catalog".to_string()),
+        ("yarnCatalog:react17".to_string(), "/catalogs/react17".to_string()),
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn dependency_types_filter_selects_the_default_yarn_catalog() {
+    assert_eq!(
+      ids_with_dependency_types("yarnCatalog").await,
+      vec!["react in /catalog of .yarnrc.yml"]
+    );
+  }
+
+  #[tokio::test]
+  async fn dependency_types_filter_selects_a_named_yarn_catalog() {
+    assert_eq!(
+      ids_with_dependency_types("yarnCatalog:react17").await,
+      vec!["react in /catalogs/react17 of .yarnrc.yml"]
+    );
+  }
 }

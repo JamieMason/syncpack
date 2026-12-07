@@ -52,7 +52,7 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   let package_files = disk.find_package_files(io, &source_patterns);
   let file_paths = package_files.paths;
   disk.add_package_files(package_files.reads);
-  let dep_types = CatalogStrategy::of(disk.package_manager).dep_types(&disk)?;
+  let dep_types = CatalogStrategy::of(&disk).dep_types(&disk)?;
   let sources = Sources::from_disk(&disk, &file_paths);
   Context::create(config, disk, sources, dep_types)
     .map(|ctx| Context {

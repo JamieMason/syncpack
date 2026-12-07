@@ -20,7 +20,7 @@ pub use read_instances::InstancesRead;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SourceIdx(pub usize);
 
-/// Owned arena of every `Source` (package.json + pnpm yaml) in the project.
+/// Owned arena of every `Source` (package.json, pnpm yaml and yarnrc) in the project.
 ///
 /// `Source::Package` carries an index into `disk.package_json_files`;
 /// reads/writes route through the Disk. `user_source_indices` lists the slots
@@ -40,6 +40,9 @@ pub struct Sources {
   /// parse-time yaml. `None` if no yaml exists at parse time. Auto-created
   /// yaml at fix-time is invisible to sources — it lives only on Disk.
   pub pnpm_yaml_source_idx: Option<usize>,
+  /// Slot in `all` holding `Source::YarnRc`, as `pnpm_yaml_source_idx` does
+  /// for the pnpm yaml.
+  pub yarnrc_source_idx: Option<usize>,
 }
 
 impl Sources {
@@ -48,6 +51,7 @@ impl Sources {
       all: vec![],
       user_source_indices: vec![],
       pnpm_yaml_source_idx: None,
+      yarnrc_source_idx: None,
     }
   }
 
@@ -55,10 +59,10 @@ impl Sources {
   /// Each file becomes one `Source::Package { file_idx, name,
   /// formatting_mismatches: [] }`. `user_source_indices` is computed by
   /// matching each file's `filepath` against the user-pattern-filtered
-  /// `file_paths`. Appends `Source::PnpmYaml` at the tail when
-  /// `disk.pnpm_workspace` is `Some`.
+  /// `file_paths`. Appends `Source::PnpmYaml` and `Source::YarnRc` at the
+  /// tail when `disk.pnpm_workspace` and `disk.yarnrc` are `Some`.
   pub fn from_disk(disk: &Disk, file_paths: &[PathBuf]) -> Self {
-    let mut all: Vec<Source> = Vec::with_capacity(disk.package_json_files.len() + 1);
+    let mut all: Vec<Source> = Vec::with_capacity(disk.package_json_files.len() + 2);
     let mut user_source_indices: Vec<usize> = Vec::new();
     // A set, so that matching every file against every path is not quadratic
     let file_paths: HashSet<&Path> = file_paths.iter().map(PathBuf::as_path).collect();
@@ -78,19 +82,25 @@ impl Sources {
       pnpm_yaml_source_idx = Some(all.len());
       all.push(Source::PnpmYaml);
     }
+    let mut yarnrc_source_idx = None;
+    if disk.yarnrc.is_some() {
+      yarnrc_source_idx = Some(all.len());
+      all.push(Source::YarnRc);
+    }
     Self {
       all,
       user_source_indices,
       pnpm_yaml_source_idx,
+      yarnrc_source_idx,
     }
   }
 
-  /// Iterate the package.json sources only. Pnpm yaml is excluded.
+  /// Iterate the package.json sources only. Yaml files are excluded.
   /// Used by `format`, `find_package`, name lookups.
   pub fn packages_iter(&self) -> impl Iterator<Item = (SourceIdx, &Source)> {
     self.all.iter().enumerate().filter_map(|(i, s)| match s {
       Source::Package { .. } => Some((SourceIdx(i), s)),
-      Source::PnpmYaml => None,
+      Source::PnpmYaml | Source::YarnRc => None,
     })
   }
 

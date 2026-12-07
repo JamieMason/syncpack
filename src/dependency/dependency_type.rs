@@ -76,6 +76,7 @@ impl DependencyType {
       && match self.source {
         SourceKind::PnpmWorkspace => self.path == "/overrides",
         SourceKind::PackageJson => self.path == "/pnpm/overrides",
+        SourceKind::YarnRc => false,
       }
   }
 

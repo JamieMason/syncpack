@@ -332,3 +332,51 @@ fn json_key_equals_dependency_for_ordinary_dependencies() {
     assert_eq!(key, &line["dependency"], "{line}");
   }
 }
+
+// — a .yarnrc.yml catalog definition —
+
+/// A Yarn project on the real disk whose `.yarnrc.yml` defines `react` in the default catalog, with a version
+/// group which bans it so that the definition is reported.
+struct YarnProject(PathBuf);
+
+impl YarnProject {
+  fn new(name: &str) -> Self {
+    let root = std::env::temp_dir().join(format!("syncpack-json-reporter-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&root).expect("create project dir");
+    std::fs::write(root.join("package.json"), r#"{"name":"root","version":"0.0.0"}"#).expect("write package.json");
+    std::fs::write(root.join("yarn.lock"), "").expect("write yarn.lock");
+    std::fs::write(root.join(".yarnrc.yml"), "catalog:\n  react: ^18.3.1\n").expect("write .yarnrc.yml");
+    std::fs::write(
+      root.join(".syncpackrc"),
+      r#"{"versionGroups":[{"dependencies":["react"],"dependencyTypes":["yarnCatalog"],"isBanned":true}]}"#,
+    )
+    .expect("write .syncpackrc");
+    Self(root)
+  }
+}
+
+impl Drop for YarnProject {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_dir_all(&self.0);
+  }
+}
+
+#[test]
+fn fix_json_reports_a_yarnrc_definition_with_the_yarnrc_as_its_package() {
+  let project = YarnProject::new("yarnrc-package");
+  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
+    .args(["fix", "--dry-run", "--reporter", "json"])
+    .current_dir(&project.0)
+    .output()
+    .expect("failed to run syncpack");
+  let stdout = String::from_utf8(output.stdout).unwrap();
+  let stderr = String::from_utf8(output.stderr).unwrap();
+  let lines = parse_ndjson_lines(&stdout);
+  let react = lines
+    .iter()
+    .find(|line| line["dependency"] == "react")
+    .unwrap_or_else(|| panic!("expected a line for the react definition\nstdout: {stdout}\nstderr: {stderr}"));
+  assert_eq!(react["package"], ".yarnrc.yml");
+  assert_eq!(react["dependencyType"], "yarnCatalog");
+  assert_eq!(react["property"], serde_json::json!(["catalog"]));
+}

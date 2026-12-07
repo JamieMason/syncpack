@@ -1,7 +1,7 @@
 ---
 title: CannotInferCatalogFile
 status: unfixable
-description: Syncpack cannot infer where to create a catalog because the project does not use pnpm or Bun
+description: Syncpack cannot infer where to create a catalog because the package manager has no catalog file to write to
 ---
 
 import SeverityUnfixable from "@partials/severity/unfixable.mdx";
@@ -10,8 +10,10 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 
 - ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group
 - ✓ Project has 0 catalogs
-- ✘ Neither `packageManager` nor a lock file shows the project uses pnpm or Bun (npm, yarn, or unknown package manager)
-- ? Cannot infer whether to create `pnpm-workspace.yaml` or root `package.json` `/catalog`
+- ✘ Neither `packageManager` nor a lock file shows the project uses pnpm, Bun or Yarn (npm or unknown package manager), or a Yarn project which is not known to use Yarn 4.10.0 or later (Yarn classic, Berry before 4.10, or no `packageManager` and no `catalog` or `catalogs` key in `.yarnrc.yml`), or a Bun project with no root package.json
+- ? Cannot infer whether to create `pnpm-workspace.yaml`, root `package.json` `/catalog` or `.yarnrc.yml` `catalog`
+
+Nothing is written.
 
 ## Severity
 

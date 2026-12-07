@@ -43,6 +43,8 @@ pub struct Disk {
   pub package_manager: Option<PackageManager>,
   pub pnpm_workspace: Option<YamlFile>,
   pub yarn_flavour: Option<YarnFlavour>,
+  /// Only the root `.yarnrc.yml` of a Yarn project, not those of parent or home directories.
+  pub yarnrc: Option<YamlFile>,
 }
 
 impl Disk {
@@ -60,6 +62,11 @@ impl Disk {
       None
     };
     let yarn_flavour = (package_manager == Some(PackageManager::Yarn)).then(|| YarnFlavour::detect(io, directory, root_contents));
+    let yarnrc = if let Some(PackageManager::Yarn) = package_manager {
+      read_yarnrc(io, directory)?
+    } else {
+      None
+    };
 
     let mut package_json_files = Vec::new();
     let mut package_json_root_idx = None;
@@ -76,6 +83,7 @@ impl Disk {
       package_manager,
       pnpm_workspace,
       yarn_flavour,
+      yarnrc,
     })
   }
 
@@ -84,25 +92,20 @@ impl Disk {
     self.package_json_root_idx.and_then(|i| self.package_json_files.get(i))
   }
 
-  /// Write every dirty package.json and the pnpm workspace yaml, if any.
-  /// A failed write does not stop the others; `Err` lists every file which
-  /// could not be written. A pnpm workspace yaml which cannot be rendered
-  /// stops every write, as package.json files may point at its catalogs.
+  /// Write every dirty yaml file, then every dirty package.json. A failed
+  /// package.json write does not stop the others; `Err` lists every file
+  /// which could not be written. A yaml file which cannot be rendered or
+  /// written stops every package.json write, as they may point at its
+  /// catalogs.
   pub fn write_dirty<D: DiskIo>(&mut self, io: &D, indent: Option<&str>) -> Result<(), WriteErrors> {
-    let rendered = self.render_dirty_pnpm_workspace().map_err(|error| WriteErrors(vec![error]))?;
-    let mut errors = self.write_dirty_package_jsons(io, indent);
-    errors.extend(self.write_dirty_pnpm_workspace(io, indent, rendered));
-    if errors.is_empty() { Ok(()) } else { Err(WriteErrors(errors)) }
-  }
-
-  fn render_dirty_pnpm_workspace(&self) -> Result<Option<Vec<u8>>, WriteError> {
-    match self.pnpm_workspace.as_ref().filter(|yaml| yaml.dirty) {
-      Some(yaml) => render_yaml_bytes(yaml).map(Some).map_err(|error| WriteError {
-        path: yaml.filepath.clone(),
-        error,
-      }),
-      None => Ok(None),
+    let rendered =
+      render_dirty_yaml_files([self.pnpm_workspace.as_mut(), self.yarnrc.as_mut()]).map_err(|error| WriteErrors(vec![error]))?;
+    let yaml_errors = Self::write_dirty_yaml_files(rendered, io, indent);
+    if !yaml_errors.is_empty() {
+      return Err(WriteErrors(yaml_errors));
     }
+    let errors = Self::write_dirty_package_jsons(&mut self.package_json_files, io, indent);
+    if errors.is_empty() { Ok(()) } else { Err(WriteErrors(errors)) }
   }
 
   /// Write every dirty package.json and return the files which could not be
@@ -110,13 +113,13 @@ impl Disk {
   ///
   /// Serialising and writing one package.json has nothing to do with any
   /// other, so the dirty ones are written on several threads.
-  fn write_dirty_package_jsons<D: DiskIo>(&mut self, io: &D, indent: Option<&str>) -> Vec<WriteError> {
-    let dirty_files: Vec<&File<JsonValue>> = self.package_json_files.iter().filter(|file| file.dirty).collect();
+  fn write_dirty_package_jsons<D: DiskIo>(package_json_files: &mut [File<JsonValue>], io: &D, indent: Option<&str>) -> Vec<WriteError> {
+    let dirty_files: Vec<&File<JsonValue>> = package_json_files.iter().filter(|file| file.dirty).collect();
     let results = par_map_on(WRITE_THREADS, &dirty_files, MIN_FILES_PER_THREAD, |file| {
       send_json_file(file, io, indent)
     });
     let mut errors: Vec<WriteError> = Vec::new();
-    for (file, result) in self.package_json_files.iter_mut().filter(|file| file.dirty).zip(results) {
+    for (file, result) in package_json_files.iter_mut().filter(|file| file.dirty).zip(results) {
       match result {
         Ok(()) => file.dirty = false,
         Err(error) => errors.push(WriteError {
@@ -128,15 +131,17 @@ impl Disk {
     errors
   }
 
-  /// Write the `rendered` pnpm workspace yaml, if it has changed, and return
-  /// it if it could not be written.
-  fn write_dirty_pnpm_workspace<D: DiskIo>(&mut self, io: &D, indent: Option<&str>, rendered: Option<Vec<u8>>) -> Option<WriteError> {
-    let yaml = self.pnpm_workspace.as_mut()?;
-    let bytes = rendered?;
-    write_rendered_yaml_file(yaml, io, indent, &bytes).err().map(|error| WriteError {
-      path: yaml.filepath.clone(),
-      error,
-    })
+  /// Write each rendered yaml file and return the files which could not be written.
+  fn write_dirty_yaml_files<D: DiskIo>(rendered: Vec<(&mut YamlFile, Vec<u8>)>, io: &D, indent: Option<&str>) -> Vec<WriteError> {
+    rendered
+      .into_iter()
+      .filter_map(|(yaml, bytes)| {
+        write_rendered_yaml_file(yaml, io, indent, &bytes).err().map(|error| WriteError {
+          path: yaml.filepath.clone(),
+          error,
+        })
+      })
+      .collect()
   }
 
   /// Find the package.json files matching the source `patterns`, and read
@@ -182,6 +187,51 @@ impl Disk {
       }
     }
   }
+}
+
+/// The root `.yarnrc.yml`, if there is one, once its catalogs are known to be
+/// readable.
+fn read_yarnrc<T: DiskIo>(io: &T, directory: &Path) -> Result<Option<YamlFile>, DiskIoError> {
+  io.read_yaml_file(&directory.join(".yarnrc.yml"))
+    .transpose()
+    .map_err(yarnrc_unreadable)
+    .and_then(|yarnrc| yarnrc.map(|file| yarn_catalogs_view(&file).map(|_| file)).transpose())
+}
+
+/// Names the file but never quotes it, as yaml errors quote keys and values
+/// and the file may hold a token.
+fn yarnrc_unreadable(error: DiskIoError) -> DiskIoError {
+  match error {
+    DiskIoError::YamlParse(error) => DiskIoError::YarnrcUnreadable {
+      problem: ".yarnrc.yml is not valid YAML".to_string(),
+      at: location(&error),
+    },
+    DiskIoError::FileRead(error) if error.kind() == std::io::ErrorKind::InvalidData => DiskIoError::YarnrcUnreadable {
+      problem: ".yarnrc.yml is not valid UTF-8".to_string(),
+      at: String::new(),
+    },
+    DiskIoError::FileRead(error) => DiskIoError::YarnrcUnreadable {
+      problem: format!(".yarnrc.yml could not be read: {error}"),
+      at: String::new(),
+    },
+    other => other,
+  }
+}
+
+fn render_dirty_yaml_files(yaml_files: [Option<&mut YamlFile>; 2]) -> Result<Vec<(&mut YamlFile, Vec<u8>)>, WriteError> {
+  yaml_files
+    .into_iter()
+    .flatten()
+    .filter(|yaml| yaml.dirty)
+    .map(|yaml| {
+      render_yaml_bytes(yaml)
+        .map_err(|error| WriteError {
+          path: yaml.filepath.clone(),
+          error,
+        })
+        .map(|bytes| (yaml, bytes))
+    })
+    .collect()
 }
 
 /// Threads used to write files. Writing is held back by the file system:

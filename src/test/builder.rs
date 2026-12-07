@@ -55,6 +55,8 @@ pub struct TestBuilder {
   packages: Vec<Value>,
   manifests_at: Vec<(String, Value)>,
   pnpm_yaml: Option<String>,
+  yarnrc_yaml: Option<String>,
+  package_manager_field: Option<String>,
   bun_root: Option<Value>,
   registry_updates: Option<Value>,
   registry_times: BTreeMap<String, HashMap<String, String>>,
@@ -72,6 +74,7 @@ pub struct TestBuilder {
   without_registry_client: bool,
   text_files: Vec<(PathBuf, String)>,
   unreadable_files: Vec<PathBuf>,
+  unwritable_files: Vec<PathBuf>,
   cli_flags: Vec<String>,
 }
 
@@ -94,6 +97,8 @@ impl TestBuilder {
       packages: vec![],
       manifests_at: vec![],
       pnpm_yaml: None,
+      yarnrc_yaml: None,
+      package_manager_field: None,
       bun_root: None,
       registry_updates: None,
       registry_times: BTreeMap::new(),
@@ -111,6 +116,7 @@ impl TestBuilder {
       without_registry_client: false,
       text_files: vec![],
       unreadable_files: vec![],
+      unwritable_files: vec![],
       cli_flags: vec![],
     }
   }
@@ -131,6 +137,23 @@ impl TestBuilder {
     if self.package_manager.is_none() {
       self.package_manager = Some(PackageManager::Pnpm);
     }
+    self
+  }
+
+  /// Inject the root `.yarnrc.yml`. Implies `with_yarn_package_manager()` so
+  /// discovery actually runs, and Yarn Berry as the file does when detected.
+  pub fn with_yarn_catalogs(mut self, yaml_content: &str) -> Self {
+    self.yarnrc_yaml = Some(yaml_content.to_string());
+    if self.package_manager.is_none() {
+      self.package_manager = Some(PackageManager::Yarn);
+    }
+    self
+  }
+
+  /// Give the project a root package.json whose `packageManager` field is
+  /// `value`, such as `yarn@4.10.0`. Only the `run*` methods read it.
+  pub fn with_package_manager_field(mut self, value: &str) -> Self {
+    self.package_manager_field = Some(value.to_string());
     self
   }
 
@@ -304,6 +327,12 @@ impl TestBuilder {
     self
   }
 
+  /// Make writing `path` fail, as if the file exists but is read-only.
+  pub fn with_unwritable_file(mut self, path: impl AsRef<Path>) -> Self {
+    self.unwritable_files.push(path.as_ref().to_path_buf());
+    self
+  }
+
   /// Run `syncpack` with no registry client, as `main` does for every
   /// subcommand but `update`.
   pub fn without_registry_client(mut self) -> Self {
@@ -395,10 +424,20 @@ impl TestBuilder {
       disk.add_json(path, json);
     }
 
-    // Synthetic Bun root + bun.lock to trigger PM=Bun + catalog discovery.
-    if let Some(ref root) = self.bun_root {
-      disk.add_json("package.json", root);
-      disk.add_file("bun.lock", "{}".to_string());
+    // Synthetic root package.json, plus bun.lock for a Bun root to trigger PM=Bun + catalog discovery.
+    if self.bun_root.is_some() || self.package_manager_field.is_some() {
+      let mut root = self.bun_root.clone().unwrap_or_else(|| json!({"name": "root", "version": "0.0.0"}));
+      if let Some(ref field) = self.package_manager_field {
+        root["packageManager"] = json!(field);
+      }
+      disk.add_json("package.json", &root);
+      if self.bun_root.is_some() {
+        disk.add_file("bun.lock", "{}".to_string());
+      }
+    }
+
+    if let Some(ref yaml) = self.yarnrc_yaml {
+      disk.add_file(".yarnrc.yml", yaml.clone());
     }
 
     // Synthetic pnpm-workspace.yaml + pnpm-lock.yaml to trigger PM=Pnpm + discovery.
@@ -425,6 +464,9 @@ impl TestBuilder {
     }
     for path in &self.unreadable_files {
       disk.fail_read_at(&path.to_string_lossy());
+    }
+    for path in &self.unwritable_files {
+      disk.fail_write_at(&path.to_string_lossy());
     }
 
     // Add .syncpackrc if config has custom settings
@@ -497,7 +539,7 @@ impl TestBuilder {
         UpdateTarget::Patch => config.cli.target = UpdateTarget::Patch,
       }
     }
-    let dep_types = CatalogStrategy::of(disk.package_manager).dep_types(&disk).unwrap_or_default();
+    let dep_types = CatalogStrategy::of(&disk).dep_types(&disk).unwrap_or_default();
     Context::create(config, disk, sources, dep_types)
   }
 
@@ -515,7 +557,7 @@ impl TestBuilder {
     let mut config = mock::config_from_mock(self.build_config());
     let disk = self.build_disk();
     let sources = build_sources(&disk);
-    let dep_types = CatalogStrategy::of(disk.package_manager).dep_types(&disk).unwrap_or_default();
+    let dep_types = CatalogStrategy::of(&disk).dep_types(&disk).unwrap_or_default();
 
     if let Some(target) = self.update_target {
       match target {
@@ -578,6 +620,10 @@ impl TestBuilder {
       .pnpm_yaml
       .as_ref()
       .and_then(|raw| parse_yaml_file(raw.clone(), PathBuf::from("/test/pnpm-workspace.yaml")));
+    let yarnrc = self
+      .yarnrc_yaml
+      .as_ref()
+      .and_then(|raw| parse_yaml_file(raw.clone(), PathBuf::from("/test/.yarnrc.yml")));
     Disk {
       cwd,
       lerna_json: None,
@@ -585,11 +631,12 @@ impl TestBuilder {
       package_json_root_idx,
       package_manager: self.package_manager,
       pnpm_workspace,
-      yarn_flavour: match (self.package_manager, self.yarn_berry) {
+      yarn_flavour: match (self.package_manager, self.yarn_berry || self.yarnrc_yaml.is_some()) {
         (Some(PackageManager::Yarn), true) => Some(YarnFlavour::Berry),
         (Some(PackageManager::Yarn), false) => Some(YarnFlavour::Classic),
         _ => None,
       },
+      yarnrc,
     }
   }
 }

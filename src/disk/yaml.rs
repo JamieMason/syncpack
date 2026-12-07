@@ -3,8 +3,12 @@
 
 use {
   super::{DetectedFormatting, DiskIoError, detect_formatting},
-  serde_json::Value as JsonValue,
-  std::path::PathBuf,
+  serde::{
+    Deserialize, Deserializer,
+    de::{MapAccess, Visitor},
+  },
+  serde_json::{Map as JsonMap, Value as JsonValue},
+  std::{fmt, marker::PhantomData, path::PathBuf},
   yaml_serde::{Mapping, Value as YamlValue},
 };
 
@@ -18,7 +22,6 @@ pub use {edit::*, write::*};
 /// catalog name scans, etc.) hit the parsed `yaml_serde::Value` while
 /// writes replay `patches` against the original `raw` text via the
 /// `yamlpatch` crate so comments / blank lines / indent are preserved.
-#[derive(Debug)]
 pub struct YamlFile {
   pub filepath: PathBuf,
   pub formatting: DetectedFormatting,
@@ -29,6 +32,16 @@ pub struct YamlFile {
   pub patches: Vec<PendingYamlOp>,
   /// `true` once `contents` has been mutated and not yet written to disk.
   pub dirty: bool,
+}
+
+/// Leaves out the text of the file, which may hold a token.
+impl fmt::Debug for YamlFile {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.debug_struct("YamlFile")
+      .field("filepath", &self.filepath)
+      .field("dirty", &self.dirty)
+      .finish_non_exhaustive()
+  }
 }
 
 #[cfg(test)]
@@ -92,7 +105,7 @@ pub(in crate::disk) fn parse_contents(raw: &str) -> Result<YamlValue, yaml_serde
 const BYTE_ORDER_MARK: &str = "\u{feff}";
 
 /// Split `text` into its byte order mark, if any, and the text after it.
-pub(in crate::disk) fn without_byte_order_mark(text: &str) -> (&str, &str) {
+pub(crate) fn without_byte_order_mark(text: &str) -> (&str, &str) {
   text
     .strip_prefix(BYTE_ORDER_MARK)
     .map_or(("", text), |body| (BYTE_ORDER_MARK, body))
@@ -119,6 +132,74 @@ pub fn empty_yaml_file(filepath: PathBuf) -> YamlFile {
 /// materialise once per pass and reuse via `.as_ref()`.
 pub fn json_view(file: &YamlFile) -> JsonValue {
   yaml_to_json(&file.contents)
+}
+
+/// The `catalog` and `catalogs` of a `.yarnrc.yml` as JSON, read as Yarn
+/// reads them: every value is its text, so `18` is `"18"` and `1.10` is
+/// `"1.10"`. Never quotes the file in an error, as it may hold a token.
+pub fn yarn_catalogs_view(file: &YamlFile) -> Result<JsonValue, DiskIoError> {
+  yaml_serde::from_str::<Option<YarnCatalogs>>(without_byte_order_mark(&file.raw).1)
+    .map(|catalogs| {
+      let YarnCatalogs { catalog, catalogs } = catalogs.unwrap_or_default();
+      let mut view = JsonMap::new();
+      if let Some(catalog) = catalog {
+        view.insert("catalog".to_string(), catalog.into());
+      }
+      if let Some(catalogs) = catalogs {
+        view.insert("catalogs".to_string(), catalogs.into());
+      }
+      JsonValue::Object(view)
+    })
+    .map_err(|error| DiskIoError::YarnrcUnreadable {
+      problem: "The catalog and catalogs settings of .yarnrc.yml must map names to versions".to_string(),
+      at: location(&error),
+    })
+}
+
+/// Where in the file a yaml error is, if known, as ` at line 1, column 2`.
+pub(in crate::disk) fn location(error: &yaml_serde::Error) -> String {
+  error
+    .location()
+    .map(|at| format!(" at line {}, column {}", at.line(), at.column()))
+    .unwrap_or_default()
+}
+
+#[derive(Default, Deserialize)]
+struct YarnCatalogs {
+  catalog: Option<TextMap<String>>,
+  catalogs: Option<TextMap<Option<TextMap<String>>>>,
+}
+
+/// A mapping in file order, each value read as a `V` and held as JSON.
+struct TextMap<V>(JsonMap<String, JsonValue>, PhantomData<V>);
+
+impl<V> From<TextMap<V>> for JsonValue {
+  fn from(map: TextMap<V>) -> Self {
+    JsonValue::Object(map.0)
+  }
+}
+
+impl<'de, V: Deserialize<'de> + Into<JsonValue>> Deserialize<'de> for TextMap<V> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    deserializer.deserialize_map(TextMapVisitor(PhantomData))
+  }
+}
+
+struct TextMapVisitor<V>(PhantomData<V>);
+
+impl<'de, V: Deserialize<'de> + Into<JsonValue>> Visitor<'de> for TextMapVisitor<V> {
+  type Value = TextMap<V>;
+
+  fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+    formatter.write_str("a map")
+  }
+
+  fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+    std::iter::from_fn(|| entries.next_entry::<String, V>().transpose())
+      .map(|entry| entry.map(|(key, value)| (key, value.into())))
+      .collect::<Result<JsonMap<_, _>, _>>()
+      .map(|map| TextMap(map, PhantomData))
+  }
 }
 
 /// Convert a `yaml_serde::Value` into a `serde_json::Value` for JSON pointer

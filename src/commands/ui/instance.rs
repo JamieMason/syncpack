@@ -2,13 +2,13 @@ use {
   crate::{
     commands::ui,
     context::Context,
+    disk::Disk,
     instance::{Instance, InstanceState, InvalidInstance, Severity, ValidInstance},
     logger::{self, info_line},
     source::Source,
   },
   colored::*,
   log::error,
-  std::path::Path,
 };
 
 pub fn print(ctx: &Context, instance: &Instance) {
@@ -16,7 +16,7 @@ pub fn print(ctx: &Context, instance: &Instance) {
     Some(line) => info_line!("{}", line.render()),
     None => {
       let line = InstanceLine::of_kind(ctx, instance, Kind::Valid);
-      let location = line.location(&file_link(line.without_ansi, line.cwd, line.file));
+      let location = line.location(&file_link(line.without_ansi, line.disk, line.source));
       error!("Instance '{location}' has an unknown state, this is a bug in syncpack");
       unreachable!("Unknown Instance State");
     }
@@ -27,12 +27,14 @@ pub fn print_fixed(ctx: &Context, instance: &Instance) {
   info_line!("{}", InstanceLine::of_kind(ctx, instance, Kind::Fixed).render());
 }
 
-/// The link in an instance's line to the package.json it is in, or the name
-/// of the pnpm yaml for an instance which is not in one.
-pub fn file_link(without_ansi: bool, cwd: &Path, file: Option<&Path>) -> String {
-  match file {
-    Some(filepath) => ui::package::package_json_link(without_ansi, cwd, filepath),
-    None => "pnpm-workspace.yaml".to_string(),
+/// The link in an instance's line to the package.json it is in, or the
+/// name of the yaml file for an instance which is not in one.
+pub fn file_link(without_ansi: bool, disk: &Disk, source: &Source) -> String {
+  match source {
+    Source::Package { file_idx, .. } => {
+      ui::package::package_json_link(without_ansi, &disk.cwd, &disk.package_json_files[*file_idx].filepath)
+    }
+    Source::PnpmYaml | Source::YarnRc => source.name().to_string(),
   }
 }
 
@@ -61,9 +63,9 @@ pub struct InstanceLine<'a> {
   key: &'a str,
   internal_name: &'a str,
   dependency_type_path: &'a str,
-  /// The package.json the instance is in, or `None` for the pnpm yaml
-  file: Option<&'a Path>,
-  cwd: &'a Path,
+  /// The file the instance is in
+  source: &'a Source,
+  disk: &'a Disk,
   is_local_instance: bool,
   /// The name of the instance's state, when status codes are shown
   state_name: Option<String>,
@@ -106,11 +108,8 @@ impl<'a> InstanceLine<'a> {
       key: &instance.descriptor.key,
       internal_name: &instance.descriptor.internal_name,
       dependency_type_path: &instance.descriptor.dependency_type.path,
-      file: match &ctx.sources.all[instance.source_idx().0] {
-        Source::Package { file_idx, .. } => Some(&ctx.disk.package_json_files[*file_idx].filepath),
-        Source::PnpmYaml => None,
-      },
-      cwd: &ctx.disk.cwd,
+      source: &ctx.sources.all[instance.source_idx().0],
+      disk: &ctx.disk,
       is_local_instance: instance.is_local_instance,
       state_name: ctx.config.cli.show_status_codes.then(|| instance.state.borrow().get_name()),
       show_hints: ctx.config.cli.show_hints,
@@ -120,7 +119,7 @@ impl<'a> InstanceLine<'a> {
 
   /// The text of the line, without its line break.
   pub fn render(&self) -> String {
-    self.render_with_file_link(&file_link(self.without_ansi, self.cwd, self.file))
+    self.render_with_file_link(&file_link(self.without_ansi, self.disk, self.source))
   }
 
   /// The text of the line in two parts, either side of the link to the file

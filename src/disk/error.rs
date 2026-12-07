@@ -34,4 +34,6 @@ pub enum DiskIoError {
   YamlPatchApply(#[source] yamlpatch::Error),
   #[error("The edited YAML could not be read back; the file was left unchanged")]
   YamlNotReadBack,
+  #[error("{problem}{at}")]
+  YarnrcUnreadable { problem: String, at: String },
 }

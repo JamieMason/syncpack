@@ -42,6 +42,13 @@ Syncpack also reads `packageManager` in the root `package.json`, such as `"pnpm@
 ## `**/` patterns match whole names <Badge text="15.6.0" variant="note" />
 
 A `dependencies` or `packages` pattern in any group, or in `--dependencies` and `--packages`, which starts with `**/`, such as `**/zoo`, now matches `zoo`, `@scope/zoo` and `qar/zoo` but no longer `kazoo`. Before, it matched any name ending in `zoo`.
+## Yarn catalogs
+
+Syncpack reads [Yarn catalogs](REF_DEPENDENCY_TYPES#catalog-names) (Yarn 4.10+) from the root `.yarnrc.yml`, as it does pnpm and Bun catalogs. Use `yarnCatalog` and `yarnCatalog:<name>` in `--dependency-types` and in group `dependencyTypes`. [`fix`](COMMAND_FIX) and [`update`](COMMAND_UPDATE) edit the file and leave the rest of it byte-for-byte; `fix` adds a missing dependency only when the project is known to use Yarn 4.10.0 or later, otherwise it reports [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE). A `.yarnrc.yml` which cannot be parsed stops every command with an error naming the file, line and column.
+
+In Yarn, `catalog:default` means `catalogs.default`, not the top-level `catalog`.
+
+A Bun project with no root package.json now reports [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE). Catalog files are written before package.json files, so a catalog file which cannot be written leaves every package.json untouched. An empty `catalog:` key is filled in; any other non-mapping value is left alone and reported.
 
 ## Value groups keep any package.json value the same <Badge text="15.5.0" variant="note" />
 

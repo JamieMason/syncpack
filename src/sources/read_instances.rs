@@ -12,7 +12,7 @@ use {
   super::{SourceIdx, Sources},
   crate::{
     dependency::{DependencyType, Strategy},
-    disk::{Disk, YarnFlavour, json_view},
+    disk::{Disk, YarnFlavour, json_view, yarn_catalogs_view},
     instance::{InstanceDescriptor, Name, OverrideExemption},
     npm_override_key::{NpmOverride, visit_overrides},
     parallel::{chunk_size, par_map},
@@ -46,9 +46,13 @@ impl Sources {
   /// distinct name is also returned, with where each instance's name is
   /// among them.
   pub fn read_instances(&self, disk: &Disk, dep_types: &[DependencyType]) -> InstancesRead {
-    // ONE yaml→json conversion per call, owned, borrowed by every read of it
-    let yaml_json: Option<Value> = disk.pnpm_workspace.as_ref().map(json_view);
-    let reads = self.dependency_reads(disk, dep_types, yaml_json.as_ref());
+    // ONE yaml→json conversion per file per call, owned, borrowed by every read of it
+    let yaml_json = YamlJson {
+      pnpm_workspace: disk.pnpm_workspace.as_ref().map(json_view),
+      // Already read once when the disk was loaded, so it cannot fail here
+      yarnrc: disk.yarnrc.as_ref().and_then(|file| yarn_catalogs_view(file).ok()),
+    };
+    let reads = self.dependency_reads(disk, dep_types, &yaml_json);
     let found = find_on_threads(&reads, disk.yarn_flavour);
     share_names_and_specifiers(&found, dep_types, &self.local_package_names())
   }
@@ -68,7 +72,7 @@ impl Sources {
       .iter()
       .filter_map(|s| match s {
         Source::Package { name, .. } => Some(name.as_str()),
-        Source::PnpmYaml => None,
+        Source::PnpmYaml | Source::YarnRc => None,
       })
       .collect()
   }
@@ -83,20 +87,19 @@ impl Sources {
   ///
   /// Pass 1 (catalog dep types): walk `dep_types` which have a `catalog`.
   /// PackageJson catalogs read from `disk.package_json_root_idx`'s slot;
-  /// PnpmWorkspace catalogs read from the pnpm yaml.
+  /// PnpmWorkspace catalogs read from the pnpm yaml; YarnRc catalogs from
+  /// the yarnrc.
   ///
   /// Pass 2 (non-catalog dep types): walk `user_source_indices` for
   /// PackageJson dep types; walk yaml for PnpmWorkspace dep types.
-  fn dependency_reads<'a>(
-    &'a self,
-    disk: &'a Disk,
-    dep_types: &'a [DependencyType],
-    yaml_json: Option<&'a Value>,
-  ) -> Vec<DependencyRead<'a>> {
+  fn dependency_reads<'a>(&'a self, disk: &'a Disk, dep_types: &'a [DependencyType], yaml_json: &'a YamlJson) -> Vec<DependencyRead<'a>> {
     // A set, so that checking every source for membership is not quadratic
     let user_source_indices: HashSet<usize> = self.user_source_indices.iter().copied().collect();
     let read_of_yaml = |dep_type_idx: usize, dep_type: &'a DependencyType| {
-      let (yaml, yaml_idx) = (yaml_json?, self.pnpm_yaml_source_idx?);
+      let (yaml, yaml_idx) = match dep_type.source {
+        SourceKind::YarnRc => (yaml_json.yarnrc.as_ref()?, self.yarnrc_source_idx?),
+        SourceKind::PnpmWorkspace | SourceKind::PackageJson => (yaml_json.pnpm_workspace.as_ref()?, self.pnpm_yaml_source_idx?),
+      };
       Some(DependencyRead {
         dep_type_idx,
         dep_type,
@@ -125,7 +128,7 @@ impl Sources {
             });
           }
         }
-        SourceKind::PnpmWorkspace => reads.extend(read_of_yaml(dep_type_idx, dep_type)),
+        SourceKind::PnpmWorkspace | SourceKind::YarnRc => reads.extend(read_of_yaml(dep_type_idx, dep_type)),
       }
     }
 
@@ -147,11 +150,17 @@ impl Sources {
             });
           }
         }
-        SourceKind::PnpmWorkspace => reads.extend(read_of_yaml(dep_type_idx, dep_type)),
+        SourceKind::PnpmWorkspace | SourceKind::YarnRc => reads.extend(read_of_yaml(dep_type_idx, dep_type)),
       }
     }
     reads
   }
+}
+
+/// The contents of each yaml file as JSON.
+struct YamlJson {
+  pnpm_workspace: Option<Value>,
+  yarnrc: Option<Value>,
 }
 
 /// One dependency type to look for in the contents of one source.

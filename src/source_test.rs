@@ -32,6 +32,7 @@ fn source_pnpm_yaml_is_unit_variant() {
   match s {
     Source::Package { .. } => panic!("not a package"),
     Source::PnpmYaml => {}
+    Source::YarnRc => panic!("not the yarnrc"),
   }
 }
 
@@ -52,7 +53,7 @@ fn source_package_is_struct_variant() {
       assert_eq!(name, "pkg");
       assert!(formatting_mismatches.is_empty());
     }
-    Source::PnpmYaml => panic!("not yaml"),
+    Source::PnpmYaml | Source::YarnRc => panic!("not yaml"),
   }
   assert_eq!(s.name(), "pkg");
 }

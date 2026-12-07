@@ -84,6 +84,7 @@ mod source_mode {
       package_manager: None,
       pnpm_workspace: None,
       yarn_flavour: None,
+      yarnrc: None,
     }
   }
 
@@ -103,6 +104,7 @@ mod source_mode {
       package_manager: None,
       pnpm_workspace: None,
       yarn_flavour: None,
+      yarnrc: None,
     }
   }
 

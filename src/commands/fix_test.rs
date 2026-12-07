@@ -1846,3 +1846,392 @@ async fn pnpm_fix_bans_the_last_catalog_entry_and_adds_another_in_one_run() {
   let reparsed: serde_json::Value = yaml_serde::from_str(&written).expect("written yaml must parse");
   assert_eq!(reparsed, json!({"catalog": {"react": "^17.0.0"}}));
 }
+
+fn written_react(run: &crate::test::builder::CommandRun, package: &str) -> Option<String> {
+  let text = run
+    .disk
+    .written_text(&run.disk.root().join(format!("packages/{package}/package.json")))?;
+  let json: serde_json::Value = serde_json::from_str(&text).expect("a package.json is written");
+  json.pointer("/dependencies/react").and_then(|v| v.as_str()).map(str::to_string)
+}
+
+mod yarn_catalog_file {
+  use super::*;
+
+  const YARNRC_PATH: &str = ".yarnrc.yml";
+
+  fn yarn_fix_run(yarnrc: &str, version_group: serde_json::Value) -> TestBuilder {
+    TestBuilder::new()
+      .with_subcommand("fix")
+      .with_yarn_package_manager()
+      .with_text_file(YARNRC_PATH, yarnrc)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(version_group)
+  }
+
+  fn pin_catalog_entries() -> serde_json::Value {
+    json!({"dependencies": ["**"], "dependencyTypes": ["!local", "!prod"], "pinVersion": "2.5.0"})
+  }
+
+  fn ban_react() -> serde_json::Value {
+    json!({"dependencies": ["react"], "isBanned": true})
+  }
+
+  fn written_yarnrc(run: &crate::test::builder::CommandRun) -> Option<String> {
+    run.disk.written_text(&run.disk.root().join(YARNRC_PATH))
+  }
+
+  #[tokio::test]
+  async fn fix_pins_an_entry_of_a_catalog_whose_name_is_a_number() {
+    let run = yarn_fix_run("catalogs:\n  1:\n    react: ^1.0.0\n", pin_catalog_entries())
+      .run_command()
+      .await;
+    let written = written_yarnrc(&run).expect("the .yarnrc.yml is written");
+    assert_eq!(written, "catalogs:\n  1:\n    react: 2.5.0\n");
+  }
+
+  #[tokio::test]
+  async fn fix_pins_an_entry_of_a_catalog_whose_name_is_a_float() {
+    let run = yarn_fix_run("catalogs:\n  1.10:\n    react: ^1.0.0\n", pin_catalog_entries())
+      .run_command()
+      .await;
+    let written = written_yarnrc(&run).expect("the .yarnrc.yml is written");
+    assert_eq!(written, "catalogs:\n  1.10:\n    react: 2.5.0\n");
+  }
+
+  #[tokio::test]
+  async fn fix_pins_an_entry_of_a_catalog_whose_name_is_a_boolean() {
+    let run = yarn_fix_run("catalogs:\n  true:\n    react: ^1.0.0\n", pin_catalog_entries())
+      .run_command()
+      .await;
+    let written = written_yarnrc(&run).expect("the .yarnrc.yml is written");
+    assert_eq!(written, "catalogs:\n  true:\n    react: 2.5.0\n");
+  }
+
+  fn assert_refused_without_writing(run: &crate::test::builder::CommandRun) {
+    match &run.result {
+      Err(crate::errors::SyncpackError::WriteErrors(errors)) => assert!(
+        errors
+          .0
+          .iter()
+          .any(|e| matches!(e.error, crate::disk::DiskIoError::YamlNotReadBack)),
+        "expected YamlNotReadBack, got {errors:?}"
+      ),
+      other => panic!("expected WriteErrors, got {:?}", other.as_ref().map(|_| "Ok")),
+    }
+    assert_eq!(written_yarnrc(run), None, "the .yarnrc.yml must not be written");
+    let consumer = run.disk.written_text(&run.disk.root().join("packages/pkg-b/package.json"));
+    assert_eq!(consumer, None, "package.json must not be written when the yaml is refused");
+  }
+
+  fn yarn_fix_run_with_consumer_mismatch(yarnrc: &str, catalog_group: serde_json::Value) -> TestBuilder {
+    yarn_fix_run(yarnrc, catalog_group)
+      .with_package(json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^17.0.0"}}))
+      .with_version_group(json!({"dependencies": ["react"], "dependencyTypes": ["prod"], "pinVersion": "2.5.0"}))
+  }
+
+  #[tokio::test]
+  async fn fix_refuses_to_edit_a_catalog_whose_name_is_both_quoted_and_bare() {
+    let yarnrc = "catalogs:\n  '1':\n    react: ^1.0.0\n  1:\n    react: ^2.0.0\n";
+    let run = yarn_fix_run_with_consumer_mismatch(yarnrc, pin_catalog_entries())
+      .run_command()
+      .await;
+    assert_refused_without_writing(&run);
+  }
+
+  #[tokio::test]
+  async fn fix_refuses_to_edit_an_entry_whose_name_is_both_quoted_and_bare() {
+    let yarnrc = "catalog:\n  '1': ^1.0.0\n  1: ^2.0.0\n";
+    let run = yarn_fix_run_with_consumer_mismatch(yarnrc, pin_catalog_entries())
+      .run_command()
+      .await;
+    assert_refused_without_writing(&run);
+  }
+
+  #[tokio::test]
+  async fn fix_bans_an_entry_of_a_catalog_whose_name_is_a_number() {
+    let run = yarn_fix_run("catalogs:\n  1:\n    react: ^1.0.0\n    lodash: ^4.0.0\n", ban_react())
+      .run_command()
+      .await;
+    let written = written_yarnrc(&run).expect("the banned entry is removed from the .yarnrc.yml");
+    assert_eq!(written, "catalogs:\n  1:\n    lodash: ^4.0.0\n");
+  }
+
+  #[tokio::test]
+  async fn fix_bans_the_last_entry_of_a_catalog_whose_name_is_a_number() {
+    let run = yarn_fix_run("# ws\ncatalogs:\n  1:\n    react: ^1.0.0\nnodeLinker: node-modules\n", ban_react())
+      .run_command()
+      .await;
+    let written = written_yarnrc(&run).expect("the banned entry is removed from the .yarnrc.yml");
+    assert_eq!(written, "# ws\nnodeLinker: node-modules\n");
+  }
+
+  const REAL_YARNRC: &str = "# yarn settings\nnodeLinker: node-modules\nnpmAuthToken: \"SECRET\"\ncatalog:\n  react: ^18.0.0\n";
+
+  fn pin_react_run(yarnrc: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_subcommand("fix")
+      .with_yarn_package_manager()
+      .with_text_file(YARNRC_PATH, yarnrc)
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"react": "^18.0.0"},
+      })])
+      .with_version_group(json!({"dependencies": ["react"], "pinVersion": "18.2.0"}))
+  }
+
+  #[tokio::test]
+  async fn fix_writes_the_yarnrc_with_only_the_version_changed() {
+    let run = pin_react_run(REAL_YARNRC).run_command().await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result);
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is written"),
+      "# yarn settings\nnodeLinker: node-modules\nnpmAuthToken: \"SECRET\"\ncatalog:\n  react: 18.2.0\n"
+    );
+    let consumer = run.disk.written_text(&run.disk.root().join("packages/pkg-a/package.json"));
+    assert!(consumer.is_some_and(|text| text.contains("18.2.0")), "the consumer is written too");
+  }
+
+  #[tokio::test]
+  async fn fix_removes_a_banned_entry_from_the_yarnrc_and_keeps_its_other_settings() {
+    let run = yarn_fix_run(
+      "# yarn settings\nnodeLinker: node-modules\ncatalog:\n  react: ^18.0.0\n  lodash: ^4.0.0\n",
+      ban_react(),
+    )
+    .run_command()
+    .await;
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is written"),
+      "# yarn settings\nnodeLinker: node-modules\ncatalog:\n  lodash: ^4.0.0\n"
+    );
+  }
+
+  #[tokio::test]
+  async fn fix_writes_no_package_json_when_the_yarnrc_cannot_be_rendered() {
+    // Banning the last entry empties the document, which cannot be read back
+    // once the document end marker is left behind.
+    let run = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_yarn_package_manager()
+      .with_text_file(YARNRC_PATH, "catalog:\n  react: ^18.0.0\n...\n")
+      .with_packages(vec![json!({
+        "name": "pkg-a",
+        "version": "0.0.0",
+        "dependencies": {"lodash": "^4.0.0"},
+      })])
+      .with_version_group(ban_react_catalog_entry())
+      .with_version_group(json!({"dependencies": ["lodash"], "pinVersion": "4.17.21"}))
+      .run_command()
+      .await;
+    let err = run.result.as_ref().err().map(|err| format!("{err:?}"));
+    assert!(err.is_some(), "fix must not report success");
+    assert_eq!(written_yarnrc(&run), None, "the .yarnrc.yml must be left untouched");
+    assert_eq!(
+      run.disk.written_text(&run.disk.root().join("packages/pkg-a/package.json")),
+      None,
+      "package.json must not be written when the .yarnrc.yml cannot be rendered"
+    );
+  }
+
+  fn ban_react_catalog_entry() -> serde_json::Value {
+    json!({"dependencies": ["react"], "dependencyTypes": ["yarnCatalog"], "isBanned": true})
+  }
+
+  fn react_consumers() -> Vec<serde_json::Value> {
+    vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^17.0.0"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
+    ]
+  }
+
+  fn fix_react_into_a_catalog(package_manager_field: Option<&str>, yarnrc: Option<&str>) -> TestBuilder {
+    let mut builder = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_yarn_package_manager()
+      .with_packages(react_consumers())
+      .with_version_group(json!({"label": "enforce catalog", "dependencies": ["react"], "policy": "catalog"}));
+    if let Some(field) = package_manager_field {
+      builder = builder.with_package_manager_field(field);
+    }
+    if let Some(yarnrc) = yarnrc {
+      builder = builder.with_text_file(YARNRC_PATH, yarnrc);
+    }
+    builder
+  }
+
+  #[tokio::test]
+  async fn fix_adds_a_catalog_to_an_existing_yarnrc_and_points_consumers_at_it() {
+    let yarnrc = "# project settings\nnodeLinker: node-modules\n";
+    let run = fix_react_into_a_catalog(Some("yarn@4.10.0"), Some(yarnrc)).run_command().await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is written"),
+      "# project settings\nnodeLinker: node-modules\ncatalog:\n  react: ^18.0.0\n"
+    );
+    assert_eq!(written_react(&run, "pkg-a").as_deref(), Some("catalog:"));
+    assert_eq!(written_react(&run, "pkg-b").as_deref(), Some("catalog:"));
+  }
+
+  #[tokio::test]
+  async fn fix_creates_the_yarnrc_when_there_is_none() {
+    let run = fix_react_into_a_catalog(Some("yarn@4.10.0"), None).run_command().await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is created"),
+      "catalog:\n  react: ^18.0.0\n"
+    );
+    assert_eq!(written_react(&run, "pkg-a").as_deref(), Some("catalog:"));
+    assert_eq!(written_react(&run, "pkg-b").as_deref(), Some("catalog:"));
+  }
+
+  #[tokio::test]
+  async fn fix_writes_nothing_for_a_catalog_when_yarn_does_not_support_catalogs() {
+    let run = fix_react_into_a_catalog(Some("yarn@4.9.4"), None).run_command().await;
+    assert!(
+      matches!(run.result, Err(crate::errors::SyncpackError::IssuesFound)),
+      "expected IssuesFound, got {:?}",
+      run.result.as_ref().map(|_| "Ok")
+    );
+    assert_eq!(written_yarnrc(&run), None, "no .yarnrc.yml may be written");
+    assert_eq!(written_react(&run, "pkg-a"), None, "pkg-a must not change");
+    assert_eq!(written_react(&run, "pkg-b"), None, "pkg-b must not change");
+  }
+
+  #[tokio::test]
+  async fn fix_adds_a_missing_entry_to_the_existing_default_catalog_without_a_package_manager_field() {
+    let yarnrc = "catalog:\n  lodash: ^4.0.0\n";
+    let run = fix_react_into_a_catalog(None, Some(yarnrc)).run_command().await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is written"),
+      "catalog:\n  lodash: ^4.0.0\n  react: ^18.0.0\n"
+    );
+    assert_eq!(written_react(&run, "pkg-a").as_deref(), Some("catalog:"));
+    assert_eq!(written_react(&run, "pkg-b").as_deref(), Some("catalog:"));
+  }
+
+  #[tokio::test]
+  async fn fix_adds_a_missing_entry_to_the_only_named_catalog() {
+    let yarnrc = "catalogs:\n  react17:\n    lodash: ^4.0.0\n";
+    let run = fix_react_into_a_catalog(None, Some(yarnrc)).run_command().await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is written"),
+      "catalogs:\n  react17:\n    lodash: ^4.0.0\n    react: ^18.0.0\n"
+    );
+    assert_eq!(written_react(&run, "pkg-a").as_deref(), Some("catalog:react17"));
+    assert_eq!(written_react(&run, "pkg-b").as_deref(), Some("catalog:react17"));
+  }
+
+  fn react_18_2_consumers() -> Vec<serde_json::Value> {
+    vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "18.2.0"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "18.2.0"}}),
+    ]
+  }
+
+  fn fix_react_18_2_into_a_catalog(yarnrc: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_subcommand("fix")
+      .with_yarn_package_manager()
+      .with_package_manager_field("yarn@4.10.0")
+      .with_text_file(YARNRC_PATH, yarnrc)
+      .with_packages(react_18_2_consumers())
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+  }
+
+  #[tokio::test]
+  async fn fix_fills_in_a_null_catalog_block_and_points_consumers_at_it() {
+    let run = fix_react_18_2_into_a_catalog("nodeLinker: node-modules\ncatalog:\n")
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    assert_eq!(
+      written_yarnrc(&run).expect("the .yarnrc.yml is written"),
+      "nodeLinker: node-modules\ncatalog:\n  react: 18.2.0\n"
+    );
+    assert_eq!(written_react(&run, "pkg-a").as_deref(), Some("catalog:"));
+    assert_eq!(written_react(&run, "pkg-b").as_deref(), Some("catalog:"));
+  }
+
+  #[tokio::test]
+  async fn fix_fills_in_an_explicit_null_catalog_value_and_keeps_the_rest_of_the_file() {
+    let run = fix_react_18_2_into_a_catalog("nodeLinker: node-modules\ncatalog: ~\n")
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    let written = written_yarnrc(&run).expect("the .yarnrc.yml is written");
+    assert!(written.starts_with("nodeLinker: node-modules\n"), "got {written:?}");
+    let parsed: serde_json::Value = yaml_serde::from_str(&written).expect("the .yarnrc.yml reads back");
+    assert_eq!(
+      parsed,
+      json!({"nodeLinker": "node-modules", "catalog": {"react": "18.2.0"}}),
+      "got {written:?}"
+    );
+    assert_eq!(written_react(&run, "pkg-a").as_deref(), Some("catalog:"));
+    assert_eq!(written_react(&run, "pkg-b").as_deref(), Some("catalog:"));
+  }
+
+  #[tokio::test]
+  async fn fix_writes_no_package_json_when_the_yarnrc_cannot_be_written() {
+    let run = fix_react_18_2_into_a_catalog("nodeLinker: node-modules\n")
+      .with_unwritable_file(YARNRC_PATH)
+      .run_command()
+      .await;
+    assert!(run.result.is_err(), "fix must report the failed write");
+    assert_eq!(written_yarnrc(&run), None);
+    assert_eq!(written_react(&run, "pkg-a"), None, "pkg-a must not point at a missing catalog");
+    assert_eq!(written_react(&run, "pkg-b"), None, "pkg-b must not point at a missing catalog");
+  }
+}
+
+fn pnpm_react_18_2_into_a_catalog(yaml: &str) -> TestBuilder {
+  TestBuilder::new()
+    .with_subcommand("fix")
+    .with_pnpm_catalogs(yaml)
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "18.2.0"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "18.2.0"}}),
+    ])
+    .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+}
+
+#[tokio::test]
+async fn pnpm_fix_fills_in_a_null_catalog_block_and_points_consumers_at_it() {
+  let run = pnpm_react_18_2_into_a_catalog("catalog:\n").run_command().await;
+  assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+  let yaml = run.disk.written_text(&run.disk.root().join("pnpm-workspace.yaml"));
+  assert_eq!(yaml.as_deref(), Some("catalog:\n  react: 18.2.0\n"));
+  assert_eq!(written_react(&run, "pkg-a").as_deref(), Some("catalog:"));
+  assert_eq!(written_react(&run, "pkg-b").as_deref(), Some("catalog:"));
+}
+
+#[tokio::test]
+async fn pnpm_fix_writes_nothing_over_a_catalog_block_which_is_not_a_mapping() {
+  for catalog in ["catalog: [a, b]\n", "catalog: foo\n", "catalog: 0\n"] {
+    let run = pnpm_react_18_2_into_a_catalog(&format!("packages:\n  - \"packages/*\"\n{catalog}"))
+      .run_command()
+      .await;
+    assert!(run.result.is_err(), "{catalog:?}: fix must report the failed write");
+    assert_eq!(
+      run.disk.written_text(&run.disk.root().join("pnpm-workspace.yaml")),
+      None,
+      "{catalog:?}: pnpm-workspace.yaml must not be written"
+    );
+    assert_eq!(written_react(&run, "pkg-a"), None, "{catalog:?}: pkg-a must not change");
+    assert_eq!(written_react(&run, "pkg-b"), None, "{catalog:?}: pkg-b must not change");
+  }
+}
+
+#[tokio::test]
+async fn pnpm_fix_writes_no_package_json_when_the_workspace_yaml_cannot_be_written() {
+  let run = pnpm_react_18_2_into_a_catalog("packages:\n  - \"packages/*\"\n")
+    .with_unwritable_file("pnpm-workspace.yaml")
+    .run_command()
+    .await;
+  assert!(run.result.is_err(), "fix must report the failed write");
+  assert_eq!(run.disk.written_text(&run.disk.root().join("pnpm-workspace.yaml")), None);
+  assert_eq!(written_react(&run, "pkg-a"), None, "pkg-a must not point at a missing catalog");
+  assert_eq!(written_react(&run, "pkg-b"), None, "pkg-b must not point at a missing catalog");
+}

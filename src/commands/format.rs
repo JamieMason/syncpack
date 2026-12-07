@@ -80,7 +80,7 @@ fn fix_formatting<D: DiskIo>(mut ctx: Context, reporter: &dyn FormatReporter, io
     // when mutating disk.
     let mismatches = match &mut ctx.sources.all[source_idx] {
       Source::Package { formatting_mismatches, .. } => std::mem::take(formatting_mismatches),
-      Source::PnpmYaml => continue,
+      Source::PnpmYaml | Source::YarnRc => continue,
     };
     let file = &mut ctx.disk.package_json_files[file_idx];
     let mut fixed = file.contents.clone();

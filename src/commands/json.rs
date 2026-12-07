@@ -47,10 +47,7 @@ struct JsonSpecifier<'a> {
 
 impl<'a> JsonInstance<'a> {
   pub fn new(ctx: &'a Context, instance: &'a Instance, variant_label: &'a str) -> Self {
-    let package = match &ctx.sources.all[instance.source_idx().0] {
-      Source::Package { file_idx, .. } => ctx.disk.package_json_files[*file_idx].filepath.to_string_lossy(),
-      Source::PnpmYaml => Cow::Borrowed(PNPM_WORKSPACE),
-    };
+    let package = package_of(ctx, &ctx.sources.all[instance.source_idx().0]);
     let dependency_type = &instance.descriptor.dependency_type;
     Self {
       dependency: &instance.descriptor.name,
@@ -81,8 +78,14 @@ pub fn instance_to_json(ctx: &Context, instance: &Instance, variant_label: &str)
   serde_json::to_value(JsonInstance::new(ctx, instance, variant_label)).expect("a JsonInstance is always valid JSON")
 }
 
-/// The `package` of an instance found in pnpm-workspace.yaml
-const PNPM_WORKSPACE: &str = "pnpm-workspace.yaml";
+/// The `package` of an instance: the path of its package.json, or the name
+/// of the yaml file it is in.
+fn package_of<'a>(ctx: &'a Context, source: &'a Source) -> Cow<'a, str> {
+  match source {
+    Source::Package { file_idx, .. } => ctx.disk.package_json_files[*file_idx].filepath.to_string_lossy(),
+    Source::PnpmYaml | Source::YarnRc => Cow::Borrowed(source.name()),
+  }
+}
 
 /// The text of a line either side of the value of its `package`: the line
 /// is `before`, then the package as JSON, then `after`, which ends with the
@@ -130,13 +133,7 @@ fn render(ctx: &Context) -> (String, bool) {
     .sources
     .all
     .iter()
-    .map(|source| {
-      let package = match source {
-        Source::Package { file_idx, .. } => ctx.disk.package_json_files[*file_idx].filepath.to_string_lossy(),
-        Source::PnpmYaml => Cow::Borrowed(PNPM_WORKSPACE),
-      };
-      serde_json::to_string(&package).expect("a string is always valid JSON")
-    })
+    .map(|source| serde_json::to_string(&package_of(ctx, source)).expect("a string is always valid JSON"))
     .collect();
   let mut parts: Vec<LineParts> = vec![];
   // The instance each of `parts` was made from

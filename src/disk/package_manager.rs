@@ -72,10 +72,7 @@ impl YarnFlavour {
 
   /// Whether `packageManager` names `yarn@2` or later
   fn declared_berry(root_package_json: &Value) -> bool {
-    root_package_json
-      .get("packageManager")
-      .and_then(Value::as_str)
-      .and_then(|declared| declared.strip_prefix("yarn@"))
+    pinned_yarn_version(root_package_json)
       .and_then(|version| version.split(|c: char| !c.is_ascii_digit()).next())
       .and_then(|major| major.parse::<u64>().ok())
       .is_some_and(|major| major >= 2)
@@ -95,4 +92,10 @@ impl YarnFlavour {
           .is_some_and(|line| line.starts_with(b"__metadata:"))
       })
   }
+}
+
+/// What follows `yarn@` in the `packageManager` field of a package.json, such
+/// as `4.10.0+sha512.…`.
+pub fn pinned_yarn_version(package_json: &Value) -> Option<&str> {
+  package_json.get("packageManager")?.as_str()?.strip_prefix("yarn@")
 }
