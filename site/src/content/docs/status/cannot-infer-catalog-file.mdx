@@ -8,10 +8,21 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 
 ## When this happens
 
+In a [Catalog](VERSION_GROUP_CATALOG) version group:
+
 - ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group
 - ✓ Project has 0 catalogs
 - ✘ Neither `packageManager` nor a lock file shows the project uses pnpm, Bun or Yarn (npm or unknown package manager), or a Yarn project which is not known to use Yarn 4.10.0 or later (Yarn classic, Berry before 4.10, or no `packageManager` and no `catalog` or `catalogs` key in `.yarnrc.yml`), or a Bun project with no root package.json
 - ? Cannot infer whether to create `pnpm-workspace.yaml`, root `package.json` `/catalog` or `.yarnrc.yml` `catalog`
+
+In a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group:
+
+- ✓ One or more other instances use the `catalog:` protocol
+- ✓ Every `catalog:` instance references the same catalog
+- ✘ That catalog does not define the dependency
+- ✘ Instance does not use the `catalog:` protocol
+- ✘ The package manager cannot create catalogs, as described above
+- ? Cannot infer which file to define the catalog in
 
 Nothing is written.
 

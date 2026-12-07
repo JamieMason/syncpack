@@ -8,10 +8,24 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 
 ## When this happens
 
+In a [Catalog](VERSION_GROUP_CATALOG) version group:
+
 - ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group
 - ✓ [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG) applies to multiple instances of the same dependency
 - ✘ Their specifiers differ AND at least one is non-semver
 - ? Syncpack cannot pick which specifier to enshrine in the catalog
+
+In a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group:
+
+- ✓ One or more other instances use the `catalog:` protocol
+- ✓ Every `catalog:` instance references the same catalog
+- ✓ The package manager can create catalogs
+- ✘ That catalog does not define the dependency
+- ✘ Instance does not use the `catalog:` protocol
+- ✘ The specifiers of the instances which would define it differ AND at least one is non-semver
+- ? Syncpack cannot pick which specifier to enshrine in the catalog
+
+With a [`dependencyGroups`](CONFIG_DEPENDENCY_GROUPS) alias, versions are merged per package, so only the package whose specifiers cannot be merged gets this status. The others are [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG).
 
 ## Severity
 

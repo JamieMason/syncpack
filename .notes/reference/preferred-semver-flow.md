@@ -46,10 +46,25 @@ flowchart TD
 
     %% ── Catalog ──
     HasLocal -->|N| HasCatalog{"any instance uses<br/>catalog: protocol?"}
-    HasCatalog -->|Y| ForEachCatalog["for each instance"]
+    HasCatalog -->|Y| ResolveNames["resolve each catalog: instance's catalog<br/>(pnpm/Bun: catalog: = catalog:default; Yarn: different)"]
+    ResolveNames --> SameCatalog{"all catalog: instances<br/>reference one catalog?"}
+    SameCatalog -->|N| ForEachDisagree["for each instance"]
+    ForEachDisagree --> IsCatalogD{"is catalog:?"}
+    IsCatalogD -->|Y| V_IsCatalogD["✅ IsCatalog or<br/>⚠️ DependsOnMissingCatalogDefinition"]
+    IsCatalogD -->|N| E_Disagree["❌ DiffersToCatalogAndCatalogsDisagree"]
+    SameCatalog -->|Y| Defines{"catalog N defines<br/>the dependency?"}
+    Defines -->|Y| ForEachCatalog["for each instance"]
     ForEachCatalog --> IsCatalog{"is catalog:?"}
     IsCatalog -->|Y| V_IsCatalog["✅ IsCatalog"]
     IsCatalog -->|N| F_DiffersToCatalog["🔧 DiffersToCatalog"]
+    Defines -->|N| ForEachMissing["for each instance"]
+    ForEachMissing --> IsCatalogM{"is catalog:?"}
+    IsCatalogM -->|Y| S_DependsOnMissing["⚠️ DependsOnMissingCatalogDefinition"]
+    IsCatalogM -->|N| CanAdd{"package manager can<br/>create catalogs?"}
+    CanAdd -->|N| E_CannotInfer["❌ CannotInferCatalogFile"]
+    CanAdd -->|Y| CanMerge{"specifiers can<br/>be merged?"}
+    CanMerge -->|Y| F_MissingFromCatalog["🔧 MissingFromCatalog<br/>(highest, or lowest)"]
+    CanMerge -->|N| E_MissingNonSemver["❌ MissingFromCatalogAndNonSemverMismatch"]
 
     %% ── Registry updates ──
     HasCatalog -->|N| HasUpdates{"eligible registry<br/>updates?"}
@@ -97,11 +112,11 @@ flowchart TD
     classDef suspect fill:#e2e3e5,stroke:#6c757d,color:#000
     classDef unfixable fill:#f8d7da,stroke:#dc3545,color:#000
 
-    class V_IsLocalAndValid,V_SatisfiesLocal_Link,V_SatisfiesLocal_WS,V_IsIdenticalToLocal,V_SatisfiesLocal_SG,V_IsCatalog,V_SatisfiesHighest,V_IsHighest,V_NonSemverIdentical valid
-    class F_DiffersToLocal_Link,F_DiffersToLocal,F_DiffersToLocal2,F_SemverRangeMismatch_Local,F_DiffersToCatalog,F_DiffersToNpmRegistry,F_DiffersToHighest,F_SemverRangeMismatch_Highest,F_SemverRangeMismatch_Adj,F_DiffersToHighest2 fixable
+    class V_IsLocalAndValid,V_SatisfiesLocal_Link,V_SatisfiesLocal_WS,V_IsIdenticalToLocal,V_SatisfiesLocal_SG,V_IsCatalog,V_IsCatalogD,V_SatisfiesHighest,V_IsHighest,V_NonSemverIdentical valid
+    class F_DiffersToLocal_Link,F_DiffersToLocal,F_DiffersToLocal2,F_SemverRangeMismatch_Local,F_DiffersToCatalog,F_MissingFromCatalog,F_DiffersToNpmRegistry,F_DiffersToHighest,F_SemverRangeMismatch_Highest,F_SemverRangeMismatch_Adj,F_DiffersToHighest2 fixable
     class C_MatchConflictsLocal,C_MismatchConflictsLocal,C_MatchConflictsHighest,C_MismatchConflictsHighest,C_MismatchConflictsHighest2 conflict
-    class S_InvalidLocalVersion suspect
-    class E_DependsOnInvalid,E_NonSemverMismatch unfixable
+    class S_InvalidLocalVersion,S_DependsOnMissing suspect
+    class E_DependsOnInvalid,E_NonSemverMismatch,E_Disagree,E_CannotInfer,E_MissingNonSemver unfixable
 ```
 
 ## Legend
@@ -120,7 +135,7 @@ The top-level branches are evaluated in order — first match wins:
 
 1. **Invalid local** — local package has missing/invalid `.version`
 2. **Valid local** — dependency is developed in this monorepo
-3. **Catalog** — any instance uses `catalog:` protocol
+3. **Catalog** — any instance uses `catalog:` protocol; the `catalog:` instances must share one catalog which defines the dependency
 4. **Registry updates** — npm registry has eligible updates
 5. **Highest/lowest semver** — compare against highest (or lowest) version
 6. **No semver** — none of the above apply

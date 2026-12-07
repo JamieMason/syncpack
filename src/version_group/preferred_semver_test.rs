@@ -2526,6 +2526,153 @@ mod dependency_groups {
       },
     ]);
   }
+
+  /// A package's own `/version`, which has no valid version in these fixtures.
+  fn invalid_local(name: &'static str, id: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::suspect(InvalidLocalVersion),
+      dependency_name: name,
+      id,
+      actual: "",
+      expected: Some(""),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn grouped(
+    state: InstanceState,
+    alias: &'static str,
+    id: &'static str,
+    actual: &'static str,
+    expected: &'static str,
+  ) -> ExpectedInstance {
+    ExpectedInstance {
+      state,
+      dependency_name: alias,
+      id,
+      actual,
+      expected: Some(expected),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  /// The catalog definition is outside the group (wrong dependency type), but
+  /// the catalog still defines `react`, so the real name decides.
+  #[tokio::test]
+  async fn definition_outside_the_group_still_counts_as_defined() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\n")
+      .with_config(json!({
+        "dependencyGroups": [{
+          "aliasName": "react-stack",
+          "dependencies": ["react"],
+          "dependencyTypes": ["prod"]
+        }]
+      }))
+      .with_packages(vec![
+        json!({"name": "pkg-a", "dependencies": {"react": "catalog:"}}),
+        json!({"name": "pkg-b", "dependencies": {"react": "^17.0.0"}}),
+      ])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      invalid_local("pkg-a", "pkg-a in /version of pkg-a"),
+      invalid_local("pkg-b", "pkg-b in /version of pkg-b"),
+      grouped(
+        InstanceState::valid(IsCatalog),
+        "react-stack",
+        "react in /dependencies of pkg-a",
+        "catalog:",
+        "catalog:",
+      ),
+      grouped(
+        InstanceState::fixable(DiffersToCatalog),
+        "react-stack",
+        "react in /dependencies of pkg-b",
+        "^17.0.0",
+        "catalog:",
+      ),
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "react",
+        id: "react in /catalog of pnpm-workspace.yaml",
+        actual: "^18.0.0",
+        expected: Some("^18.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  /// Each instance is checked against its own dependency name, so a grouped
+  /// dependency the catalog does not define stays undefined. The group's
+  /// winner is `^17.0.0` for both names, so `react-dom` in pkg-b is defined
+  /// into the catalog while `react` in pkg-b follows the existing definition.
+  #[tokio::test]
+  async fn each_grouped_dependency_is_checked_against_its_own_name() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\n")
+      .with_config(json!({
+        "dependencyGroups": [{
+          "aliasName": "react-stack",
+          "dependencies": ["react", "react-dom"]
+        }]
+      }))
+      .with_packages(vec![
+        json!({"name": "pkg-a", "dependencies": {"react": "catalog:", "react-dom": "catalog:"}}),
+        json!({"name": "pkg-b", "dependencies": {"react": "^17.0.0", "react-dom": "^17.0.0"}}),
+      ])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      invalid_local("pkg-a", "pkg-a in /version of pkg-a"),
+      invalid_local("pkg-b", "pkg-b in /version of pkg-b"),
+      grouped(
+        InstanceState::valid(IsCatalog),
+        "react-stack",
+        "react in /dependencies of pkg-a",
+        "catalog:",
+        "catalog:",
+      ),
+      grouped(
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "react-stack",
+        "react-dom in /dependencies of pkg-a",
+        "catalog:",
+        "catalog:",
+      ),
+      grouped(
+        InstanceState::fixable(DiffersToCatalog),
+        "react-stack",
+        "react in /dependencies of pkg-b",
+        "^17.0.0",
+        "catalog:",
+      ),
+      grouped(
+        InstanceState::fixable(MissingFromCatalog {
+          catalog_name: crate::catalog_name::CatalogName::Default,
+          winning_specifier: crate::specifier::Specifier::new("^17.0.0"),
+        }),
+        "react-stack",
+        "react-dom in /dependencies of pkg-b",
+        "^17.0.0",
+        "catalog:",
+      ),
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "react-stack",
+        id: "react in /catalog of pnpm-workspace.yaml",
+        actual: "^18.0.0",
+        expected: Some("^18.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
 }
 
 mod registry_updates {
@@ -3618,6 +3765,8 @@ mod catalogs {
   #[tokio::test]
   async fn catalog_and_semver_mismatch() {
     let ctx = TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_pnpm_catalogs("catalog:\n  mix: 1.2.3\n")
       .with_packages(vec![json!({
         "name": "package-a",
         "dependencies": {
@@ -3657,12 +3806,23 @@ mod catalogs {
         overridden: None,
         severity: None,
       },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "mix",
+        id: "mix in /catalog of pnpm-workspace.yaml",
+        actual: "1.2.3",
+        expected: Some("1.2.3"),
+        overridden: None,
+        severity: None,
+      },
     ]);
   }
 
   #[tokio::test]
   async fn catalog_protocol_in_package_that_is_also_a_local_package() {
     let ctx = TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_pnpm_catalogs("catalog:\n  external-dep: 2.0.0\n")
       .with_packages(vec![
         json!({
           "name": "package-a",
@@ -3717,7 +3877,497 @@ mod catalogs {
         overridden: None,
         severity: None,
       },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "external-dep",
+        id: "external-dep in /catalog of pnpm-workspace.yaml",
+        actual: "2.0.0",
+        expected: Some("2.0.0"),
+        overridden: None,
+        severity: None,
+      },
     ]);
+  }
+}
+
+/// A `catalog:` instance in a highestSemver/lowestSemver group only decides
+/// the group when a catalog defines the dependency. Otherwise the group
+/// reports the missing definition and, when it can, defines it.
+mod catalog_protocol_decides {
+  use {
+    super::*,
+    crate::{catalog_name::CatalogName, specifier::Specifier},
+  };
+
+  const FILLER: &str = "catalog:\n  lodash: ^4.0.0\n";
+  const FILLER_NAMED: &str = "catalogs:\n  other:\n    lodash: ^4.0.0\n";
+  const FILLER_MANY: &str = "catalog:\n  lodash: ^4.0.0\ncatalogs:\n  a:\n    lodash: ^4.0.0\n  b:\n    lodash: ^4.0.0\n";
+
+  fn leak(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+  }
+
+  fn package_name(index: usize) -> String {
+    format!("pkg-{}", (b'a' + index as u8) as char)
+  }
+
+  /// One local package per specifier, each depending on `foo`.
+  fn packages(specifiers: &[&str]) -> Vec<serde_json::Value> {
+    specifiers
+      .iter()
+      .enumerate()
+      .map(|(index, specifier)| json!({"name": package_name(index), "version": "0.0.0", "dependencies": {"foo": specifier}}))
+      .collect()
+  }
+
+  fn local(index: usize) -> ExpectedInstance {
+    let name = package_name(index);
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: leak(name.clone()),
+      id: leak(format!("{name} in /version of {name}")),
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  /// The `foo` instance of the package at `index`.
+  fn foo(index: usize, state: InstanceState, actual: &'static str, expected: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state,
+      dependency_name: "foo",
+      id: leak(format!("foo in /dependencies of {}", package_name(index))),
+      actual,
+      expected: Some(expected),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn definition(name: &'static str, location: &'static str, actual: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsCatalogDefinition),
+      dependency_name: name,
+      id: leak(format!("{name} in {location} of pnpm-workspace.yaml")),
+      actual,
+      expected: Some(actual),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn missing(name: CatalogName, winning: &str) -> InstanceState {
+    InstanceState::fixable(MissingFromCatalog {
+      catalog_name: name,
+      winning_specifier: Specifier::new(winning),
+    })
+  }
+
+  fn locals(count: usize) -> Vec<ExpectedInstance> {
+    (0..count).map(local).collect()
+  }
+
+  fn named(name: &str) -> CatalogName {
+    CatalogName::Named(name.to_string())
+  }
+
+  async fn run_pnpm(yaml: Option<&str>, specifiers: &[&str], group: Option<serde_json::Value>) -> crate::context::Context {
+    let mut builder = TestBuilder::new().with_pnpm_package_manager().with_packages(packages(specifiers));
+    if let Some(yaml) = yaml {
+      builder = builder.with_pnpm_catalogs(yaml);
+    }
+    if let Some(group) = group {
+      builder = builder.with_version_group(group);
+    }
+    builder.run().await
+  }
+
+  fn lowest_group() -> serde_json::Value {
+    json!({"dependencies": ["foo"], "preferVersion": "lowestSemver"})
+  }
+
+  /// Guard: when the referenced catalog defines the dependency, the
+  /// `catalog:` instances are valid and everything else follows them.
+  #[tokio::test]
+  async fn referenced_catalog_defines_the_dependency() {
+    let yarn_definition = ExpectedInstance {
+      state: InstanceState::valid(IsCatalogDefinition),
+      dependency_name: "foo",
+      id: "foo in /catalog of .yarnrc.yml",
+      actual: "^1.0.0",
+      expected: Some("^1.0.0"),
+      overridden: None,
+      severity: None,
+    };
+    let cases = [
+      (
+        TestBuilder::new()
+          .with_pnpm_package_manager()
+          .with_pnpm_catalogs("catalog:\n  foo: ^1.0.0\n"),
+        "catalog:",
+        definition("foo", "/catalog", "^1.0.0"),
+      ),
+      (
+        TestBuilder::new()
+          .with_pnpm_package_manager()
+          .with_pnpm_catalogs("catalogs:\n  x:\n    foo: ^1.0.0\n"),
+        "catalog:x",
+        definition("foo", "/catalogs/x", "^1.0.0"),
+      ),
+      (
+        TestBuilder::new()
+          .with_yarn_package_manager()
+          .with_text_file(".yarnrc.yml", "catalog:\n  foo: ^1.0.0\n"),
+        "catalog:",
+        yarn_definition,
+      ),
+    ];
+    for (builder, reference, definition) in cases {
+      let ctx = builder.with_packages(packages(&[reference, "^2.0.0"])).run().await;
+      let mut expected = locals(2);
+      expected.push(definition);
+      expected.push(foo(0, InstanceState::valid(IsCatalog), reference, reference));
+      expected.push(foo(1, InstanceState::fixable(DiffersToCatalog), "^2.0.0", reference));
+      expect(&ctx).to_have_instances(expected);
+    }
+  }
+
+  #[tokio::test]
+  async fn default_catalog_without_the_dependency_is_defined_from_the_highest_specifier() {
+    let cases = [
+      (None, vec![]),
+      (Some(FILLER), vec![definition("lodash", "/catalog", "^4.0.0")]),
+      (Some(FILLER_NAMED), vec![definition("lodash", "/catalogs/other", "^4.0.0")]),
+    ];
+    for (yaml, extra) in cases {
+      let ctx = run_pnpm(yaml, &["catalog:", "^1.0.0", "^2.0.0"], None).await;
+      let mut expected = locals(3);
+      expected.extend(extra);
+      expected.push(foo(
+        0,
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "catalog:",
+        "catalog:",
+      ));
+      expected.push(foo(1, missing(CatalogName::Default, "^2.0.0"), "^1.0.0", "catalog:"));
+      expected.push(foo(2, missing(CatalogName::Default, "^2.0.0"), "^2.0.0", "catalog:"));
+      expect(&ctx).to_have_instances(expected);
+    }
+  }
+
+  #[tokio::test]
+  async fn lowest_semver_group_defines_the_dependency_from_the_lowest_specifier() {
+    let ctx = run_pnpm(Some(FILLER), &["catalog:", "^1.0.0", "^2.0.0"], Some(lowest_group())).await;
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      local(2),
+      definition("lodash", "/catalog", "^4.0.0"),
+      foo(0, InstanceState::suspect(DependsOnMissingCatalogDefinition), "catalog:", "catalog:"),
+      foo(1, missing(CatalogName::Default, "^1.0.0"), "^1.0.0", "catalog:"),
+      foo(2, missing(CatalogName::Default, "^1.0.0"), "^2.0.0", "catalog:"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn named_catalog_that_does_not_exist_is_created_whatever_the_catalog_count() {
+    let ctx = run_pnpm(Some(FILLER_MANY), &["catalog:x", "^1.0.0"], None).await;
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      definition("lodash", "/catalog", "^4.0.0"),
+      definition("lodash", "/catalogs/a", "^4.0.0"),
+      definition("lodash", "/catalogs/b", "^4.0.0"),
+      foo(
+        0,
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "catalog:x",
+        "catalog:x",
+      ),
+      foo(1, missing(named("x"), "^1.0.0"), "^1.0.0", "catalog:x"),
+    ]);
+  }
+
+  /// The dependency is defined in `x`, but the instances reference `y`. The
+  /// definition in `x` is not a candidate for the winning specifier.
+  #[tokio::test]
+  async fn definition_in_another_catalog_does_not_count() {
+    let yaml = "catalogs:\n  x:\n    foo: ^9.0.0\n";
+    let ctx = run_pnpm(Some(yaml), &["catalog:y", "^1.0.0", "^2.0.0"], None).await;
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      local(2),
+      definition("foo", "/catalogs/x", "^9.0.0"),
+      foo(
+        0,
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "catalog:y",
+        "catalog:y",
+      ),
+      foo(1, missing(named("y"), "^2.0.0"), "^1.0.0", "catalog:y"),
+      foo(2, missing(named("y"), "^2.0.0"), "^2.0.0", "catalog:y"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn non_semver_mismatch_among_the_others_is_unfixable() {
+    let ctx = run_pnpm(None, &["catalog:x", "^1.0.0", "git+https://github.com/a/b.git"], None).await;
+    let unfixable = || InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(named("x")));
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      local(2),
+      foo(
+        0,
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "catalog:x",
+        "catalog:x",
+      ),
+      foo(1, unfixable(), "^1.0.0", "^1.0.0"),
+      foo(2, unfixable(), "git+https://github.com/a/b.git", "git+https://github.com/a/b.git"),
+    ]);
+  }
+
+  /// Guard: `catalog:` and `catalog:default` agree, so the defined default
+  /// catalog decides.
+  #[tokio::test]
+  async fn pnpm_catalog_and_catalog_default_agree_when_defined() {
+    let ctx = run_pnpm(Some("catalog:\n  foo: ^1.0.0\n"), &["catalog:", "catalog:default", "^2.0.0"], None).await;
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      local(2),
+      definition("foo", "/catalog", "^1.0.0"),
+      foo(0, InstanceState::valid(IsCatalog), "catalog:", "catalog:"),
+      foo(1, InstanceState::valid(IsCatalog), "catalog:default", "catalog:default"),
+      foo(2, InstanceState::fixable(DiffersToCatalog), "^2.0.0", "catalog:"),
+    ]);
+  }
+
+  /// The others take the form of `catalog:` reference the project already uses.
+  #[tokio::test]
+  async fn others_use_the_raw_specifier_the_catalog_instances_share() {
+    let ctx = run_pnpm(
+      Some("catalog:\n  foo: 1.0.0\n"),
+      &["catalog:default", "catalog:default", "1.0.0"],
+      None,
+    )
+    .await;
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      local(2),
+      definition("foo", "/catalog", "1.0.0"),
+      foo(0, InstanceState::valid(IsCatalog), "catalog:default", "catalog:default"),
+      foo(1, InstanceState::valid(IsCatalog), "catalog:default", "catalog:default"),
+      foo(2, InstanceState::fixable(DiffersToCatalog), "1.0.0", "catalog:default"),
+    ]);
+  }
+
+  /// A dependency missing from the catalog also takes the form the `catalog:` instances share.
+  #[tokio::test]
+  async fn missing_from_catalog_uses_the_raw_specifier_the_catalog_instances_share() {
+    let ctx = run_pnpm(None, &["catalog:default", "catalog:default", "^1.0.0"], None).await;
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      local(2),
+      foo(
+        0,
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "catalog:default",
+        "catalog:default",
+      ),
+      foo(
+        1,
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "catalog:default",
+        "catalog:default",
+      ),
+      foo(2, missing(CatalogName::Default, "^1.0.0"), "^1.0.0", "catalog:default"),
+    ]);
+  }
+
+  /// Every CLI filter leaves the catalog definitions visible to the decision,
+  /// though the filtered-out definitions are not reported.
+  mod filtered_runs {
+    use super::*;
+
+    const YAML: &str = "catalog:\n  foo: ^18.0.0\ncatalogs:\n  r17:\n    foo: ^17.0.0\n";
+
+    async fn run_filtered(types: &str) -> crate::context::Context {
+      TestBuilder::new()
+        .with_pnpm_package_manager()
+        .with_pnpm_catalogs(YAML)
+        .with_packages(packages(&["catalog:", "^16.0.0"]))
+        .with_flag("--dependency-types")
+        .with_flag(types)
+        .run()
+        .await
+    }
+
+    fn expected() -> Vec<ExpectedInstance> {
+      vec![
+        foo(0, InstanceState::valid(IsCatalog), "catalog:", "catalog:"),
+        foo(1, InstanceState::fixable(DiffersToCatalog), "^16.0.0", "catalog:"),
+      ]
+    }
+
+    #[tokio::test]
+    async fn dependency_types_prod_still_sees_the_catalog_definitions() {
+      expect(&run_filtered("prod").await).to_have_instances(expected());
+    }
+
+    #[tokio::test]
+    async fn excluding_the_default_catalog_still_sees_its_definitions() {
+      let ctx = run_filtered("!pnpmCatalog").await;
+      let mut expected = expected();
+      expected.insert(0, local(0));
+      expected.insert(1, local(1));
+      expected.insert(2, definition("foo", "/catalogs/r17", "^17.0.0"));
+      expect(&ctx).to_have_instances(expected);
+    }
+  }
+
+  #[tokio::test]
+  async fn package_manager_without_catalogs_cannot_define_the_dependency() {
+    let cases = [
+      (TestBuilder::new().with_npm_package_manager(), "catalog:"),
+      (
+        TestBuilder::new()
+          .with_yarn_package_manager()
+          .with_text_file(".yarnrc.yml", "nodeLinker: node-modules\n"),
+        "catalog:x",
+      ),
+    ];
+    for (builder, reference) in cases {
+      let ctx = builder.with_packages(packages(&[reference, "^1.0.0"])).run().await;
+      expect(&ctx).to_have_instances(vec![
+        local(0),
+        local(1),
+        foo(0, InstanceState::suspect(DependsOnMissingCatalogDefinition), reference, reference),
+        foo(1, InstanceState::unfixable(CannotInferCatalogFile), "^1.0.0", "^1.0.0"),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn yarn_4_10_can_define_the_dependency_in_a_named_catalog() {
+    let ctx = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_package_manager_field("yarn@4.10.0")
+      .with_packages(packages(&["catalog:x", "^1.0.0"]))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "root",
+        id: "root in /version of root",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      local(0),
+      local(1),
+      foo(
+        0,
+        InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        "catalog:x",
+        "catalog:x",
+      ),
+      foo(1, missing(named("x"), "^1.0.0"), "^1.0.0", "catalog:x"),
+    ]);
+  }
+
+  /// `MissingFromCatalog` can be given a severity on a highestSemver group.
+  #[tokio::test]
+  async fn missing_from_catalog_severity_is_configurable() {
+    use crate::instance::Severity;
+    let group = json!({"dependencies": ["foo"], "severity": {"MissingFromCatalog": "warn"}});
+    let ctx = run_pnpm(None, &["catalog:", "^1.0.0"], Some(group)).await;
+    let mut other = foo(1, missing(CatalogName::Default, "^1.0.0"), "^1.0.0", "catalog:");
+    other.severity = Some(Severity::Warn);
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      foo(0, InstanceState::suspect(DependsOnMissingCatalogDefinition), "catalog:", "catalog:"),
+      other,
+    ]);
+  }
+
+  // The tests below need `UnfixableInstance::DiffersToCatalogAndCatalogsDisagree`,
+  // which does not exist yet. They are compiled out until it does: replace
+  // `#[cfg(any())]` with nothing once the variant is added.
+  mod catalogs_disagree {
+    use super::*;
+
+    fn disagree() -> InstanceState {
+      InstanceState::unfixable(DiffersToCatalogAndCatalogsDisagree)
+    }
+
+    #[tokio::test]
+    async fn defined_and_undefined_catalogs_are_each_reported_and_the_others_are_unfixable() {
+      let yaml = "catalogs:\n  x:\n    foo: ^1.0.0\n";
+      let ctx = run_pnpm(Some(yaml), &["catalog:x", "catalog:y", "^18.0.0"], None).await;
+      expect(&ctx).to_have_instances(vec![
+        local(0),
+        local(1),
+        local(2),
+        definition("foo", "/catalogs/x", "^1.0.0"),
+        foo(0, InstanceState::valid(IsCatalog), "catalog:x", "catalog:x"),
+        foo(
+          1,
+          InstanceState::suspect(DependsOnMissingCatalogDefinition),
+          "catalog:y",
+          "catalog:y",
+        ),
+        foo(2, disagree(), "^18.0.0", "^18.0.0"),
+      ]);
+    }
+
+    /// Yarn reads `catalog:` from `catalog` and `catalog:default` from
+    /// `catalogs.default`, so they are two catalogs.
+    #[tokio::test]
+    async fn yarn_catalog_and_catalog_default_are_two_catalogs() {
+      let yarnrc = "catalog:\n  foo: ^1.0.0\ncatalogs:\n  default:\n    foo: ^2.0.0\n";
+      let ctx = TestBuilder::new()
+        .with_yarn_package_manager()
+        .with_text_file(".yarnrc.yml", yarnrc)
+        .with_packages(packages(&["catalog:", "catalog:default", "^3.0.0"]))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local(0),
+        local(1),
+        local(2),
+        ExpectedInstance {
+          state: InstanceState::valid(IsCatalogDefinition),
+          dependency_name: "foo",
+          id: "foo in /catalog of .yarnrc.yml",
+          actual: "^1.0.0",
+          expected: Some("^1.0.0"),
+          overridden: None,
+          severity: None,
+        },
+        ExpectedInstance {
+          state: InstanceState::valid(IsCatalogDefinition),
+          dependency_name: "foo",
+          id: "foo in /catalogs/default of .yarnrc.yml",
+          actual: "^2.0.0",
+          expected: Some("^2.0.0"),
+          overridden: None,
+          severity: None,
+        },
+        foo(0, InstanceState::valid(IsCatalog), "catalog:", "catalog:"),
+        foo(1, InstanceState::valid(IsCatalog), "catalog:default", "catalog:default"),
+        foo(2, disagree(), "^3.0.0", "^3.0.0"),
+      ]);
+    }
   }
 }
 
@@ -4836,6 +5486,8 @@ mod severity {
   #[tokio::test]
   async fn differs_to_catalog_warn() {
     let ctx = TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_pnpm_catalogs("catalog:\n  mix: 1.2.3\n")
       .with_packages(vec![json!({
         "name": "package-a",
         "dependencies": {"mix": "1.2.3"},
@@ -4875,6 +5527,15 @@ mod severity {
         overridden: None,
         severity: Some(Severity::None),
       },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "mix",
+        id: "mix in /catalog of pnpm-workspace.yaml",
+        actual: "1.2.3",
+        expected: Some("1.2.3"),
+        overridden: None,
+        severity: Some(Severity::None),
+      },
     ]);
   }
 
@@ -4882,6 +5543,8 @@ mod severity {
   #[tokio::test]
   async fn differs_to_catalog_error() {
     let ctx = TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_pnpm_catalogs("catalog:\n  mix: 1.2.3\n")
       .with_packages(vec![json!({
         "name": "package-a",
         "dependencies": {"mix": "1.2.3"},
@@ -4921,6 +5584,15 @@ mod severity {
         overridden: None,
         severity: Some(Severity::None),
       },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "mix",
+        id: "mix in /catalog of pnpm-workspace.yaml",
+        actual: "1.2.3",
+        expected: Some("1.2.3"),
+        overridden: None,
+        severity: Some(Severity::None),
+      },
     ]);
   }
 
@@ -4937,5 +5609,159 @@ mod severity {
       }))
       .run()
       .await;
+  }
+}
+
+/// An alias over several real packages decides the catalog, but the winning
+/// specifier is chosen per real package.
+mod catalog_protocol_with_alias_over_several_packages {
+  use {
+    super::*,
+    crate::{catalog_name::CatalogName, specifier::Specifier},
+  };
+
+  const YAML: &str = "catalogs:\n  other:\n    lodash: ^4.0.0\n";
+
+  fn other() -> CatalogName {
+    CatalogName::Named("other".to_string())
+  }
+
+  fn missing(winning: &str) -> InstanceState {
+    InstanceState::fixable(MissingFromCatalog {
+      catalog_name: other(),
+      winning_specifier: Specifier::new(winning),
+    })
+  }
+
+  fn local(name: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: name,
+      id: Box::leak(format!("{name} in /version of {name}").into_boxed_str()),
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn lodash_definition() -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsCatalogDefinition),
+      dependency_name: "lodash",
+      id: "lodash in /catalogs/other of pnpm-workspace.yaml",
+      actual: "^4.0.0",
+      expected: Some("^4.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn alias_instance(
+    state: InstanceState,
+    package: &'static str,
+    real_name: &'static str,
+    actual: &'static str,
+    expected: &'static str,
+  ) -> ExpectedInstance {
+    ExpectedInstance {
+      state,
+      dependency_name: "r",
+      id: Box::leak(format!("{real_name} in /dependencies of {package}").into_boxed_str()),
+      actual,
+      expected: Some(expected),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn catalog_instance(package: &'static str, real_name: &'static str) -> ExpectedInstance {
+    alias_instance(
+      InstanceState::suspect(DependsOnMissingCatalogDefinition),
+      package,
+      real_name,
+      "catalog:other",
+      "catalog:other",
+    )
+  }
+
+  fn config(prefer_version: &str) -> serde_json::Value {
+    json!({
+      "dependencyGroups": [{"aliasName": "r", "dependencies": ["react", "react-dom"]}],
+      "versionGroups": [{"dependencies": ["r"], "preferVersion": prefer_version}],
+    })
+  }
+
+  fn packages(react_dom_b: &str, react_dom_c: &str) -> Vec<serde_json::Value> {
+    vec![
+      json!({"name": "a", "version": "0.0.0", "dependencies": {"react": "catalog:other", "react-dom": "catalog:other"}}),
+      json!({"name": "b", "version": "0.0.0", "dependencies": {"react": "18.0.0", "react-dom": react_dom_b}}),
+      json!({"name": "c", "version": "0.0.0", "dependencies": {"react": "18.0.0", "react-dom": react_dom_c}}),
+    ]
+  }
+
+  fn locals() -> Vec<ExpectedInstance> {
+    vec![local("a"), local("b"), local("c"), lodash_definition()]
+  }
+
+  #[tokio::test]
+  async fn highest_semver_group_picks_the_winner_per_real_package() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(YAML)
+      .with_packages(packages("18.2.0", "18.2.0"))
+      .with_config(config("highestSemver"))
+      .run()
+      .await;
+    let mut expected = locals();
+    expected.extend([
+      catalog_instance("a", "react"),
+      catalog_instance("a", "react-dom"),
+      alias_instance(missing("18.0.0"), "b", "react", "18.0.0", "catalog:other"),
+      alias_instance(missing("18.2.0"), "b", "react-dom", "18.2.0", "catalog:other"),
+      alias_instance(missing("18.0.0"), "c", "react", "18.0.0", "catalog:other"),
+      alias_instance(missing("18.2.0"), "c", "react-dom", "18.2.0", "catalog:other"),
+    ]);
+    expect(&ctx).to_have_instances(expected);
+  }
+
+  #[tokio::test]
+  async fn lowest_semver_group_picks_the_winner_per_real_package() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(YAML)
+      .with_packages(packages("18.2.0", "18.3.0"))
+      .with_config(config("lowestSemver"))
+      .run()
+      .await;
+    let mut expected = locals();
+    expected.extend([
+      catalog_instance("a", "react"),
+      catalog_instance("a", "react-dom"),
+      alias_instance(missing("18.0.0"), "b", "react", "18.0.0", "catalog:other"),
+      alias_instance(missing("18.2.0"), "b", "react-dom", "18.2.0", "catalog:other"),
+      alias_instance(missing("18.0.0"), "c", "react", "18.0.0", "catalog:other"),
+      alias_instance(missing("18.2.0"), "c", "react-dom", "18.3.0", "catalog:other"),
+    ]);
+    expect(&ctx).to_have_instances(expected);
+  }
+
+  #[tokio::test]
+  async fn only_the_package_whose_specifiers_cannot_be_merged_is_unfixable() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(YAML)
+      .with_packages(packages("18.2.0", "github:facebook/react"))
+      .with_config(config("highestSemver"))
+      .run()
+      .await;
+    let unfixable = || InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(other()));
+    let mut expected = locals();
+    expected.extend([
+      catalog_instance("a", "react"),
+      catalog_instance("a", "react-dom"),
+      alias_instance(missing("18.0.0"), "b", "react", "18.0.0", "catalog:other"),
+      alias_instance(unfixable(), "b", "react-dom", "18.2.0", "18.2.0"),
+      alias_instance(missing("18.0.0"), "c", "react", "18.0.0", "catalog:other"),
+      alias_instance(unfixable(), "c", "react-dom", "github:facebook/react", "github:facebook/react"),
+    ]);
+    expect(&ctx).to_have_instances(expected);
   }
 }

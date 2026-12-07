@@ -171,6 +171,46 @@ fn pnpm_fix_missing_from_catalog_inserts_definition() {
 }
 
 #[test]
+fn pnpm_fix_missing_from_catalog_with_a_catalog_instance_in_the_group() {
+  // No catalog defines `react`; `pkg-a` already says `catalog:`. The
+  // definition is written from the other instances and they switch to it.
+  let ctx = TestBuilder::new()
+    .with_pnpm_package_manager()
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "catalog:"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^1.0.0"}}),
+      json!({"name": "pkg-c", "version": "0.0.0", "dependencies": {"react": "^1.2.0"}}),
+    ])
+    .with_version_group(json!({
+      "label": "enforce catalog",
+      "dependencies": ["react"],
+      "policy": "catalog",
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  let yaml = pnpm_yaml(&ctx).expect("workspace yaml should exist");
+  let inserted = yaml
+    .contents
+    .get("catalog")
+    .and_then(|m| m.get("react"))
+    .and_then(|v| v.as_str())
+    .map(str::to_string);
+  assert_eq!(inserted, Some("^1.2.0".to_string()), "yaml should define react");
+
+  for name in ["pkg-a", "pkg-b", "pkg-c"] {
+    assert_eq!(
+      find_package(&ctx, name)
+        .contents
+        .pointer("/dependencies/react")
+        .and_then(|v| v.as_str()),
+      Some("catalog:"),
+      "{name} should use catalog:"
+    );
+  }
+}
+
+#[test]
 fn pnpm_fix_missing_from_named_catalog() {
   let yaml = "catalogs:\n  react18:\n    lodash: ^4.0.0\n";
   let ctx = TestBuilder::new()
@@ -2548,6 +2588,156 @@ async fn pnpm_fix_edits_a_catalog_whose_name_contains_slash_or_tilde() {
     assert_eq!(
       run.disk.written_text(&run.disk.root().join("pnpm-workspace.yaml")),
       Some(format!("catalogs:\n  {name}:\n    react: 2.5.0\n"))
+    );
+  }
+}
+
+/// A `catalog:` instance in a highestSemver group decides only when the
+/// catalog it references defines the dependency.
+mod catalog_protocol_in_preferred_semver_group {
+  use super::*;
+
+  fn builder(yaml: &str, specifiers: &[&str]) -> TestBuilder {
+    let packages = specifiers
+      .iter()
+      .enumerate()
+      .map(|(index, specifier)| json!({"name": format!("pkg-{index}"), "version": "0.0.0", "dependencies": {"foo": specifier}}))
+      .collect();
+    TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs(yaml)
+      .with_packages(packages)
+  }
+
+  fn written_foo(run: &crate::test::builder::CommandRun, index: usize) -> Option<String> {
+    let text = run
+      .disk
+      .written_text(&run.disk.root().join(format!("packages/pkg-{index}/package.json")))?;
+    let json: serde_json::Value = serde_json::from_str(&text).expect("a package.json is written");
+    json.pointer("/dependencies/foo").and_then(|v| v.as_str()).map(str::to_string)
+  }
+
+  fn written_yaml(run: &crate::test::builder::CommandRun) -> Option<String> {
+    run.disk.written_text(&run.disk.root().join("pnpm-workspace.yaml"))
+  }
+
+  #[tokio::test]
+  async fn defines_the_dependency_with_the_highest_specifier_and_rewrites_the_others() {
+    let run = builder("catalog:\n  lodash: ^4.0.0\n", &["catalog:", "^1.0.0", "^2.0.0"])
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result);
+    assert_eq!(written_yaml(&run).as_deref(), Some("catalog:\n  lodash: ^4.0.0\n  foo: ^2.0.0\n"));
+    assert_eq!(written_foo(&run, 0), None, "the catalog: instance is left as it is");
+    assert_eq!(written_foo(&run, 1).as_deref(), Some("catalog:"));
+    assert_eq!(written_foo(&run, 2).as_deref(), Some("catalog:"));
+  }
+
+  #[tokio::test]
+  async fn filtered_run_does_not_overwrite_the_catalog_definition() {
+    let run = builder(
+      "catalog:\n  foo: ^18.0.0\ncatalogs:\n  r17:\n    foo: ^17.0.0\n",
+      &["catalog:", "^16.0.0"],
+    )
+    .with_flag("--dependency-types")
+    .with_flag("prod")
+    .run_command()
+    .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result);
+    assert_eq!(written_yaml(&run), None, "the catalog definitions are not written");
+    assert_eq!(written_foo(&run, 0), None);
+    assert_eq!(written_foo(&run, 1).as_deref(), Some("catalog:"));
+  }
+
+  #[tokio::test]
+  async fn writes_nothing_when_the_catalogs_referenced_disagree() {
+    let run = builder("catalogs:\n  x:\n    foo: ^1.0.0\n", &["catalog:x", "catalog:y", "^18.0.0"])
+      .run_command()
+      .await;
+    assert_eq!(written_yaml(&run), None);
+    for index in 0..3 {
+      assert_eq!(written_foo(&run, index), None, "pkg-{index} must not be written");
+    }
+  }
+}
+
+#[test]
+fn pnpm_fix_keeps_catalog_definition_when_a_dependency_group_excludes_it() {
+  // The catalog definition is outside the dependency group (wrong dependency
+  // type) but still defines react. The sibling follows the catalog and the
+  // yaml is not rewritten to the sibling's version.
+  let yaml = "catalog:\n  react: ^18.0.0\n";
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs(yaml)
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "catalog:"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^17.0.0"}}),
+    ])
+    .with_config(json!({
+      "dependencyGroups": [{
+        "aliasName": "react-stack",
+        "dependencies": ["react"],
+        "dependencyTypes": ["prod"],
+      }],
+    }))
+    .build_and_visit_packages();
+  let ctx = run_fix_ok(ctx);
+
+  let got = pnpm_yaml(&ctx)
+    .unwrap()
+    .contents
+    .get("catalog")
+    .and_then(|m| m.get("react"))
+    .and_then(|v| v.as_str())
+    .map(str::to_string);
+  assert_eq!(got, Some("^18.0.0".to_string()), "catalog definition should be unchanged");
+  assert!(!pnpm_yaml(&ctx).unwrap().is_dirty(), "yaml should not be written");
+  assert_eq!(
+    find_package(&ctx, "pkg-b")
+      .contents
+      .pointer("/dependencies/react")
+      .and_then(|v| v.as_str()),
+    Some("catalog:"),
+    "sibling should now use catalog:"
+  );
+}
+
+/// An alias over several real packages writes one catalog entry per real
+/// package, each with its own winning specifier.
+mod alias_over_several_packages {
+  use super::*;
+
+  #[tokio::test]
+  async fn pnpm_fix_writes_each_real_package_with_its_own_winning_specifier() {
+    let run = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs("catalogs:\n  other:\n    lodash: ^4.0.0\n")
+      .with_packages(vec![
+        json!({"name": "a", "version": "0.0.0", "dependencies": {"react": "18.0.0", "react-dom": "18.2.0"}}),
+        json!({"name": "b", "version": "0.0.0", "dependencies": {"react": "18.0.0", "react-dom": "18.2.0"}}),
+      ])
+      .with_config(json!({
+        "dependencyGroups": [{"aliasName": "r", "dependencies": ["react", "react-dom"]}],
+        "versionGroups": [{"label": "enforce catalog", "dependencies": ["r"], "policy": "catalog"}],
+      }))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    let yaml = run
+      .disk
+      .written_text(&run.disk.root().join("pnpm-workspace.yaml"))
+      .expect("pnpm-workspace.yaml is written");
+    let mut lines: Vec<&str> = yaml.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+      lines,
+      vec![
+        "    lodash: ^4.0.0",
+        "    react-dom: 18.2.0",
+        "    react: 18.0.0",
+        "  other:",
+        "catalogs:"
+      ]
     );
   }
 }

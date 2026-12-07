@@ -1,0 +1,20 @@
+---
+title: DiffersToCatalogAndCatalogsDisagree
+status: unfixable
+description: Dependency should use the catalog protocol but the instances which use it reference different catalogs
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
+- ✓ The `catalog:` instances in the group reference two or more different catalogs
+- ✘ Instance does not use the `catalog:` protocol
+- ? Syncpack cannot determine which catalog the instance should use
+
+Each `catalog:` instance is reported as [IsCatalog](STATUS_IS_CATALOG) or [DependsOnMissingCatalogDefinition](STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION) on its own merits. In pnpm and Bun `catalog:` and `catalog:default` are the same catalog; in Yarn they are different catalogs.
+
+## Severity
+
+<SeverityUnfixable />

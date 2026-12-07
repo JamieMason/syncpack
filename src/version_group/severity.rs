@@ -87,6 +87,7 @@ pub(super) const PREFERRED_SEMVER_KEYS: &[&str] = &[
   "SemverRangeMismatch",
   "DiffersToLocal",
   "DiffersToCatalog",
+  "MissingFromCatalog",
   "DiffersToHighestOrLowestSemver",
 ];
 pub(super) const SAME_RANGE_KEYS: &[&str] = &["SemverRangeMismatch"];

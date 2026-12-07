@@ -163,7 +163,7 @@ impl Instance {
   /// Whether this instance was sourced from a catalog (pnpm or Bun) rather
   /// than a regular package.json dependency.
   pub fn is_catalog_instance(&self) -> bool {
-    self.descriptor.dependency_type.catalog.is_some()
+    self.catalog_name().is_some()
   }
 
   /// Index into `Sources::all` for the file this instance reads from.

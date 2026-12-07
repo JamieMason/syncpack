@@ -198,6 +198,7 @@ namespace VersionGroup {
       SemverRangeMismatch?: Severity;
       DiffersToLocal?: Severity;
       DiffersToCatalog?: Severity;
+      MissingFromCatalog?: Severity;
       DiffersToHighestOrLowestSemver?: Severity;
     };
   }
@@ -382,6 +383,7 @@ export type StatusCode =
   | 'SameMinorMismatch'
   | 'SameMinorHasMajorMismatch'
   | 'NotUsingCatalogAndCatalogUnknown'
+  | 'DiffersToCatalogAndCatalogsDisagree'
   | 'MissingFromCatalogAndNonSemverMismatch'
   | 'CannotInferCatalogFile'
   | 'DependsOnMissingSnapTarget'

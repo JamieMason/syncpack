@@ -105,6 +105,7 @@ export function linkAliases() {
     STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION: '/status/depends-on-missing-catalog-definition/',
     STATUS_DEPENDS_ON_MISSING_SNAP_TARGET: '/status/depends-on-missing-snap-target/',
     STATUS_DIFFERS_TO_CATALOG: '/status/differs-to-catalog/',
+    STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE: '/status/differs-to-catalog-and-catalogs-disagree/',
     STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER: '/status/differs-to-highest-or-lowest-semver/',
     STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_MINOR: '/status/differs-to-highest-or-lowest-semver-minor/',
     STATUS_DIFFERS_TO_LOCAL: '/status/differs-to-local/',

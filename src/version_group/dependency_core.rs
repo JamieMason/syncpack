@@ -111,13 +111,9 @@ impl DependencyCore {
     }
   }
 
-  /// The `catalog:` specifier of the first instance which has one.
-  pub fn get_catalog_protocol_specifier(&self, arena: &[Instance]) -> Option<Rc<Specifier>> {
-    self
-      .peers(arena)
-      .map(|instance| &instance.descriptor.specifier)
-      .find(|specifier| specifier.is_catalog())
-      .map(Rc::clone)
+  /// Does any instance use the `catalog:` protocol?
+  pub fn uses_catalog_protocol(&self, arena: &[Instance]) -> bool {
+    self.peers(arena).any(|instance| instance.descriptor.specifier.is_catalog())
   }
 
   /// Does any instance have a specifier with a semver version in it?

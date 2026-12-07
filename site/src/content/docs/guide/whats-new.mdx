@@ -42,11 +42,27 @@ Syncpack also reads `packageManager` in the root `package.json`, such as `"pnpm@
 ## `**/` patterns match whole names <Badge text="15.6.0" variant="note" />
 
 A `dependencies` or `packages` pattern in any group, or in `--dependencies` and `--packages`, which starts with `**/`, such as `**/zoo`, now matches `zoo`, `@scope/zoo` and `qar/zoo` but no longer `kazoo`. Before, it matched any name ending in `zoo`.
+## `catalog:` is checked in Highest Semver and Lowest Semver groups
+
+When any instance of a dependency uses `catalog:` and no locally developed package decides first, a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) group now checks that every `catalog:` instance references the same catalog and that the catalog defines the dependency. pnpm and Bun treat `catalog:` and `catalog:default` as the same catalog; Yarn treats them as different ones.
+
+- A `catalog:` reference to a definition which does not exist is now reported as [DependsOnMissingCatalogDefinition](STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION). Before, it passed silently in these groups.
+- The other instances are then [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG), and [`fix`](COMMAND_FIX) adds the dependency to the catalog with the highest version, or the lowest in a Lowest Semver group, then rewrites them. When the versions cannot be merged, or the package manager cannot create catalogs, they are [MissingFromCatalogAndNonSemverMismatch](STATUS_MISSING_FROM_CATALOG_AND_NON_SEMVER_MISMATCH) or [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE).
+- When the `catalog:` instances reference different catalogs, the others are [DiffersToCatalogAndCatalogsDisagree](STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE), which `fix` does not change.
+- [`severity`](REF_SEVERITY) accepts `MissingFromCatalog` on these groups.
+
+Whether a catalog defines a dependency is judged against every catalog in the project, even when `--dependency-types` or other filters leave the definitions out of the run. This applies to Catalog groups too.
+
 ## Yarn catalogs
 
 Syncpack reads [Yarn catalogs](REF_DEPENDENCY_TYPES#catalog-names) (Yarn 4.10+) from the root `.yarnrc.yml`, as it does pnpm and Bun catalogs. Use `yarnCatalog` and `yarnCatalog:<name>` in `--dependency-types` and in group `dependencyTypes`. [`fix`](COMMAND_FIX) and [`update`](COMMAND_UPDATE) edit the file and leave the rest of it byte-for-byte; `fix` adds a missing dependency only when the project is known to use Yarn 4.10.0 or later, otherwise it reports [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE). A `.yarnrc.yml` which cannot be parsed stops every command with an error naming the file, line and column.
 
 In Yarn, `catalog:default` means `catalogs.default`, not the top-level `catalog`. In pnpm and Bun, `catalogs.default` is the default catalog, the same as `catalog`, and `fix` adds missing entries to whichever of the two exists. A file which defines both stops every command with an error, as pnpm rejects it.
+
+Catalog fixes now pick the version to add more carefully:
+
+- Instances already using `catalog:` are no longer counted when choosing the version to add to a catalog. Before, in a Catalog group they stopped the others being added, and those were reported as [MissingFromCatalogAndNonSemverMismatch](STATUS_MISSING_FROM_CATALOG_AND_NON_SEMVER_MISMATCH). Now they are [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG) and `fix` adds the definition.
+- The version is chosen per package. With a [`dependencyGroups`](CONFIG_DEPENDENCY_GROUPS) alias over `react` and `react-dom`, each gets its own version. The alias still decides which catalog they use.
 
 A Bun project with no root package.json now reports [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE). Catalog files are written before package.json files, so a catalog file which cannot be written leaves every package.json untouched. An empty `catalog:` key is filled in; any other non-mapping value is left alone and reported.
 

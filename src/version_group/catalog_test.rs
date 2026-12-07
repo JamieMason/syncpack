@@ -999,6 +999,186 @@ mod missing_from_catalog {
   }
 
   #[tokio::test]
+  async fn catalog_group_catalog_instance_does_not_block_missing_definition_zero_catalogs_pnpm() {
+    // The dependency is in no catalog, one instance already says `catalog:`.
+    // It is left out of the choice of version to add, so the others are
+    // fixable with the highest of their own specifiers.
+    let winning = Specifier::new("^1.2.0");
+    let ctx = TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "catalog:"}}),
+        json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^1.0.0"}}),
+        json!({"name": "pkg-c", "version": "0.0.0", "dependencies": {"react": "^1.2.0"}}),
+      ])
+      .with_version_group(json!({
+        "label": "enforce catalog",
+        "dependencies": ["react"],
+        "policy": "catalog",
+      }))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-a",
+        id: "pkg-a in /version of pkg-a",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-b",
+        id: "pkg-b in /version of pkg-b",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-c",
+        id: "pkg-c in /version of pkg-c",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(MissingFromCatalog {
+          catalog_name: CatalogName::Default,
+          winning_specifier: Rc::clone(&winning),
+        }),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-b",
+        actual: "^1.0.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(MissingFromCatalog {
+          catalog_name: CatalogName::Default,
+          winning_specifier: Rc::clone(&winning),
+        }),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-c",
+        actual: "^1.2.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  #[tokio::test]
+  async fn catalog_group_named_catalog_instance_does_not_block_missing_definition() {
+    // `utils` exists without the dependency and one instance already says
+    // `catalog:utils`. The others are fixable into that catalog.
+    let yaml = "catalogs:\n  utils:\n    lodash: ^4.0.0\n";
+    let winning = Specifier::new("^1.2.0");
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(yaml)
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "catalog:utils"}}),
+        json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^1.0.0"}}),
+        json!({"name": "pkg-c", "version": "0.0.0", "dependencies": {"react": "^1.2.0"}}),
+      ])
+      .with_version_group(json!({
+        "label": "enforce catalog",
+        "dependencies": ["react"],
+        "policy": "catalog",
+      }))
+      .run()
+      .await;
+
+    let utils = || CatalogName::Named("utils".to_string());
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-a",
+        id: "pkg-a in /version of pkg-a",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-b",
+        id: "pkg-b in /version of pkg-b",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-c",
+        id: "pkg-c in /version of pkg-c",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::suspect(DependsOnMissingCatalogDefinition),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:utils",
+        expected: Some("catalog:utils"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(MissingFromCatalog {
+          catalog_name: utils(),
+          winning_specifier: Rc::clone(&winning),
+        }),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-b",
+        actual: "^1.0.0",
+        expected: Some("catalog:utils"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(MissingFromCatalog {
+          catalog_name: utils(),
+          winning_specifier: Rc::clone(&winning),
+        }),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-c",
+        actual: "^1.2.0",
+        expected: Some("catalog:utils"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "lodash",
+        id: "lodash in /catalogs/utils of pnpm-workspace.yaml",
+        actual: "^4.0.0",
+        expected: Some("^4.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  #[tokio::test]
   async fn catalog_group_missing_zero_catalogs_bun() {
     // No catalogs configured, PM=bun, root package.json exists → MissingFromCatalog(Default).
     let winning = Specifier::new("^18.0.0");
@@ -3097,6 +3277,279 @@ mod pnpm_catalogs_default {
         severity: None,
       },
       definition(),
+    ]);
+  }
+}
+
+mod filtered_runs {
+  use super::*;
+
+  /// The catalog definitions are filtered out by `--dependency-types prod`
+  /// but still decide whether the catalog defines the dependency.
+  #[tokio::test]
+  async fn filtered_out_definitions_still_count_as_defined() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\n")
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "catalog:"}}),
+        json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^16.0.0"}}),
+      ])
+      .with_version_group(json!({
+        "label": "enforce catalog",
+        "dependencies": ["react"],
+        "policy": "catalog",
+      }))
+      .with_flag("--dependency-types")
+      .with_flag("prod")
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalog),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-b",
+        actual: "^16.0.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+  /// The distinct catalogs are counted from every definition, so two
+  /// catalogs stay ambiguous when the filters leave neither definition.
+  #[tokio::test]
+  async fn filtered_out_definitions_still_count_towards_ambiguity() {
+    for filter in [["--dependencies", "zod"], ["--dependency-types", "prod"]] {
+      let ctx = TestBuilder::new()
+        .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\ncatalogs:\n  utils:\n    lodash: ^4.0.0\n")
+        .with_packages(vec![
+          json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zod": "^3.0.0"}}),
+          json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"zod": "^3.1.0"}}),
+        ])
+        .with_version_group(json!({
+          "label": "enforce catalog",
+          "dependencies": ["zod"],
+          "policy": "catalog",
+        }))
+        .with_flag(filter[0])
+        .with_flag(filter[1])
+        .run()
+        .await;
+
+      let zod = |package: &str, actual: &'static str| ExpectedInstance {
+        state: InstanceState::unfixable(NotUsingCatalogAndCatalogUnknown),
+        dependency_name: "zod",
+        id: Box::leak(format!("zod in /dependencies of {package}").into_boxed_str()),
+        actual,
+        expected: Some(actual),
+        overridden: None,
+        severity: None,
+      };
+      let expected = vec![zod("pkg-a", "^3.0.0"), zod("pkg-b", "^3.1.0")];
+      expect(&ctx).to_have_instances(expected);
+    }
+  }
+}
+
+/// A dependency group's alias replaces the name on both the catalog
+/// definition and its consumers only when they share the group. The catalog
+/// still defines the dependency when the definition falls outside the group.
+mod aliased_dependencies {
+  use super::*;
+
+  #[tokio::test]
+  async fn definition_outside_the_group_still_counts_as_defined() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\n")
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "catalog:"}}),
+        json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"react": "^17.0.0"}}),
+      ])
+      .with_config(json!({
+        "dependencyGroups": [{
+          "aliasName": "react-stack",
+          "dependencies": ["react"],
+          "dependencyTypes": ["prod"],
+        }],
+        "versionGroups": [{
+          "label": "enforce catalog",
+          "dependencies": ["react-stack"],
+          "policy": "catalog",
+        }],
+      }))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-a",
+        id: "pkg-a in /version of pkg-a",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "pkg-b",
+        id: "pkg-b in /version of pkg-b",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalog),
+        dependency_name: "react-stack",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
+        dependency_name: "react-stack",
+        id: "react in /dependencies of pkg-b",
+        actual: "^17.0.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalogDefinition),
+        dependency_name: "react",
+        id: "react in /catalog of pnpm-workspace.yaml",
+        actual: "^18.0.0",
+        expected: Some("^18.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+}
+
+/// An alias over several real packages decides the catalog, but each real
+/// package gets its own winning specifier.
+mod alias_over_several_packages {
+  use super::*;
+
+  const YAML: &str = "catalogs:\n  other:\n    lodash: ^4.0.0\n";
+
+  fn other() -> CatalogName {
+    CatalogName::Named("other".to_string())
+  }
+
+  fn missing(winning: &str) -> InstanceState {
+    InstanceState::fixable(MissingFromCatalog {
+      catalog_name: other(),
+      winning_specifier: Specifier::new(winning),
+    })
+  }
+
+  fn local(name: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: name,
+      id: Box::leak(format!("{name} in /version of {name}").into_boxed_str()),
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn lodash_definition() -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsCatalogDefinition),
+      dependency_name: "lodash",
+      id: "lodash in /catalogs/other of pnpm-workspace.yaml",
+      actual: "^4.0.0",
+      expected: Some("^4.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn alias_instance(
+    state: InstanceState,
+    package: &'static str,
+    real_name: &'static str,
+    actual: &'static str,
+    expected: &'static str,
+  ) -> ExpectedInstance {
+    ExpectedInstance {
+      state,
+      dependency_name: "r",
+      id: Box::leak(format!("{real_name} in /dependencies of {package}").into_boxed_str()),
+      actual,
+      expected: Some(expected),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn config() -> serde_json::Value {
+    json!({
+      "dependencyGroups": [{"aliasName": "r", "dependencies": ["react", "react-dom"]}],
+      "versionGroups": [{"label": "enforce catalog", "dependencies": ["r"], "policy": "catalog"}],
+    })
+  }
+
+  fn packages(react_dom_a: &str, react_dom_b: &str) -> Vec<serde_json::Value> {
+    vec![
+      json!({"name": "a", "version": "0.0.0", "dependencies": {"react": "18.0.0", "react-dom": react_dom_a}}),
+      json!({"name": "b", "version": "0.0.0", "dependencies": {"react": "18.0.0", "react-dom": react_dom_b}}),
+    ]
+  }
+
+  #[tokio::test]
+  async fn each_real_package_gets_its_own_winning_specifier() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(YAML)
+      .with_packages(packages("18.2.0", "18.2.0"))
+      .with_config(config())
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("a"),
+      local("b"),
+      lodash_definition(),
+      alias_instance(missing("18.0.0"), "a", "react", "18.0.0", "catalog:other"),
+      alias_instance(missing("18.2.0"), "a", "react-dom", "18.2.0", "catalog:other"),
+      alias_instance(missing("18.0.0"), "b", "react", "18.0.0", "catalog:other"),
+      alias_instance(missing("18.2.0"), "b", "react-dom", "18.2.0", "catalog:other"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn only_the_package_whose_specifiers_cannot_be_merged_is_unfixable() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(YAML)
+      .with_packages(packages("18.2.0", "github:facebook/react"))
+      .with_config(config())
+      .run()
+      .await;
+    let unfixable = InstanceState::unfixable(MissingFromCatalogAndNonSemverMismatch(other()));
+    expect(&ctx).to_have_instances(vec![
+      local("a"),
+      local("b"),
+      lodash_definition(),
+      alias_instance(missing("18.0.0"), "a", "react", "18.0.0", "catalog:other"),
+      alias_instance(unfixable.clone(), "a", "react-dom", "18.2.0", "18.2.0"),
+      alias_instance(missing("18.0.0"), "b", "react", "18.0.0", "catalog:other"),
+      alias_instance(unfixable, "b", "react-dom", "github:facebook/react", "github:facebook/react"),
     ]);
   }
 }

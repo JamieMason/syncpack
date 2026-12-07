@@ -29,6 +29,8 @@ Treat all dependencies from the [AWS SDK for JavaScript](https://aws.amazon.com/
 
 With the above config: "@aws-sdk/core", "@aws-sdk/middleware-logger" etc will be treated as if they were one dependency, so any differences in their versions will be caught in the usual way.
 
+For catalogs, an alias decides which catalog the dependencies use, but each package still gets its own version. If the alias covers `react` and `react-dom`, `fix` adds each to the catalog with its own version.
+
 ## Configuration
 
 ### aliasName <Badge text="Required" variant="danger" />

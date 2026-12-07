@@ -687,16 +687,21 @@ fn of_maps_each_package_manager_to_its_strategy() {
   assert_eq!(of(Some(PackageManager::Pnpm)), CatalogStrategy::Pnpm);
   assert_eq!(of(Some(PackageManager::Bun)), CatalogStrategy::Bun);
   assert_eq!(of(Some(PackageManager::Npm)), CatalogStrategy::None);
-  assert_eq!(of(Some(PackageManager::Yarn)), CatalogStrategy::Yarn { can_create_default: false });
+  assert_eq!(
+    of(Some(PackageManager::Yarn)),
+    CatalogStrategy::Yarn {
+      can_create_catalogs: false
+    }
+  );
   assert_eq!(of(Some(PackageManager::Unknown)), CatalogStrategy::None);
   assert_eq!(of(None), CatalogStrategy::None);
 }
 
 #[test]
 fn only_pnpm_and_bun_can_create_a_default_catalog() {
-  assert!(CatalogStrategy::Pnpm.can_create_default());
-  assert!(CatalogStrategy::Bun.can_create_default());
-  assert!(!CatalogStrategy::None.can_create_default());
+  assert!(CatalogStrategy::Pnpm.can_create_catalogs());
+  assert!(CatalogStrategy::Bun.can_create_catalogs());
+  assert!(!CatalogStrategy::None.can_create_catalogs());
 }
 
 #[test]

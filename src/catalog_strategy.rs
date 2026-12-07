@@ -25,9 +25,9 @@ pub enum CatalogStrategy {
   Pnpm,
   /// Catalogs live in the root package.json, at the top or under `/workspaces`.
   Bun,
-  /// Catalogs live in the root `.yarnrc.yml`, which can only be given a default
-  /// catalog when the project's Yarn reads catalogs.
-  Yarn { can_create_default: bool },
+  /// Catalogs live in the root `.yarnrc.yml`, which can only be given new
+  /// catalogs when the project's Yarn reads catalogs.
+  Yarn { can_create_catalogs: bool },
 }
 
 impl CatalogStrategy {
@@ -37,7 +37,7 @@ impl CatalogStrategy {
       Some(PackageManager::Pnpm) => Self::Pnpm,
       Some(PackageManager::Bun) if disk.package_json_root().is_some() => Self::Bun,
       Some(PackageManager::Yarn) => Self::Yarn {
-        can_create_default: yarn::supports_catalogs(disk),
+        can_create_catalogs: yarn::supports_catalogs(disk),
       },
       _ => Self::None,
     }
@@ -63,9 +63,9 @@ impl CatalogStrategy {
     }
   }
 
-  /// Whether a default catalog can be created when the project has none.
-  pub fn can_create_default(self) -> bool {
-    matches!(self, Self::Pnpm | Self::Bun | Self::Yarn { can_create_default: true })
+  /// Whether a catalog, default or named, can be created when the project lacks it.
+  pub fn can_create_catalogs(self) -> bool {
+    matches!(self, Self::Pnpm | Self::Bun | Self::Yarn { can_create_catalogs: true })
   }
 
   /// Define `dep_name` as `specifier` in the catalog called `catalog_name`,

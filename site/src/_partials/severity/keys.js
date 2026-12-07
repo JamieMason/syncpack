@@ -19,6 +19,7 @@ export const KEYS = {
     { name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' },
     { name: 'DiffersToLocal', slug: 'differs-to-local' },
     { name: 'DiffersToCatalog', slug: 'differs-to-catalog' },
+    { name: 'MissingFromCatalog', slug: 'missing-from-catalog' },
     {
       name: 'DiffersToHighestOrLowestSemver',
       slug: 'differs-to-highest-or-lowest-semver',
@@ -28,6 +29,7 @@ export const KEYS = {
     { name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' },
     { name: 'DiffersToLocal', slug: 'differs-to-local' },
     { name: 'DiffersToCatalog', slug: 'differs-to-catalog' },
+    { name: 'MissingFromCatalog', slug: 'missing-from-catalog' },
     {
       name: 'DiffersToHighestOrLowestSemver',
       slug: 'differs-to-highest-or-lowest-semver',

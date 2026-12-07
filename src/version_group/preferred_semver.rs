@@ -1,22 +1,25 @@
 use {
   super::{
-    Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, highest_eligible_for, indent,
+    Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9,
+    catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
+    highest_eligible_for, indent,
     preferred_range::{
       Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range, mark_unless_its_range_mismatches,
     },
     sort_updates_desc,
   },
   crate::{
+    catalog_name::CatalogName,
     cli::UpdateTarget,
     context::Context,
-    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance},
+    instance::{FixableInstance, Instance, Name, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance},
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
     semver_range::SemverRange,
     specifier::Specifier,
   },
   log::debug,
-  std::rc::Rc,
+  std::{collections::HashMap, rc::Rc},
 };
 
 #[cfg(test)]
@@ -31,8 +34,9 @@ enum DecidedBy {
   InvalidLocalPackage,
   /// The dependency is a package developed in this monorepo: its own version.
   LocalPackage(Rc<Specifier>),
-  /// An instance uses the `catalog:` protocol, which wins over semver.
-  CatalogProtocol(Rc<Specifier>),
+  /// An instance uses the `catalog:` protocol, which wins over semver when
+  /// every such instance references the same catalog and it defines the dependency.
+  CatalogProtocol,
   /// `update` found versions in the registry, here from highest to lowest.
   RegistryUpdates(Vec<Rc<Specifier>>),
   /// The highest or lowest semver version among the instances.
@@ -79,7 +83,7 @@ pub(super) fn visit(dependencies: &Dependencies, prefer_highest: bool, ctx: &Con
     match what_decides(prefer_highest, dep, &ctx.instances, registry_updates) {
       DecidedBy::InvalidLocalPackage => visit_invalid_local_package(dep, &ctx.instances),
       DecidedBy::LocalPackage(local_specifier) => visit_local_package(dep, ctx, &local_specifier),
-      DecidedBy::CatalogProtocol(catalog_specifier) => visit_catalog_protocol(dep, &ctx.instances, &catalog_specifier),
+      DecidedBy::CatalogProtocol => visit_catalog_protocol(dep, ctx, prefer_highest),
       DecidedBy::RegistryUpdates(highest_first) => visit_registry_updates(dep, ctx, &highest_first),
       DecidedBy::PreferredSemver(preferred_specifier) => visit_preferred_semver(dep, &ctx.instances, &preferred_specifier, is_updating),
       DecidedBy::Nothing => visit_non_semver(dep, &ctx.instances),
@@ -92,8 +96,8 @@ fn what_decides(prefer_highest: bool, dep: &DependencyCore, arena: &[Instance], 
     DecidedBy::InvalidLocalPackage
   } else if let Some(local_specifier) = dep.get_local_specifier(arena) {
     DecidedBy::LocalPackage(local_specifier)
-  } else if let Some(catalog_specifier) = dep.get_catalog_protocol_specifier(arena) {
-    DecidedBy::CatalogProtocol(catalog_specifier)
+  } else if dep.uses_catalog_protocol(arena) {
+    DecidedBy::CatalogProtocol
   } else if let Some(updates) = updates_from_registry(dep, arena, registry_updates) {
     DecidedBy::RegistryUpdates(sort_updates_desc(updates))
   } else if let Some(preferred_specifier) = get_highest_or_lowest_specifier(prefer_highest, dep, arena) {
@@ -226,19 +230,94 @@ fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, c
   }
 }
 
-fn visit_catalog_protocol(dep: &DependencyCore, arena: &[Instance], catalog_specifier: &Rc<Specifier>) {
+fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: bool) {
   debug!("{L2}one or more instances use the catalog: protocol which wins over semver");
-  dep.set_expected_specifier(catalog_specifier);
-  for instance in consumers(dep, arena, 3) {
-    if instance.descriptor.specifier.is_catalog() {
-      debug!("{L4}it uses the catalog: protocol");
-      debug!("{L5}mark as valid");
-      instance.mark_valid(ValidInstance::IsCatalog, catalog_specifier);
-    } else {
-      debug!("{L4}it does not use the catalog: protocol");
-      debug!("{L5}mark as error");
-      instance.mark_fixable(FixableInstance::DiffersToCatalog, catalog_specifier);
+  let referenced_catalogs = referenced_catalogs(dep, ctx);
+  let single_reference = match &referenced_catalogs[..] {
+    [catalog_name] => Some((catalog_name, reference_to(catalog_name, dep, &ctx.instances))),
+    _ => None,
+  };
+  if let Some((_, reference)) = &single_reference {
+    dep.set_expected_specifier(reference);
+  }
+  let undefined_others_should_be = what_undefined_others_should_be(dep, ctx, &referenced_catalogs, prefer_highest);
+  for instance in consumers(dep, &ctx.instances, 3) {
+    let defining_catalogs = ctx.catalogs_defining(&instance.descriptor.name);
+    match referenced_catalog(instance, ctx) {
+      Some(catalog_name) if defining_catalogs.contains(&catalog_name) => {
+        debug!("{L4}it uses the catalog: protocol and catalog '{catalog_name}' defines it");
+        debug!("{L5}mark as valid");
+        instance.mark_valid(ValidInstance::IsCatalog, &instance.descriptor.specifier);
+      }
+      Some(catalog_name) => {
+        debug!("{L4}it uses the catalog: protocol but catalog '{catalog_name}' does not define it");
+        debug!("{L5}mark as suspect");
+        instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
+      }
+      None => {
+        debug!("{L4}it does not use the catalog: protocol");
+        debug!("{L5}mark as error");
+        let should_be = undefined_others_should_be
+          .as_ref()
+          .map(|by_name| &by_name[&instance.descriptor.name]);
+        match (&single_reference, should_be) {
+          (Some((catalog_name, reference)), _) if defining_catalogs.contains(catalog_name) => {
+            instance.mark_fixable(FixableInstance::DiffersToCatalog, reference)
+          }
+          (_, Ok(Ok((fixable, expected)))) => instance.mark_fixable(fixable.clone(), expected),
+          (_, Ok(Err(unfixable)) | Err(unfixable)) => instance.mark_unfixable(unfixable.clone()),
+        };
+      }
     }
+  }
+}
+
+/// What each instance which does not use the `catalog:` protocol should be,
+/// per real package name, when the catalog the others reference does not
+/// define it.
+fn what_undefined_others_should_be(
+  dep: &DependencyCore,
+  ctx: &Context,
+  referenced_catalogs: &[CatalogName],
+  prefer_highest: bool,
+) -> Result<HashMap<Name, Missing>, UnfixableInstance> {
+  match referenced_catalogs {
+    [_] if !ctx.catalog_strategy.can_create_catalogs() => Err(UnfixableInstance::CannotInferCatalogFile),
+    [catalog_name] => {
+      let reference = reference_to(catalog_name, dep, &ctx.instances);
+      Ok(
+        missing_from_catalog_by_name(catalog_name, dep, &ctx.instances, prefer_highest)
+          .into_iter()
+          .map(|(name, missing)| (name, missing.map(|(fixable, _)| (fixable, Rc::clone(&reference)))))
+          .collect(),
+      )
+    }
+    _ => Err(UnfixableInstance::DiffersToCatalogAndCatalogsDisagree),
+  }
+}
+
+/// The distinct catalogs the `catalog:` instances of `dep` reference.
+fn referenced_catalogs(dep: &DependencyCore, ctx: &Context) -> Vec<CatalogName> {
+  let mut catalog_names: Vec<CatalogName> = dep
+    .peers(&ctx.instances)
+    .filter_map(|instance| referenced_catalog(instance, ctx))
+    .collect();
+  catalog_names.sort_unstable();
+  catalog_names.dedup();
+  catalog_names
+}
+
+/// How to reference `catalog_name`, which every `catalog:` instance of `dep`
+/// resolves to: as they all write it, or else in its canonical form.
+fn reference_to(catalog_name: &CatalogName, dep: &DependencyCore, arena: &[Instance]) -> Rc<Specifier> {
+  let references: Vec<&Rc<Specifier>> = dep
+    .peers(arena)
+    .map(|instance| &instance.descriptor.specifier)
+    .filter(|specifier| specifier.is_catalog())
+    .collect();
+  match references.split_first() {
+    Some((first, rest)) if rest.iter().all(|other| other.get_raw() == first.get_raw()) => Rc::clone(first),
+    _ => catalog_name.target_specifier(),
   }
 }
 

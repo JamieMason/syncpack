@@ -55,6 +55,9 @@ pub struct Config {
 #[derive(Debug)]
 pub struct Context {
   pub catalog_strategy: CatalogStrategy,
+  /// The catalogs which define each dependency, by its real name, whatever
+  /// the CLI filters.
+  pub catalogs_by_dependency: HashMap<String, Vec<CatalogName>>,
   pub config: Config,
   /// Mutation goes through `ctx.disk.package_json_files[idx]` or
   /// `ctx.disk.pnpm_workspace`.
@@ -96,10 +99,11 @@ impl Context {
     let GroupedNames {
       labels, label_positions, ..
     } = names;
-    let instances = assemble_instances(read, memberships, &labels, &label_positions, &mut groups);
+    let (instances, catalogs_by_dependency) = assemble_instances(read, memberships, &labels, &label_positions, &mut groups);
 
     Ok(Self {
       catalog_strategy: CatalogStrategy::of(&disk),
+      catalogs_by_dependency,
       config,
       disk,
       instances,
@@ -132,28 +136,16 @@ impl Context {
     self.disk.package_manager
   }
 
-  /// Every catalog-def instance (one per catalog the dep appears in across
-  /// pnpm and Bun), grouped by `descriptor.internal_name` in instance order.
-  /// Keying by internal name lets a `DependencyCore` visit look up
-  /// `dep.internal_name` even under `dependency_groups` aliasing, because the
-  /// def and its consumers share the same alias label.
-  pub fn catalog_defs_by_name(&self) -> HashMap<&str, Vec<&Instance>> {
-    self
-      .instances
-      .iter()
-      .filter(|i| i.is_catalog_instance())
-      .fold(HashMap::new(), |mut defs_by_name, instance| {
-        defs_by_name
-          .entry(instance.descriptor.internal_name.as_str())
-          .or_default()
-          .push(instance);
-        defs_by_name
-      })
+  /// The catalogs which define the dependency, including the definitions the
+  /// CLI filters exclude. Looked up by real name, which a dependency group's
+  /// alias does not replace.
+  pub fn catalogs_defining(&self, name: &str) -> &[CatalogName] {
+    self.catalogs_by_dependency.get(name).map_or(&[], Vec::as_slice)
   }
 
   /// Distinct catalog names across the whole project (default + named).
   pub fn distinct_catalog_names(&self) -> Vec<&CatalogName> {
-    let mut names: Vec<&CatalogName> = self.instances.iter().filter_map(|i| i.catalog_name()).collect();
+    let mut names: Vec<&CatalogName> = self.catalogs_by_dependency.values().flatten().collect();
     names.sort_unstable();
     names.dedup();
     names

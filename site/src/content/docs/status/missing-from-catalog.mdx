@@ -8,18 +8,33 @@ import SeverityTable from "@partials/severity/table-fixable.mdx";
 
 ## When this happens
 
+In a [Catalog](VERSION_GROUP_CATALOG) version group:
+
 - ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group
 - ✓ One catalog (or zero, implicit `"default"`) exists in the project
 - ✘ Instance's dependency is not defined in any catalog
 - ✘ Instance does not use the `catalog:` protocol
 - ! Fix: add dependency to the catalog and replace specifier with `catalog:`
 
-The specifier added to the catalog is the unique value when all instances are identical, or the highest semver when all instances are semver.
+The specifier added to the catalog is the unique value when all instances are identical, or the highest semver when all instances are semver. Instances which already use `catalog:` are not counted.
+
+In a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group:
+
+- ✓ One or more other instances use the `catalog:` protocol
+- ✓ Every `catalog:` instance references the same catalog
+- ✓ The package manager can create catalogs
+- ✘ That catalog does not define the dependency
+- ✘ Instance does not use the `catalog:` protocol
+- ! Fix: add dependency to that catalog and replace specifier with a reference to it
+
+The specifier added is the one every other instance shares, or else the highest semver, or the lowest in a Lowest Semver group. The catalog is created if it is a named catalog which does not exist yet.
+
+The specifier is chosen per package. When a [`dependencyGroups`](CONFIG_DEPENDENCY_GROUPS) alias covers several packages, such as `react` and `react-dom`, the alias decides which catalog they use and each package is added with its own version.
 
 ## Severity
 
-<SeverityTable fixEffect="Add the dependency to the catalog and replace the instance's specifier with `catalog:`.">
+<SeverityTable fixEffect="Add the dependency to the catalog and replace the instance's specifier with a reference to it.">
 
-Configurable via [`severity`](REF_SEVERITY) on a [Catalog](VERSION_GROUP_CATALOG) version group.
+Configurable via [`severity`](REF_SEVERITY) on a [Catalog](VERSION_GROUP_CATALOG), [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group.
 
 </SeverityTable>
