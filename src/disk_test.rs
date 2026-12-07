@@ -3,9 +3,9 @@ use {
     catalog_name::CatalogName,
     catalog_strategy::pnpm_or_bun_catalog_name,
     disk::{
-      Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, YarnFlavour, detect_formatting, empty_yaml_file,
-      ensure_object_path, insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_catalog_definition,
-      remove_prop, render_yaml_bytes, set_nested_prop, set_prop,
+      Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, YarnFlavour, detect_formatting, empty_yaml_file, ensure_object_path,
+      insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_from_block, remove_prop, render_yaml_bytes,
+      set_nested_prop, set_prop,
     },
     specifier::Specifier,
     test::{builder::TestBuilder, mock_disk::MockDiskIo},
@@ -535,7 +535,7 @@ fn remove_dep_with_siblings_records_single_remove() {
   // patch at route ["catalog", dep_name].
   let raw = "catalog:\n  react: ^18.0.0\n  lodash: ^4.0.0\n";
   let mut yaml = yaml_from(raw);
-  let removed = remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
+  let removed = remove_from_block(&mut yaml, &["catalog".to_string()], "react");
   assert!(removed, "remove returns true when something was removed");
   assert_eq!(yaml.patches.len(), 1, "single Remove patch expected");
   match &yaml.patches[0] {
@@ -551,7 +551,7 @@ fn remove_last_dep_in_default_block_records_two_removes() {
   // Removing the only dep. Block becomes empty → also remove parent.
   let raw = "catalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
-  let removed = remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
+  let removed = remove_from_block(&mut yaml, &["catalog".to_string()], "react");
   assert!(removed);
   assert_eq!(yaml.patches.len(), 2, "two Remove patches expected (dep + parent)");
   match &yaml.patches[0] {
@@ -574,7 +574,7 @@ fn remove_last_dep_in_only_named_catalog_records_three_removes() {
   // the named catalog, and the `catalogs:` map all become empty.
   let raw = "catalogs:\n  legacy:\n    react: ^16.0.0\n";
   let mut yaml = yaml_from(raw);
-  let removed = remove_catalog_definition(&mut yaml, &legacy(), "react");
+  let removed = remove_from_block(&mut yaml, &["catalogs".to_string(), "legacy".to_string()], "react");
   assert!(removed);
   assert_eq!(yaml.patches.len(), 3, "three Remove patches expected");
   let segs: Vec<_> = yaml
@@ -595,7 +595,7 @@ fn remove_absent_dep_records_no_patch() {
   // Removing a dep that doesn't exist is a no-op.
   let raw = "catalog:\n  lodash: ^4.0.0\n";
   let mut yaml = yaml_from(raw);
-  let removed = remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
+  let removed = remove_from_block(&mut yaml, &["catalog".to_string()], "react");
   assert!(!removed, "remove returns false on absent dep");
   assert!(yaml.patches.is_empty(), "no patch pushed when nothing removed");
   assert!(!yaml.dirty, "dirty stays false on no-op remove");
@@ -604,7 +604,7 @@ fn remove_absent_dep_records_no_patch() {
 #[test]
 fn remove_from_non_mapping_block_records_no_patch() {
   let mut yaml = yaml_from("catalog: ~\n");
-  let removed = remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
+  let removed = remove_from_block(&mut yaml, &["catalog".to_string()], "react");
   assert!(!removed, "remove returns false when block is not a mapping");
   assert!(yaml.patches.is_empty(), "no patch pushed when nothing removed");
   assert!(!yaml.dirty, "dirty stays false on no-op remove");
@@ -758,7 +758,7 @@ fn yamlpatch_replace_and_remove_in_crlf_file_keep_crlf() {
   insert_catalog_definition(&mut replaced, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
   assert_eq!(render(&replaced), "catalog:\r\n  react: ^18.0.0\r\n  lodash: ^4.0.0\r\n");
   let mut removed = yaml_from(raw);
-  remove_catalog_definition(&mut removed, &CatalogName::Default, "react");
+  remove_from_block(&mut removed, &["catalog".to_string()], "react");
   assert_eq!(render(&removed), "catalog:\r\n  lodash: ^4.0.0\r\n");
 }
 
@@ -881,7 +881,7 @@ fn yamlpatch_remove_last_dep_prunes_default_block() {
   // T9: removing the only dep also prunes the empty parent.
   let raw = "catalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
+  remove_from_block(&mut yaml, &["catalog".to_string()], "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react gone:\n{out}");
   assert!(!out.contains("catalog:"), "empty catalog block pruned:\n{out}");
@@ -893,7 +893,7 @@ fn yamlpatch_remove_last_dep_prunes_named_catalog_and_catalogs() {
   // named catalog AND the surrounding `catalogs:` parent.
   let raw = "catalogs:\n  legacy:\n    react: ^16.0.0\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, &legacy(), "react");
+  remove_from_block(&mut yaml, &["catalogs".to_string(), "legacy".to_string()], "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react gone:\n{out}");
   assert!(!out.contains("legacy"), "empty legacy catalog pruned:\n{out}");
@@ -906,7 +906,7 @@ fn yamlpatch_remove_sole_flow_dep_prunes_flow_parent() {
   // patch is what removes the emptied `catalog:` key.
   let raw = "packages:\n  - 'apps/*'\ncatalog: {react: ^18.0.0}\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
+  remove_from_block(&mut yaml, &["catalog".to_string()], "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react gone:\n{out}");
   assert!(!out.contains("catalog:"), "emptied flow catalog pruned:\n{out}");
@@ -917,7 +917,7 @@ fn yamlpatch_remove_sole_flow_dep_prunes_flow_parent() {
 fn yamlpatch_remove_sole_flow_dep_in_named_catalog_prunes_parents() {
   let raw = "catalogs:\n  legacy: {react: ^16.0.0}\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, &legacy(), "react");
+  remove_from_block(&mut yaml, &["catalogs".to_string(), "legacy".to_string()], "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react gone:\n{out}");
   assert!(!out.contains("legacy"), "emptied flow catalog pruned:\n{out}");
@@ -930,7 +930,7 @@ fn yamlpatch_remove_keeps_unrelated_keys_when_block_parent_collapses() {
   // must not disturb the rest of the document.
   let raw = "packages:\n  - 'apps/*'\ncatalog:\n  react: ^18.0.0\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
+  remove_from_block(&mut yaml, &["catalog".to_string()], "react");
   let out = render(&yaml);
   assert_eq!(out, "packages:\n  - 'apps/*'\n", "only the catalog block is removed");
 }
@@ -940,7 +940,7 @@ fn yamlpatch_remove_preserves_neighbouring_comments() {
   // T8: remove a dep with siblings. Comments on sibling keys stay.
   let raw = "catalog:\n  react: ^18.0.0 # to be removed\n  lodash: ^4.0.0 # keep me\n";
   let mut yaml = yaml_from(raw);
-  remove_catalog_definition(&mut yaml, &CatalogName::Default, "react");
+  remove_from_block(&mut yaml, &["catalog".to_string()], "react");
   let out = render(&yaml);
   assert!(!out.contains("react"), "react line removed:\n{out}");
   assert!(out.contains("lodash: ^4.0.0 # keep me"), "lodash + comment preserved:\n{out}");
@@ -1025,7 +1025,7 @@ fn render_yaml_bytes_skips_a_remove_whose_route_no_longer_resolves() {
   // second Remove that still targets `catalog` no longer resolves. Per
   // `render_yaml_bytes`'s documented contract this is skipped, not an error.
   let mut yaml = yaml_from("catalog:\n  react: ^18.0.0\n");
-  assert!(remove_catalog_definition(&mut yaml, &CatalogName::Default, "react"));
+  assert!(remove_from_block(&mut yaml, &["catalog".to_string()], "react"));
   yaml.patches.push(PendingYamlOp::Remove {
     segments: vec!["catalog".to_string()],
   });

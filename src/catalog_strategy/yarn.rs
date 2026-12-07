@@ -30,7 +30,10 @@ pub fn dep_types(disk: &Disk) -> Vec<DependencyType> {
     .map_or_else(Vec::new, |catalogs| {
       catalog_names(&catalogs)
         .into_iter()
-        .map(|name| catalog_dep_type(name, "yarnCatalog", SourceKind::YarnRc, ""))
+        .map(|name| {
+          let path = name.json_pointer("");
+          catalog_dep_type(name, "yarnCatalog", SourceKind::YarnRc, path)
+        })
         .collect()
     })
 }

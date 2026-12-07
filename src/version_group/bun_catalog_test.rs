@@ -396,3 +396,128 @@ fn assert_named_catalog_consumer(ctx: &crate::context::Context, definition_id: &
     },
   ]);
 }
+
+/// Bun reads `catalogs.default` as the default catalog, the same one
+/// `catalog:` and `catalog:default` point at.
+mod catalogs_default {
+  use {
+    super::*,
+    crate::{catalog_name::CatalogName, instance::FixableInstance::NotUsingCatalog},
+  };
+
+  fn root() -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::suspect(InvalidLocalVersion),
+      dependency_name: "bun-root",
+      id: "bun-root in /version of bun-root",
+      actual: "",
+      expected: Some(""),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn local(name: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: name,
+      id: Box::leak(format!("{name} in /version of {name}").into_boxed_str()),
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn definition(id: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsCatalogDefinition),
+      dependency_name: "react",
+      id,
+      actual: "^18.0.0",
+      expected: Some("^18.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn consumer(name: &str, specifier: &str) -> serde_json::Value {
+    json!({"name": name, "version": "0.0.0", "dependencies": {"react": specifier}})
+  }
+
+  fn catalog_group() -> serde_json::Value {
+    json!({"label": "enforce catalog", "dependencies": ["react"], "policy": "catalog"})
+  }
+
+  fn using_catalog(package: &'static str, actual: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsCatalog),
+      dependency_name: "react",
+      id: Box::leak(format!("react in /dependencies of {package}").into_boxed_str()),
+      actual,
+      expected: Some("catalog:"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  #[tokio::test]
+  async fn top_level_entries_are_definitions_of_the_default_catalog_for_both_consumer_forms() {
+    let ctx = TestBuilder::new()
+      .with_bun_catalogs(json!({"name": "bun-root", "catalogs": {"default": {"react": "^18.0.0"}}}))
+      .with_packages(vec![consumer("pkg-a", "catalog:"), consumer("pkg-b", "catalog:default")])
+      .with_version_group(catalog_group())
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      root(),
+      local("pkg-a"),
+      local("pkg-b"),
+      using_catalog("pkg-a", "catalog:"),
+      using_catalog("pkg-b", "catalog:default"),
+      definition("react in /catalogs/default of bun-root"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn workspaces_entries_are_definitions_of_the_default_catalog_for_both_consumer_forms() {
+    let ctx = TestBuilder::new()
+      .with_bun_workspaces_catalogs(json!({"catalogs": {"default": {"react": "^18.0.0"}}}))
+      .with_packages(vec![consumer("pkg-a", "catalog:"), consumer("pkg-b", "catalog:default")])
+      .with_version_group(catalog_group())
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      root(),
+      local("pkg-a"),
+      local("pkg-b"),
+      using_catalog("pkg-a", "catalog:"),
+      using_catalog("pkg-b", "catalog:default"),
+      definition("react in /workspaces/catalogs/default of bun-root"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn real_specifier_consumer_is_not_using_the_default_catalog() {
+    let ctx = TestBuilder::new()
+      .with_bun_catalogs(json!({"name": "bun-root", "catalogs": {"default": {"react": "^18.0.0"}}}))
+      .with_packages(vec![consumer("pkg-a", "^18.0.0")])
+      .with_version_group(catalog_group())
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      root(),
+      local("pkg-a"),
+      ExpectedInstance {
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^18.0.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      definition("react in /catalogs/default of bun-root"),
+    ]);
+  }
+}

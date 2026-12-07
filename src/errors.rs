@@ -113,4 +113,6 @@ pub enum SyncpackError {
     "Bun catalog blocks were found at both top-level (/catalog or /catalogs/*) and nested under /workspaces (/workspaces/catalog or /workspaces/catalogs/*) in the root package.json. Only one location can be used."
   )]
   BunDualCatalogPath,
+  #[error("{0} defines the default catalog twice, as `catalog` and `catalogs.default`; use one or the other")]
+  DefaultCatalogDefinedTwice(&'static str),
 }

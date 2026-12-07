@@ -1,9 +1,10 @@
 use {
   crate::{
     catalog_name::CatalogName,
-    catalog_strategy::{catalog_dep_type, pnpm_or_bun_catalog_name},
+    catalog_strategy::{pnpm_or_bun_block, pnpm_or_bun_catalog_dep_type, reject_default_catalog_defined_twice},
     dependency::DependencyType,
     disk::{Disk, YamlFile, empty_yaml_file, insert_catalog_definition},
+    errors::SyncpackError,
     source::SourceKind,
     specifier::Specifier,
   },
@@ -12,13 +13,19 @@ use {
 };
 
 /// One dependency type per catalog in pnpm-workspace.yaml.
-pub fn dep_types(disk: &Disk) -> Vec<DependencyType> {
-  disk.pnpm_workspace.as_ref().map_or_else(Vec::new, |yaml| {
-    catalog_names(yaml)
-      .into_iter()
-      .map(|name| catalog_dep_type(name, "pnpmCatalog", SourceKind::PnpmWorkspace, ""))
-      .collect()
-  })
+pub fn dep_types(disk: &Disk) -> Result<Vec<DependencyType>, SyncpackError> {
+  disk
+    .pnpm_workspace
+    .as_ref()
+    .map_or(Ok(vec![]), |yaml| {
+      reject_default_catalog_defined_twice(catalog_blocks(yaml), "pnpm-workspace.yaml")
+    })
+    .map(|blocks| {
+      blocks
+        .into_iter()
+        .map(|block| pnpm_or_bun_catalog_dep_type(block, "pnpmCatalog", SourceKind::PnpmWorkspace, ""))
+        .collect()
+    })
 }
 
 /// Define `dep_name` in pnpm-workspace.yaml, which is created if the project
@@ -27,24 +34,26 @@ pub fn define(disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, speci
   let yaml = disk
     .pnpm_workspace
     .get_or_insert_with(|| empty_yaml_file(disk.cwd.join("pnpm-workspace.yaml")));
-  insert_catalog_definition(yaml, catalog_name, dep_name, specifier);
+  let block = pnpm_or_bun_block(catalog_name, &catalog_blocks(yaml));
+  insert_catalog_definition(yaml, &block, dep_name, specifier);
   true
 }
 
-/// The catalog names (default + named) defined in a pnpm-workspace.yaml.
-fn catalog_names(file: &YamlFile) -> Vec<CatalogName> {
-  let mut names = Vec::new();
+/// The catalog blocks in a pnpm-workspace.yaml: `catalog` as the default, and
+/// each key of `catalogs` by its own name.
+fn catalog_blocks(file: &YamlFile) -> Vec<CatalogName> {
+  let mut blocks = Vec::new();
   if let Some(YamlValue::Mapping(map)) = file.contents.get("catalog")
     && !map.is_empty()
   {
-    names.push(CatalogName::Default);
+    blocks.push(CatalogName::Default);
   }
   if let Some(YamlValue::Mapping(map)) = file.contents.get("catalogs") {
     for key in map.keys() {
       if let YamlValue::String(name) = key {
-        names.push(pnpm_or_bun_catalog_name(name));
+        blocks.push(CatalogName::Named(name.clone()));
       }
     }
   }
-  names
+  blocks
 }

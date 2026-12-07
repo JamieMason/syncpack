@@ -171,16 +171,13 @@ pub fn remove_prop_and_emptied_parents(file: &mut File<JsonValue>, pointer: &str
 /// one segment at a time, creating empty objects en route. The empty-string
 /// parent (`""`) resolves to the document root per RFC 6901.
 pub fn ensure_object_path(file: &mut File<JsonValue>, pointer: &str) {
-  let segments: Vec<&str> = pointer.split('/').filter(|s| !s.is_empty()).collect();
-  let mut current = String::new();
-  for segment in segments {
-    let parent = current.clone();
-    current.push('/');
-    current.push_str(segment);
+  json_pointer::keys(pointer).fold(String::new(), |parent, key| {
+    let current = json_pointer::child(&parent, &key);
     if !matches!(file.contents.pointer(&current), Some(JsonValue::Object(_))) {
-      set_nested_prop(file, &parent, segment, JsonValue::Object(Default::default()));
+      set_nested_prop(file, &parent, &key, JsonValue::Object(Default::default()));
     }
-  }
+    current
+  });
 }
 
 /// Apply an instance's `expected_specifier` to the package.json. Dispatches

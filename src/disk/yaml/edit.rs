@@ -3,39 +3,10 @@
 
 use {
   super::{PendingYamlOp, YamlFile},
-  crate::{catalog_name::CatalogName, dependency::Strategy, instance::Instance, specifier::Specifier},
+  crate::{catalog_name::CatalogName, dependency::Strategy, instance::Instance, json_pointer, specifier::Specifier},
   std::rc::Rc,
   yaml_serde::{Mapping, Value as YamlValue},
 };
-
-/// Where in a `pnpm-workspace.yaml` a dependency definition is written: a flat
-/// top-level block such as `catalog:` or `overrides:`, or a named catalog
-/// nested under `catalogs.<name>:`.
-#[derive(Clone, Copy)]
-pub(in crate::disk) enum YamlTarget<'a> {
-  Block(&'a str),
-  NamedCatalog(&'a str),
-}
-
-impl<'a> YamlTarget<'a> {
-  /// The default catalog is the flat `catalog:` block; a named one nests
-  /// under `catalogs.<name>:`.
-  fn catalog(catalog_name: &'a CatalogName) -> Self {
-    match catalog_name {
-      CatalogName::Default => YamlTarget::Block("catalog"),
-      CatalogName::Named(name) => YamlTarget::NamedCatalog(name),
-    }
-  }
-
-  /// The path of mapping keys from the document root down to the block that
-  /// holds the `dep_name: specifier` entries.
-  fn segments(self) -> Vec<String> {
-    match self {
-      YamlTarget::Block(key) => vec![key.to_string()],
-      YamlTarget::NamedCatalog(name) => vec!["catalogs".to_string(), name.to_string()],
-    }
-  }
-}
 
 /// Insert `dep_name → specifier` under the named catalog block. Idempotent —
 /// if the value already matches, no mutation occurs and `dirty` stays as it
@@ -46,19 +17,28 @@ impl<'a> YamlTarget<'a> {
 /// pushes a `PendingYamlOp` describing the edit so the write path can replay
 /// it via `yamlpatch` and preserve formatting.
 pub fn insert_catalog_definition(file: &mut YamlFile, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
-  insert_into_target(file, YamlTarget::catalog(catalog_name), dep_name, specifier)
+  insert_into_target(file, &catalog_segments(catalog_name), dep_name, specifier)
 }
 
-/// Insert `dep_name → specifier` into `target`, creating any missing blocks.
+/// The default catalog is the flat `catalog:` block; a named one nests under
+/// `catalogs.<name>:`, kept whole even if it holds a `/`.
+fn catalog_segments(catalog_name: &CatalogName) -> Vec<String> {
+  match catalog_name {
+    CatalogName::Default => vec!["catalog".to_string()],
+    CatalogName::Named(name) => vec!["catalogs".to_string(), name.clone()],
+  }
+}
+
+/// Insert `dep_name → specifier` into the block at `segments`, creating any missing blocks.
 /// Idempotent — returns `true` only when in-memory state changed — and records
 /// a `PendingYamlOp` so the write path replays the edit via `yamlpatch` and
 /// preserves formatting.
-pub(in crate::disk) fn insert_into_target(file: &mut YamlFile, target: YamlTarget, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
+pub(in crate::disk) fn insert_into_target(file: &mut YamlFile, segments: &[String], dep_name: &str, specifier: &Rc<Specifier>) -> bool {
   let next_value = YamlValue::String(specifier.get_raw().to_string());
   // Choose patch shape from PRE-mutation state; `ensure_block` mutates
   // `file.contents` below.
-  let pending = build_insert_patch(file, &target.segments(), dep_name, &next_value);
-  let block = ensure_block(file, target);
+  let pending = build_insert_patch(file, segments, dep_name, &next_value);
+  let block = ensure_block(file, segments);
   let key = key_for(block, dep_name);
   if block.get(&key) == Some(&next_value) {
     return false;
@@ -171,17 +151,6 @@ pub(in crate::disk) fn build_insert_patch(
   })
 }
 
-/// Remove `dep_name` from the named catalog block. If removal empties the
-/// block, the block (and `catalogs` parent map when emptied of all named
-/// catalogs) is also pruned. Returns `true` when anything was removed.
-///
-/// Each remove also pushes one or more `PendingYamlOp::Remove` entries:
-/// the dep first, then any parent that became empty as a result. This
-/// keeps the `yamlpatch` replay aligned with the in-memory state.
-pub fn remove_catalog_definition(file: &mut YamlFile, catalog_name: &CatalogName, dep_name: &str) -> bool {
-  remove_from_block(file, &YamlTarget::catalog(catalog_name).segments(), dep_name)
-}
-
 /// Remove `dep_name` from the mapping at `segments`, pruning every ancestor
 /// mapping left empty (never the root). Returns `true` when anything was
 /// removed.
@@ -211,41 +180,28 @@ pub(in crate::disk) fn remove_from_block(file: &mut YamlFile, segments: &[String
   true
 }
 
-/// Remove a banned instance from the yaml: catalog instances from their
-/// catalog block, `versionsByName` instances (pnpm `overrides`) from the block
-/// at the dep type's `path`.
+/// Remove a banned instance from the block at its dep type's `path`, such as
+/// a catalog or pnpm `overrides`.
 pub fn remove_instance_yaml(file: &mut YamlFile, instance: &Instance) {
-  let dep_name = &instance.descriptor.key;
-  let dep_type = &instance.descriptor.dependency_type;
-  if let Some(catalog_name) = instance.catalog_name() {
-    remove_catalog_definition(file, catalog_name, dep_name);
-  } else if matches!(dep_type.strategy, Strategy::VersionsByName) {
-    let segments: Vec<String> = dep_type.path.trim_start_matches('/').split('/').map(str::to_string).collect();
-    remove_from_block(file, &segments, dep_name);
+  if let Some(segments) = versions_by_name_segments(instance) {
+    remove_from_block(file, &segments, &instance.descriptor.key);
   }
 }
 
-/// Apply a consumer instance's `expected_specifier` to the yaml. Catalog
-/// instances route through the catalog-definition path; non-catalog
-/// `PnpmWorkspace` instances (pnpm `overrides`, which use the
-/// `versionsByName` strategy) write into the top-level block named by the
-/// dep type's `path` (e.g. `overrides`). No-op when the instance has no
-/// expected specifier.
+/// Apply a consumer instance's `expected_specifier` to the block at its dep
+/// type's `path`, such as a catalog or pnpm `overrides`. No-op when the
+/// instance has no expected specifier.
 pub fn copy_expected_specifier_yaml(file: &mut YamlFile, instance: &Instance) {
-  let Some(expected) = instance.expected_specifier.borrow().clone() else {
-    return;
-  };
-  let dep_name = instance.descriptor.key.clone();
-  if let Some(catalog_name) = instance.catalog_name() {
-    insert_catalog_definition(file, catalog_name, &dep_name, &expected);
-    return;
+  if let (Some(expected), Some(segments)) = (instance.expected_specifier.borrow().clone(), versions_by_name_segments(instance)) {
+    insert_into_target(file, &segments, &instance.descriptor.key, &expected);
   }
-  // `overrides` is a flat `name: version` block — the same shape as the
-  // default `catalog:` block. `path` is its JSON pointer, e.g. `/overrides`.
-  if matches!(instance.descriptor.dependency_type.strategy, Strategy::VersionsByName) {
-    let block_key = instance.descriptor.dependency_type.path.trim_start_matches('/');
-    insert_into_target(file, YamlTarget::Block(block_key), &dep_name, &expected);
-  }
+}
+
+/// The keys from the document root to the `name: version` block holding
+/// `instance`, when its dep type has that shape.
+fn versions_by_name_segments(instance: &Instance) -> Option<Vec<String>> {
+  let dep_type = &instance.descriptor.dependency_type;
+  matches!(dep_type.strategy, Strategy::VersionsByName).then(|| json_pointer::keys(&dep_type.path).collect())
 }
 
 /// Get-or-create the child mapping at `key`, replacing any non-mapping value
@@ -261,25 +217,14 @@ pub(in crate::disk) fn get_or_insert_mapping<'a>(map: &'a mut Mapping, key: &str
   block
 }
 
-/// Get-or-create a flat top-level block named `key` as a mapping, promoting
-/// the document root if it was not already a mapping. Shared by the default
-/// `catalog:` block and pnpm `overrides:`.
-pub(in crate::disk) fn ensure_yaml_block<'a>(file: &'a mut YamlFile, key: &str) -> &'a mut Mapping {
+/// Get-or-create the mapping at `segments`, creating intermediate blocks (and
+/// promoting the document root) as needed.
+pub(in crate::disk) fn ensure_block<'a>(file: &'a mut YamlFile, segments: &[String]) -> &'a mut Mapping {
   if !matches!(file.contents, YamlValue::Mapping(_)) {
     file.contents = YamlValue::Mapping(Mapping::new());
   }
   let YamlValue::Mapping(ref mut root) = file.contents else {
     unreachable!("just promoted to Mapping");
   };
-  get_or_insert_mapping(root, key)
-}
-
-/// Get-or-create the mapping that holds a target's `dep_name: specifier`
-/// entries, creating intermediate blocks (and promoting the document root)
-/// as needed.
-pub(in crate::disk) fn ensure_block<'a>(file: &'a mut YamlFile, target: YamlTarget) -> &'a mut Mapping {
-  match target {
-    YamlTarget::Block(key) => ensure_yaml_block(file, key),
-    YamlTarget::NamedCatalog(name) => get_or_insert_mapping(ensure_yaml_block(file, "catalogs"), name),
-  }
+  segments.iter().fold(root, |map, segment| get_or_insert_mapping(map, segment))
 }

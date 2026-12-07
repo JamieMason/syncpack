@@ -1093,6 +1093,17 @@ fn pnpm_fix_banned_entry_in_nested_custom_block_keeps_ancestor_with_other_keys()
 }
 
 #[test]
+fn pnpm_fix_writes_into_the_nested_mapping_of_a_custom_block() {
+  let ctx = fix_yaml_with_group(
+    "config:\n  tools:\n    lodash: ^4.17.0\n",
+    json!({"customTypes": {"tools": {"strategy": "versionsByName", "path": "config.tools", "source": "PnpmWorkspace"}}}),
+    json!({"dependencies": ["lodash"], "dependencyTypes": ["tools"], "pinVersion": "4.17.21"}),
+  );
+
+  assert_eq!(rendered_yaml(&ctx), "config:\n  tools:\n    lodash: 4.17.21\n");
+}
+
+#[test]
 fn pnpm_fix_banned_dep_is_removed_from_package_json_and_override_and_only_those_are_written() {
   // Real write (dry_run = false): the banned dep goes from a package.json
   // `dependencies` AND the pnpm `overrides`; files without it are not written.
@@ -2209,7 +2220,13 @@ async fn pnpm_fix_fills_in_a_null_catalog_block_and_points_consumers_at_it() {
 
 #[tokio::test]
 async fn pnpm_fix_writes_nothing_over_a_catalog_block_which_is_not_a_mapping() {
-  for catalog in ["catalog: [a, b]\n", "catalog: foo\n", "catalog: 0\n"] {
+  for catalog in [
+    "catalog: [a, b]\n",
+    "catalog: foo\n",
+    "catalog: 0\n",
+    "catalogs:\n  default: hello\n",
+    "catalogs:\n  default: []\n",
+  ] {
     let run = pnpm_react_18_2_into_a_catalog(&format!("packages:\n  - \"packages/*\"\n{catalog}"))
       .run_command()
       .await;
@@ -2234,4 +2251,281 @@ async fn pnpm_fix_writes_no_package_json_when_the_workspace_yaml_cannot_be_writt
   assert_eq!(run.disk.written_text(&run.disk.root().join("pnpm-workspace.yaml")), None);
   assert_eq!(written_react(&run, "pkg-a"), None, "pkg-a must not point at a missing catalog");
   assert_eq!(written_react(&run, "pkg-b"), None, "pkg-b must not point at a missing catalog");
+}
+
+/// `catalogs.default` is the default catalog for pnpm and Bun, and a project
+/// may not define it twice.
+mod catalogs_default {
+  use super::*;
+
+  const PNPM_BOTH: &str = "catalog:\n  react: ^18.0.0\ncatalogs:\n  default:\n    lodash: ^4.0.0\n";
+
+  fn catalog_policy() -> serde_json::Value {
+    json!({"dependencyTypes": ["prod"], "policy": "catalog"})
+  }
+
+  fn consumer(dependencies: serde_json::Value) -> serde_json::Value {
+    json!({"name": "pkg-a", "version": "0.0.0", "dependencies": dependencies})
+  }
+
+  fn pnpm(yaml: &str, subcommand: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_subcommand(subcommand)
+      .with_pnpm_catalogs(yaml)
+      .with_packages(vec![consumer(json!({"react": "^18.0.0"}))])
+      .with_version_group(catalog_policy())
+  }
+
+  fn bun(root: serde_json::Value, subcommand: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_subcommand(subcommand)
+      .with_bun_catalogs(root)
+      .with_packages(vec![consumer(json!({"react": "^18.0.0"}))])
+      .with_version_group(catalog_policy())
+  }
+
+  fn bun_both() -> serde_json::Value {
+    json!({"name": "bun-root", "catalog": {"react": "^18.0.0"}, "catalogs": {"default": {"lodash": "^4.0.0"}}})
+  }
+
+  fn assert_errored_without_writing(run: &crate::test::builder::CommandRun, file: &str, label: &str) {
+    let message = match &run.result {
+      Err(error) => error.to_string(),
+      Ok(_) => panic!("{label}: expected an error"),
+    };
+    assert!(message.contains(file), "{label}: error must name {file}: {message}");
+    assert!(
+      message.contains("catalogs.default"),
+      "{label}: error must name the clash: {message}"
+    );
+    for path in [file, "packages/pkg-a/package.json"] {
+      assert_eq!(
+        run.disk.written_text(&run.disk.root().join(path)),
+        None,
+        "{label}: {path} must not be written"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn pnpm_catalog_and_catalogs_default_stop_list_lint_and_fix() {
+    for subcommand in ["list", "lint", "fix"] {
+      let run = pnpm(PNPM_BOTH, subcommand).run_command().await;
+      assert_errored_without_writing(&run, "pnpm-workspace.yaml", subcommand);
+    }
+  }
+
+  #[tokio::test]
+  async fn bun_catalog_and_catalogs_default_stop_list_lint_and_fix() {
+    for subcommand in ["list", "lint", "fix"] {
+      let run = bun(bun_both(), subcommand).run_command().await;
+      assert_errored_without_writing(&run, "package.json", subcommand);
+    }
+  }
+
+  #[tokio::test]
+  async fn pnpm_empty_catalog_and_catalogs_default_are_not_an_error() {
+    let run = pnpm("catalog: {}\ncatalogs:\n  default:\n    react: ^18.0.0\n", "lint")
+      .run_command()
+      .await;
+    // The consumer can be fixed, so lint reports issues rather than a catalog error.
+    let message = run.result.as_ref().err().map(ToString::to_string).unwrap_or_default();
+    assert!(!message.contains("catalogs.default"), "unexpected clash error: {message}");
+  }
+
+  #[tokio::test]
+  async fn list_runs_with_only_catalog_or_only_catalogs_default() {
+    let using_catalog = || vec![consumer(json!({"react": "catalog:"}))];
+    let runs = [
+      pnpm("catalog:\n  react: ^18.0.0\n", "list")
+        .with_packages(using_catalog())
+        .run_command()
+        .await,
+      pnpm("catalogs:\n  default:\n    react: ^18.0.0\n", "list")
+        .with_packages(using_catalog())
+        .run_command()
+        .await,
+      bun(json!({"name": "bun-root", "catalog": {"react": "^18.0.0"}}), "list")
+        .with_packages(using_catalog())
+        .run_command()
+        .await,
+      bun(json!({"name": "bun-root", "catalogs": {"default": {"react": "^18.0.0"}}}), "list")
+        .with_packages(using_catalog())
+        .run_command()
+        .await,
+    ];
+    for (idx, run) in runs.iter().enumerate() {
+      assert!(
+        run.result.is_ok(),
+        "run {idx}: list must succeed, got {:?}",
+        run.result.as_ref().err()
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn pnpm_fix_adds_a_missing_entry_to_catalogs_default_when_it_is_the_only_default_block() {
+    let run = pnpm("catalogs:\n  default:\n    lodash: ^4.0.0\n", "fix").run_command().await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    let written = run
+      .disk
+      .written_text(&run.disk.root().join("pnpm-workspace.yaml"))
+      .expect("the yaml is written");
+    assert_eq!(written, "catalogs:\n  default:\n    lodash: ^4.0.0\n    react: ^18.0.0\n");
+    assert_eq!(written_react(&run, "pkg-a"), Some("catalog:".to_string()));
+  }
+
+  #[tokio::test]
+  async fn bun_fix_adds_a_missing_entry_to_catalogs_default_when_it_is_the_only_default_block() {
+    let run = bun(json!({"name": "bun-root", "catalogs": {"default": {"lodash": "^4.0.0"}}}), "fix")
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    let written = run
+      .disk
+      .written_text(&run.disk.root().join("package.json"))
+      .expect("the root package.json is written");
+    let root: serde_json::Value = serde_json::from_str(&written).expect("root package.json is valid json");
+    assert_eq!(root.pointer("/catalogs/default/react"), Some(&json!("^18.0.0")));
+    assert_eq!(root.pointer("/catalogs/default/lodash"), Some(&json!("^4.0.0")));
+    assert_eq!(root.pointer("/catalog"), None, "no second default block may be created");
+    assert_eq!(written_react(&run, "pkg-a"), Some("catalog:".to_string()));
+  }
+
+  const DEFAULT_ONLY_YAML: &str =
+    "# keep me\ncatalogs:\n  default:\n    react: ^18.0.0\n    \"@scope/x\": 1.0.0\n    zod: 3.0.0\n  other:\n    react: 17.0.0\n";
+
+  fn unrelated_consumer() -> Vec<serde_json::Value> {
+    vec![json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"left-pad": "1.0.0"}})]
+  }
+
+  fn pnpm_default_entries() -> TestBuilder {
+    TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs(DEFAULT_ONLY_YAML)
+      .with_packages(unrelated_consumer())
+  }
+
+  fn bun_default_entries(root: serde_json::Value) -> TestBuilder {
+    TestBuilder::new()
+      .with_subcommand("fix")
+      .with_bun_catalogs(root)
+      .with_packages(unrelated_consumer())
+  }
+
+  fn bun_default_root() -> serde_json::Value {
+    json!({"catalogs": {
+      "default": {"react": "^18.0.0", "@scope/x": "1.0.0", "zod": "3.0.0"},
+      "other": {"react": "17.0.0"}
+    }})
+  }
+
+  fn written_root(run: &crate::test::builder::CommandRun) -> serde_json::Value {
+    let text = run
+      .disk
+      .written_text(&run.disk.root().join("package.json"))
+      .expect("the root package.json is written");
+    serde_json::from_str(&text).expect("root package.json is valid json")
+  }
+
+  #[tokio::test]
+  async fn pnpm_fix_rewrites_catalogs_default_entries_in_place_for_a_semver_range() {
+    let run = pnpm_default_entries()
+      .with_semver_group(json!({"dependencyTypes": ["pnpmCatalog"], "range": "~"}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    let written = run
+      .disk
+      .written_text(&run.disk.root().join("pnpm-workspace.yaml"))
+      .expect("the yaml is written");
+    assert_eq!(
+      written,
+      "# keep me\ncatalogs:\n  default:\n    react: ~18.0.0\n    \"@scope/x\": ~1.0.0\n    zod: ~3.0.0\n  other:\n    react: 17.0.0\n"
+    );
+  }
+
+  #[tokio::test]
+  async fn pnpm_fix_removes_banned_entries_from_catalogs_default() {
+    let run = pnpm_default_entries()
+      .with_version_group(json!({"dependencies": ["@scope/x", "zod"], "dependencyTypes": ["pnpmCatalog"], "isBanned": true}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    let written = run
+      .disk
+      .written_text(&run.disk.root().join("pnpm-workspace.yaml"))
+      .expect("the yaml is written");
+    assert_eq!(
+      written,
+      "# keep me\ncatalogs:\n  default:\n    react: ^18.0.0\n  other:\n    react: 17.0.0\n"
+    );
+  }
+
+  #[tokio::test]
+  async fn bun_fix_rewrites_catalogs_default_entries_in_place_for_a_semver_range() {
+    let run = bun_default_entries(bun_default_root())
+      .with_semver_group(json!({"dependencyTypes": ["bunCatalog"], "range": "~"}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    let root = written_root(&run);
+    assert_eq!(
+      root.pointer("/catalogs"),
+      Some(&json!({
+        "default": {"react": "~18.0.0", "@scope/x": "~1.0.0", "zod": "~3.0.0"},
+        "other": {"react": "17.0.0"}
+      }))
+    );
+    assert_eq!(root.pointer("/catalog"), None, "no second default block may be created");
+  }
+
+  #[tokio::test]
+  async fn bun_fix_removes_banned_entries_from_catalogs_default() {
+    let run = bun_default_entries(bun_default_root())
+      .with_version_group(json!({"dependencies": ["@scope/x", "zod"], "dependencyTypes": ["bunCatalog"], "isBanned": true}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    let root = written_root(&run);
+    assert_eq!(
+      root.pointer("/catalogs"),
+      Some(&json!({"default": {"react": "^18.0.0"}, "other": {"react": "17.0.0"}}))
+    );
+  }
+
+  #[tokio::test]
+  async fn bun_workspaces_fix_rewrites_and_removes_catalogs_default_entries_in_place() {
+    let fragment = || bun_default_root();
+    let run = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_bun_workspaces_catalogs(fragment())
+      .with_packages(unrelated_consumer())
+      .with_semver_group(json!({"dependencyTypes": ["bunCatalog"], "range": "~"}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    let root = written_root(&run);
+    assert_eq!(
+      root.pointer("/workspaces/catalogs"),
+      Some(&json!({
+        "default": {"react": "~18.0.0", "@scope/x": "~1.0.0", "zod": "~3.0.0"},
+        "other": {"react": "17.0.0"}
+      }))
+    );
+    assert_eq!(root.pointer("/workspaces/catalog"), None);
+
+    let run = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_bun_workspaces_catalogs(fragment())
+      .with_packages(unrelated_consumer())
+      .with_version_group(json!({"dependencies": ["@scope/x", "zod"], "dependencyTypes": ["bunCatalog"], "isBanned": true}))
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "fix must succeed, got {:?}", run.result.as_ref().err());
+    assert_eq!(
+      written_root(&run).pointer("/workspaces/catalogs"),
+      Some(&json!({"default": {"react": "^18.0.0"}, "other": {"react": "17.0.0"}}))
+    );
+  }
 }

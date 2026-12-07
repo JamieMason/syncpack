@@ -102,6 +102,19 @@ fn dep_types_errors_on_bun_dual_path() {
 }
 
 #[test]
+fn dep_types_errors_on_bun_dual_path_before_the_default_catalog_defined_twice() {
+  let disk = bun_disk(json!({
+    "name": "bun-root",
+    "catalog": {"react": "^18.0.0"},
+    "catalogs": {"default": {"react": "^18.0.0"}},
+    "workspaces": {"catalog": {"react": "^18.0.0"}}
+  }));
+
+  let err = CatalogStrategy::of(&disk).dep_types(&disk).unwrap_err();
+  assert!(matches!(err, SyncpackError::BunDualCatalogPath));
+}
+
+#[test]
 fn dep_types_picks_top_when_workspaces_present_but_empty() {
   // Root with `{"workspaces": {"packages": [...]}, "catalog": {...}}`
   // (workspaces is Object but holds no catalog block) discovers the top-level
@@ -158,31 +171,54 @@ fn pair(name: &str, path: &str) -> (String, String) {
 }
 
 #[test]
-fn pnpm_catalogs_default_key_yields_the_default_dep_type_path() {
+fn pnpm_catalogs_default_dep_type_points_at_the_block_that_holds_the_entries() {
   let disk = pnpm_disk("catalogs:\n  default:\n    react: ^18.0.0\n");
-  assert_eq!(names_and_paths(&disk), vec![pair("pnpmCatalog", "/catalog")]);
+  assert_eq!(names_and_paths(&disk), vec![pair("pnpmCatalog", "/catalogs/default")]);
 }
 
 #[test]
-fn pnpm_catalog_and_catalogs_default_yield_the_default_dep_type_twice() {
+fn bun_catalogs_default_dep_type_points_at_the_block_that_holds_the_entries() {
+  let disk = bun_disk(json!({"name": "bun-root", "catalogs": {"default": {"react": "^18.0.0"}}}));
+  assert_eq!(names_and_paths(&disk), vec![pair("bunCatalog", "/catalogs/default")]);
+}
+
+#[test]
+fn pnpm_catalog_and_catalogs_default_is_an_error_naming_the_file() {
   let disk = pnpm_disk("catalog:\n  react: ^18.0.0\ncatalogs:\n  default:\n    react: ^17.0.0\n");
-  assert_eq!(
-    names_and_paths(&disk),
-    vec![pair("pnpmCatalog", "/catalog"), pair("pnpmCatalog", "/catalog")]
-  );
+  let err = CatalogStrategy::of(&disk).dep_types(&disk).unwrap_err().to_string();
+  assert!(err.contains("pnpm-workspace.yaml"), "error must name the file: {err}");
+  assert!(err.contains("catalogs.default"), "error must name the clash: {err}");
 }
 
 #[test]
-fn bun_catalog_and_catalogs_default_yield_the_default_dep_type_twice() {
+fn bun_catalog_and_catalogs_default_is_an_error_naming_the_file() {
   let disk = bun_disk(json!({
     "name": "bun-root",
     "catalog": {"react": "^18.0.0"},
     "catalogs": {"default": {"react": "^17.0.0"}}
   }));
-  assert_eq!(
-    names_and_paths(&disk),
-    vec![pair("bunCatalog", "/catalog"), pair("bunCatalog", "/catalog")]
-  );
+  let err = CatalogStrategy::of(&disk).dep_types(&disk).unwrap_err().to_string();
+  assert!(err.contains("package.json"), "error must name the file: {err}");
+  assert!(err.contains("catalogs.default"), "error must name the clash: {err}");
+}
+
+#[test]
+fn bun_empty_catalog_and_catalogs_default_is_an_error() {
+  // Bun counts an empty `catalog` as present, so it clashes with `catalogs.default`.
+  let disk = bun_disk(json!({
+    "name": "bun-root",
+    "catalog": {},
+    "catalogs": {"default": {"react": "^17.0.0"}}
+  }));
+  let err = CatalogStrategy::of(&disk).dep_types(&disk).unwrap_err().to_string();
+  assert!(err.contains("catalogs.default"), "error must name the clash: {err}");
+}
+
+#[test]
+fn pnpm_empty_catalog_and_catalogs_default_is_not_an_error_and_reads_catalogs_default() {
+  // pnpm treats an empty `catalog` as absent, so there is no clash.
+  let disk = pnpm_disk("catalog: {}\ncatalogs:\n  default:\n    react: ^17.0.0\n");
+  assert_eq!(names_and_paths(&disk), vec![pair("pnpmCatalog", "/catalogs/default")]);
 }
 
 #[test]

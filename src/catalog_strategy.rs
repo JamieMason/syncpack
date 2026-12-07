@@ -48,7 +48,7 @@ impl CatalogStrategy {
     let start = Instant::now();
     match self {
       Self::None => Ok(vec![]),
-      Self::Pnpm => Ok(pnpm::dep_types(disk)),
+      Self::Pnpm => pnpm::dep_types(disk),
       Self::Bun => bun::dep_types(disk),
       Self::Yarn { .. } => Ok(yarn::dep_types(disk)),
     }
@@ -80,20 +80,57 @@ impl CatalogStrategy {
   }
 }
 
+/// pnpm and Bun read the `catalogs.default` block as the default catalog.
+const CATALOGS_DEFAULT: &str = "default";
+
 pub(crate) fn pnpm_or_bun_catalog_name(key: &str) -> CatalogName {
   match key {
-    "default" => CatalogName::Default,
+    CATALOGS_DEFAULT => CatalogName::Default,
     name => CatalogName::Named(name.to_string()),
+  }
+}
+
+fn catalogs_default_block() -> CatalogName {
+  CatalogName::Named(CATALOGS_DEFAULT.to_string())
+}
+
+/// The dep type of the catalog kept in `block`, named for the catalog it is.
+fn pnpm_or_bun_catalog_dep_type(block: CatalogName, name_prefix: &str, source: SourceKind, path_prefix: &str) -> DependencyType {
+  let path = block.json_pointer(path_prefix);
+  let catalog_name = match block {
+    CatalogName::Named(key) => pnpm_or_bun_catalog_name(&key),
+    CatalogName::Default => CatalogName::Default,
+  };
+  catalog_dep_type(catalog_name, name_prefix, source, path)
+}
+
+/// The block a pnpm or Bun catalog is kept in, where the default catalog is
+/// `catalogs.default` when that is the only default block in `blocks`.
+fn pnpm_or_bun_block(catalog_name: &CatalogName, blocks: &[CatalogName]) -> CatalogName {
+  let catalogs_default = catalogs_default_block();
+  match catalog_name {
+    CatalogName::Default if blocks.contains(&catalogs_default) => catalogs_default,
+    name => name.clone(),
+  }
+}
+
+/// pnpm and Bun cannot tell which of `catalog` and `catalogs.default` is the
+/// default catalog when a project defines both.
+fn reject_default_catalog_defined_twice(blocks: Vec<CatalogName>, file: &'static str) -> Result<Vec<CatalogName>, SyncpackError> {
+  if blocks.contains(&CatalogName::Default) && blocks.contains(&catalogs_default_block()) {
+    Err(SyncpackError::DefaultCatalogDefinedTwice(file))
+  } else {
+    Ok(blocks)
   }
 }
 
 /// Bypasses `DependencyType::new`, which normalises `.` → `/` in paths;
 /// catalog names may legitimately contain dots.
-fn catalog_dep_type(catalog_name: CatalogName, name_prefix: &str, source: SourceKind, path_prefix: &str) -> DependencyType {
+fn catalog_dep_type(catalog_name: CatalogName, name_prefix: &str, source: SourceKind, path: String) -> DependencyType {
   DependencyType {
     name_path: None,
     name: catalog_name.dep_type_name(name_prefix),
-    path: catalog_name.json_pointer(path_prefix),
+    path,
     strategy: Strategy::VersionsByName,
     source,
     catalog: Some(catalog_name),

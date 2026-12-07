@@ -168,48 +168,6 @@ mod definition_and_consumer {
   }
 
   #[tokio::test]
-  async fn bare_catalog_consumer_with_catalogs_default_key_depends_on_missing_definition_pnpm() {
-    // A `default` key under `catalogs` is not read as the default catalog: no
-    // definition is emitted, so the consumer has nothing to resolve to.
-    let yaml = "catalogs:\n  default:\n    react: ^18.0.0\n";
-    let ctx = TestBuilder::new()
-      .with_pnpm_catalogs(yaml)
-      .with_packages(vec![json!({
-        "name": "pkg-a",
-        "version": "0.0.0",
-        "dependencies": {"react": "catalog:"},
-      })])
-      .with_version_group(json!({
-        "label": "enforce catalog",
-        "dependencies": ["react"],
-        "policy": "catalog",
-      }))
-      .run()
-      .await;
-
-    expect(&ctx).to_have_instances(vec![
-      ExpectedInstance {
-        state: InstanceState::valid(IsLocalAndValid),
-        dependency_name: "pkg-a",
-        id: "pkg-a in /version of pkg-a",
-        actual: "0.0.0",
-        expected: Some("0.0.0"),
-        overridden: None,
-        severity: None,
-      },
-      ExpectedInstance {
-        state: InstanceState::suspect(DependsOnMissingCatalogDefinition),
-        dependency_name: "react",
-        id: "react in /dependencies of pkg-a",
-        actual: "catalog:",
-        expected: Some("catalog:"),
-        overridden: None,
-        severity: None,
-      },
-    ]);
-  }
-
-  #[tokio::test]
   async fn catalog_group_aliased_dep_via_dependency_groups_uses_internal_name_lookup() {
     // dependency_groups aliases the catalog def + its consumer to the same
     // alias label. CatalogGroup looks up `dep.internal_name` in `catalog_defs_by_name`
@@ -3022,6 +2980,123 @@ mod yarn {
         "lodash in /catalogs/react17 of .yarnrc.yml",
         "^4.0.0",
       ),
+    ]);
+  }
+}
+
+/// pnpm reads `catalogs.default` as the default catalog, the same one
+/// `catalog:` and `catalog:default` point at.
+mod pnpm_catalogs_default {
+  use super::*;
+
+  const DEFINITION_ID: &str = "react in /catalogs/default of pnpm-workspace.yaml";
+
+  fn local(name: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: name,
+      id: Box::leak(format!("{name} in /version of {name}").into_boxed_str()),
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn definition() -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsCatalogDefinition),
+      dependency_name: "react",
+      id: DEFINITION_ID,
+      actual: "^18.0.0",
+      expected: Some("^18.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  async fn run(yaml: &str, consumers: Vec<serde_json::Value>) -> crate::context::Context {
+    TestBuilder::new()
+      .with_pnpm_catalogs(yaml)
+      .with_packages(consumers)
+      .with_version_group(json!({"label": "enforce catalog", "dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await
+  }
+
+  fn consumer(name: &str, specifier: &str) -> serde_json::Value {
+    json!({"name": name, "version": "0.0.0", "dependencies": {"react": specifier}})
+  }
+
+  #[tokio::test]
+  async fn entries_are_definitions_of_the_default_catalog_for_both_consumer_forms() {
+    let ctx = run(
+      "catalogs:\n  default:\n    react: ^18.0.0\n",
+      vec![consumer("pkg-a", "catalog:"), consumer("pkg-b", "catalog:default")],
+    )
+    .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalog),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalog),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-b",
+        actual: "catalog:default",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      definition(),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn real_specifier_consumer_is_not_using_the_default_catalog() {
+    let ctx = run("catalogs:\n  default:\n    react: ^18.0.0\n", vec![consumer("pkg-a", "^18.0.0")]).await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      ExpectedInstance {
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Default)),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^18.0.0",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      definition(),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn empty_catalog_does_not_hide_catalogs_default() {
+    let ctx = run(
+      "catalog: {}\ncatalogs:\n  default:\n    react: ^18.0.0\n",
+      vec![consumer("pkg-a", "catalog:")],
+    )
+    .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      ExpectedInstance {
+        state: InstanceState::valid(IsCatalog),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "catalog:",
+        expected: Some("catalog:"),
+        overridden: None,
+        severity: None,
+      },
+      definition(),
     ]);
   }
 }
