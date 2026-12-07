@@ -197,7 +197,7 @@ impl DiskIo for MockDiskIo {
     }
     let overrides = builder.build().unwrap_or_else(|_| ignore::overrides::Override::empty());
 
-    self
+    let mut found: Vec<PathBuf> = self
       .files
       .keys()
       .filter(|path| path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".json")))
@@ -206,6 +206,9 @@ impl DiskIo for MockDiskIo {
         overrides.matched(rel, false).is_whitelist()
       })
       .cloned()
-      .collect()
+      .collect();
+    // Stable order: the real walk follows the OS listing order, which a map cannot reproduce
+    found.sort();
+    found
   }
 }
