@@ -12,6 +12,8 @@ pub fn get_latest() -> Vec<(&'static str, Latest)> {
     ("latest", Latest::create_test("latest")),
     ("*", Latest::create_test("*")),
     ("x", Latest::create_test("x")),
+    ("X", Latest::create_test("X")),
+    ("X.x", Latest::create_test("X.x")),
   ]
 }
 
@@ -49,11 +51,21 @@ pub fn get_catalog() -> Vec<(&'static str, Catalog)> {
 }
 
 pub fn get_major() -> Vec<(&'static str, Major)> {
-  vec![("1", Major::create_test("1"))]
+  vec![
+    ("1", Major::create_test("1")),
+    ("1.x", Major::create_test("1.x")),
+    ("1.X", Major::create_test("1.X")),
+    ("1.*", Major::create_test("1.*")),
+    ("1.x.x", Major::create_test("1.x.x")),
+  ]
 }
 
 pub fn get_minor() -> Vec<(&'static str, Minor)> {
-  vec![("1.2", Minor::create_test("1.2"))]
+  vec![
+    ("1.2", Minor::create_test("1.2")),
+    ("1.2.x", Minor::create_test("1.2.x")),
+    ("1.2.*", Minor::create_test("1.2.*")),
+  ]
 }
 
 pub fn get_exact() -> Vec<(&'static str, Exact)> {
@@ -353,6 +365,8 @@ pub fn get_unsupported() -> Vec<&'static str> {
     "/path/to/foo.tar",
     "/path/to/foo.tgz",
     "1.typo.wat",
+    "1.2.3.x",
+    "1.x.2",
     "=v1.2.3",
     "@f fo o al/ a d s ;f",
     "@foo/bar",
@@ -368,7 +382,11 @@ pub fn get_unsupported() -> Vec<&'static str> {
 }
 
 pub fn get_range_major() -> Vec<(&'static str, RangeMajor)> {
-  vec![("~1", RangeMajor::create_test("~1"))]
+  vec![
+    ("~1", RangeMajor::create_test("~1")),
+    ("^1.x", RangeMajor::create_test("^1.x")),
+    (">=1.x.x", RangeMajor::create_test(">=1.x.x")),
+  ]
 }
 
 pub fn get_range_minor() -> Vec<(&'static str, RangeMinor)> {
@@ -379,6 +397,7 @@ pub fn get_range_minor() -> Vec<(&'static str, RangeMinor)> {
     (">=5.0", RangeMinor::create_test(">=5.0")),
     ("^4.1", RangeMinor::create_test("^4.1")),
     ("~1.2", RangeMinor::create_test("~1.2")),
+    ("~1.2.x", RangeMinor::create_test("~1.2.x")),
   ]
 }
 
