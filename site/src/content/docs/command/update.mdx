@@ -35,7 +35,7 @@ Update dependencies in your monorepo to newer versions from the registries your 
 
 `update` asks the registry your package manager would ask, with the credentials it would send. It reads your package manager's own config files and environment variables and has no registry settings of its own. No other command reads them.
 
-Syncpack follows the rules of the first package manager it finds in the project root, which is the directory `update` runs in:
+Syncpack follows the rules of the package manager named by `packageManager` in the root `package.json`, such as `"pnpm@9.1.0"`. Without one, it follows the first package manager it finds in the project root, which is the directory `update` runs in:
 
 | Order | Found in the project root                 | Rules followed                                                                                                  |
 | ----- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -45,7 +45,7 @@ Syncpack follows the rules of the first package manager it finds in the project 
 | 4     | `bun.lock` or `bun.lockb`                 | [Bun](#bun)                                                                                                     |
 | 5     | none of these                             | [npm](#npm)                                                                                                     |
 
-A lockfile left over from a tool you stopped using decides which config is read.
+Without `packageManager`, a lockfile left over from a tool you stopped using decides which config is read.
 
 ### npm
 

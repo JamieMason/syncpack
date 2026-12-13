@@ -23,6 +23,7 @@ fn empty_disk() -> Disk {
     package_json_root_idx: None,
     package_manager: None,
     pnpm_workspace: None,
+    yarn_flavour: None,
   }
 }
 

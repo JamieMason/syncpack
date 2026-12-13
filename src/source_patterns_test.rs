@@ -67,7 +67,7 @@ mod source_mode {
     super::get_source_patterns,
     crate::{
       context::Config,
-      disk::{Disk, File, detect_formatting},
+      disk::{Disk, File, PackageManager, detect_formatting},
       rcfile::{RawRcfile, Rcfile, SourceMode},
       test::mock,
     },
@@ -83,6 +83,7 @@ mod source_mode {
       package_json_root_idx: None,
       package_manager: None,
       pnpm_workspace: None,
+      yarn_flavour: None,
     }
   }
 
@@ -101,6 +102,7 @@ mod source_mode {
       package_json_root_idx: Some(0),
       package_manager: None,
       pnpm_workspace: None,
+      yarn_flavour: None,
     }
   }
 
@@ -113,6 +115,7 @@ mod source_mode {
     let lines: Vec<String> = patterns.iter().map(|p| format!("  - \"{p}\"")).collect();
     let yaml = format!("packages:\n{}\n", lines.join("\n"));
     let mut disk = empty_disk();
+    disk.package_manager = Some(PackageManager::Pnpm);
     disk.pnpm_workspace = Some(mock::pnpm_yaml_file_from_str(&yaml));
     disk
   }
@@ -261,5 +264,43 @@ mod source_mode {
     );
     let disk = disk_with_npm_workspaces(&["packages/*"]);
     assert_eq!(get_source_patterns(&config, &disk), vec!["from-cli/package.json"]);
+  }
+
+  // ----- discovery reads the detected package manager's own file -------------
+
+  #[test]
+  fn pnpm_reads_pnpm_workspace_yaml_and_not_workspaces() {
+    let config = config_with(json!({}), &[], None);
+    let mut disk = disk_with_pnpm(&["apps/*"]);
+    let with_workspaces = disk_with_npm_workspaces(&["packages/*"]);
+    disk.package_json_files = with_workspaces.package_json_files;
+    disk.package_json_root_idx = with_workspaces.package_json_root_idx;
+    assert_eq!(get_source_patterns(&config, &disk), vec!["apps/*/package.json", "/package.json"]);
+    disk.pnpm_workspace = Some(mock::pnpm_yaml_file_from_str("catalog:\n  zoo: 1.0.0\n"));
+    assert_eq!(
+      get_source_patterns(&config, &disk),
+      vec!["/package.json", "packages/*/package.json"],
+      "pnpm ignores `workspaces`, so a pnpm-workspace.yaml without `packages` falls back to the defaults",
+    );
+  }
+
+  #[test]
+  fn every_other_package_manager_reads_workspaces() {
+    let config = config_with(json!({}), &[], None);
+    for package_manager in [
+      Some(PackageManager::Npm),
+      Some(PackageManager::Yarn),
+      Some(PackageManager::Bun),
+      Some(PackageManager::Unknown),
+      None,
+    ] {
+      let mut disk = disk_with_npm_workspaces(&["packages/*"]);
+      disk.package_manager = package_manager;
+      assert_eq!(
+        get_source_patterns(&config, &disk),
+        vec!["packages/*/package.json", "/package.json"],
+        "{package_manager:?}",
+      );
+    }
   }
 }

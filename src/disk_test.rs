@@ -1,9 +1,9 @@
 use {
   crate::{
     disk::{
-      Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, detect_formatting, empty_yaml_file, ensure_object_path,
-      insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_catalog_definition, remove_prop, render_yaml_bytes,
-      set_nested_prop, set_prop,
+      Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, YarnFlavour, detect_formatting, empty_yaml_file,
+      ensure_object_path, insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_catalog_definition,
+      remove_prop, render_yaml_bytes, set_nested_prop, set_prop,
     },
     specifier::Specifier,
     test::mock_disk::MockDiskIo,
@@ -47,6 +47,130 @@ fn detects_bun_from_legacy_binary_lockfile() {
   io.add_file("bun.lockb", String::new());
   let disk = Disk::from_workspace(&io, io.root()).unwrap();
   assert_eq!(disk.package_manager, Some(PackageManager::Bun));
+}
+
+#[test]
+fn detects_the_package_manager_from_package_manager_then_lock_files() {
+  use PackageManager::*;
+  let cases: &[(&str, &[&str], Option<serde_json::Value>, PackageManager)] = &[
+    (
+      "packageManager beats a yarn lock file",
+      &["yarn.lock"],
+      Some(json!("pnpm@9.1.0+sha512.abc")),
+      Pnpm,
+    ),
+    (
+      "packageManager beats a pnpm lock file",
+      &["pnpm-lock.yaml"],
+      Some(json!("yarn@4.0.0")),
+      Yarn,
+    ),
+    (
+      "packageManager beats pnpm-workspace.yaml",
+      &["pnpm-workspace.yaml"],
+      Some(json!("npm@10.0.0")),
+      Npm,
+    ),
+    ("packageManager without a lock file", &[], Some(json!("bun@1.1.0")), Bun),
+    ("packageManager without a version", &["yarn.lock"], Some(json!("pnpm")), Pnpm),
+    (
+      "an unknown packageManager falls back to lock files",
+      &["yarn.lock"],
+      Some(json!("cnpm@1.0.0")),
+      Yarn,
+    ),
+    (
+      "a non-string packageManager falls back to lock files",
+      &["package-lock.json"],
+      Some(json!(42)),
+      Npm,
+    ),
+    ("pnpm lock file beats yarn lock file", &["yarn.lock", "pnpm-lock.yaml"], None, Pnpm),
+    (
+      "yarn lock file beats npm lock file",
+      &["package-lock.json", "yarn.lock"],
+      None,
+      Yarn,
+    ),
+    ("npm lock file beats bun lock file", &["bun.lock", "package-lock.json"], None, Npm),
+    ("nothing to go on", &[], None, Unknown),
+  ];
+  for (name, lock_files, package_manager, expected) in cases {
+    let mut io = MockDiskIo::new();
+    for lock_file in *lock_files {
+      io.add_file(lock_file, String::new());
+    }
+    let mut root = json!({ "name": "root" });
+    if let Some(value) = package_manager {
+      root["packageManager"] = value.clone();
+    }
+    io.add_file("package.json", root.to_string());
+    let disk = Disk::from_workspace(&io, io.root()).unwrap();
+    assert_eq!(disk.package_manager, Some(*expected), "{name}");
+  }
+}
+
+#[test]
+fn detects_the_yarn_flavour_only_for_yarn_projects() {
+  use YarnFlavour::*;
+  const BERRY_LOCKFILE: &str = "__metadata:\n  version: 8\n";
+  /// Label, files and their contents, expected flavour
+  type Case = (&'static str, &'static [(&'static str, &'static str)], Option<YarnFlavour>);
+  let cases: &[Case] = &[
+    ("an empty yarn lock file", &[("yarn.lock", "")], Some(Classic)),
+    (
+      "a yarn lock file opening with the metadata key",
+      &[("yarn.lock", BERRY_LOCKFILE)],
+      Some(Berry),
+    ),
+    (
+      "a project yarnrc.yml beside an empty yarn lock file",
+      &[(".yarnrc.yml", "nodeLinker: node-modules\n"), ("yarn.lock", "")],
+      Some(Berry),
+    ),
+    (
+      "packageManager names yarn 2 or later and there is no lock file",
+      &[("package.json", r#"{"packageManager":"yarn@4.1.0+sha512.x"}"#)],
+      Some(Berry),
+    ),
+    (
+      "an invalid root package.json beside a berry yarn lock file",
+      &[("package.json", r#"{"packageManager": "#), ("yarn.lock", BERRY_LOCKFILE)],
+      Some(Berry),
+    ),
+    (
+      "a yarnrc.yml in a pnpm project",
+      &[("pnpm-lock.yaml", ""), (".yarnrc.yml", "nodeLinker: node-modules\n")],
+      None,
+    ),
+    (
+      "a berry yarn lock file when packageManager names pnpm",
+      &[
+        ("package.json", r#"{"packageManager":"pnpm@9.0.0"}"#),
+        ("yarn.lock", BERRY_LOCKFILE),
+      ],
+      None,
+    ),
+    ("nothing to go on", &[], None),
+  ];
+  for (name, files, expected) in cases {
+    let mut io = MockDiskIo::new();
+    for (path, contents) in *files {
+      io.add_file(path, contents.to_string());
+    }
+    let disk = Disk::from_workspace(&io, io.root()).unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    assert_eq!(disk.yarn_flavour, *expected, "{name}");
+  }
+}
+
+#[test]
+fn pnpm_workspace_yaml_is_not_loaded_when_package_manager_names_another() {
+  let mut io = MockDiskIo::new();
+  io.add_file("pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n".to_string());
+  io.add_file("package.json", json!({ "packageManager": "yarn@4.0.0" }).to_string());
+  let disk = Disk::from_workspace(&io, io.root()).unwrap();
+  assert_eq!(disk.package_manager, Some(PackageManager::Yarn));
+  assert!(disk.pnpm_workspace.is_none());
 }
 
 #[test]
@@ -94,6 +218,7 @@ fn disk_constructs_without_io_field() {
     package_json_root_idx: None,
     package_manager: None,
     pnpm_workspace: None,
+    yarn_flavour: None,
   };
   assert_eq!(disk.cwd, std::path::PathBuf::from("/test"));
 }
@@ -1345,6 +1470,7 @@ fn write_dirty_writes_only_dirty_files_and_resets_flags() {
     package_json_root_idx: None,
     package_manager: None,
     pnpm_workspace: Some(yaml),
+    yarn_flavour: None,
   };
   disk.write_dirty(&io, None).expect("write must succeed");
   assert!(
@@ -1380,6 +1506,7 @@ fn write_dirty_writes_every_file_it_can_and_names_each_which_failed() {
     package_json_root_idx: None,
     package_manager: None,
     pnpm_workspace: Some(yaml),
+    yarn_flavour: None,
   };
   let err = disk
     .write_dirty(&io, None)
@@ -1430,6 +1557,7 @@ fn write_dirty_writes_many_files_and_reports_failures_in_file_order() {
     package_json_root_idx: None,
     package_manager: None,
     pnpm_workspace: None,
+    yarn_flavour: None,
   };
   let errors = disk.write_dirty(&io, None).expect_err("failed writes must be an error");
   let failed_paths: Vec<PathBuf> = errors.0.iter().map(|error| error.path.clone()).collect();

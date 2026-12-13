@@ -22,7 +22,7 @@ use {
     catalogs,
     cli::UpdateTarget,
     context::Context,
-    disk::{Disk, File, PackageManager, detect_formatting, parse_yaml_file},
+    disk::{Disk, File, PackageManager, YarnFlavour, detect_formatting, parse_yaml_file},
     env::Env,
     errors::SyncpackError,
     registry::updates::RegistryUpdates,
@@ -51,6 +51,7 @@ pub struct TestBuilder {
   config: Value,
   dependency_groups: Vec<Value>,
   package_manager: Option<PackageManager>,
+  yarn_berry: bool,
   packages: Vec<Value>,
   manifests_at: Vec<(String, Value)>,
   pnpm_yaml: Option<String>,
@@ -89,6 +90,7 @@ impl TestBuilder {
       config: json!({}),
       dependency_groups: vec![],
       package_manager: None,
+      yarn_berry: false,
       packages: vec![],
       manifests_at: vec![],
       pnpm_yaml: None,
@@ -181,6 +183,13 @@ impl TestBuilder {
   /// Set Context.package_manager = Some(PackageManager::Yarn).
   pub fn with_yarn_package_manager(mut self) -> Self {
     self.package_manager = Some(PackageManager::Yarn);
+    self
+  }
+
+  /// Set Context.package_manager = Some(PackageManager::Yarn), with a Yarn 2+ yarn.lock.
+  pub fn with_yarn_berry_package_manager(mut self) -> Self {
+    self.package_manager = Some(PackageManager::Yarn);
+    self.yarn_berry = true;
     self
   }
 
@@ -405,6 +414,7 @@ impl TestBuilder {
         Some(PackageManager::Pnpm) => disk.add_file("pnpm-lock.yaml", "lockfileVersion: '6.0'\n".to_string()),
         Some(PackageManager::Bun) => disk.add_file("bun.lock", "{}".to_string()),
         Some(PackageManager::Npm) => disk.add_file("package-lock.json", "{}".to_string()),
+        Some(PackageManager::Yarn) if self.yarn_berry => disk.add_file("yarn.lock", "__metadata:\n  version: 8\n".to_string()),
         Some(PackageManager::Yarn) => disk.add_file("yarn.lock", "".to_string()),
         Some(PackageManager::Unknown) | None => {}
       }
@@ -575,6 +585,11 @@ impl TestBuilder {
       package_json_root_idx,
       package_manager: self.package_manager,
       pnpm_workspace,
+      yarn_flavour: match (self.package_manager, self.yarn_berry) {
+        (Some(PackageManager::Yarn), true) => Some(YarnFlavour::Berry),
+        (Some(PackageManager::Yarn), false) => Some(YarnFlavour::Classic),
+        _ => None,
+      },
     }
   }
 }

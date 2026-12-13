@@ -1,5 +1,9 @@
 use {
-  crate::{context::Config, disk::Disk, rcfile::SourceMode},
+  crate::{
+    context::Config,
+    disk::{Disk, PackageManager},
+    rcfile::SourceMode,
+  },
   log::debug,
 };
 
@@ -29,10 +33,7 @@ pub fn get_source_patterns(config: &Config, disk: &Disk) -> Vec<String> {
     .or_else(|| get_rcfile_patterns(config))
     .debug_none("No .source patterns in rcfile")
     .map(normalise_patterns);
-  let discovered = get_npm_and_yarn_patterns(disk)
-    .debug_none("No workspaces patterns in package.json")
-    .or_else(|| get_pnpm_patterns(disk))
-    .debug_none("No packages in pnpm-workspace.yaml")
+  let discovered = get_package_manager_patterns(disk)
     .or_else(|| get_lerna_patterns(disk))
     .debug_none("No packages in lerna.json")
     .map(append_root_package_json)
@@ -68,8 +69,17 @@ fn get_rcfile_patterns(config: &Config) -> Option<Vec<String>> {
   (!config.rcfile.source.is_empty()).then(|| config.rcfile.source.clone())
 }
 
+/// Look for source patterns where the project's package manager reads them:
+/// `pnpm-workspace.yaml` for pnpm, `workspaces` in package.json for the rest
+fn get_package_manager_patterns(disk: &Disk) -> Option<Vec<String>> {
+  match disk.package_manager {
+    Some(PackageManager::Pnpm) => get_pnpm_patterns(disk).debug_none("No packages in pnpm-workspace.yaml"),
+    _ => get_npm_and_yarn_patterns(disk).debug_none("No workspaces patterns in package.json"),
+  }
+}
+
 /// Look for source patterns in the `package.json` file in the locations
-/// searched by `npm` and `yarn`
+/// searched by `npm`, `yarn` and `bun`
 fn get_npm_and_yarn_patterns(disk: &Disk) -> Option<Vec<String>> {
   let contents = &disk.package_json_root()?.contents;
   contents

@@ -1,6 +1,6 @@
 use {
   crate::{
-    disk::{DiskIo, DiskIoError, File, NodeJsError, PackageManager, YamlFile},
+    disk::{DiskIo, DiskIoError, File, NodeJsError, PackageManager, YamlFile, YarnFlavour},
     env::Env,
     registry::config::{Auth, AuthEntry, ConfigWarning, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
     test::mock_disk::MockDiskIo,
@@ -931,7 +931,14 @@ pub(crate) fn env(pairs: &[(&str, &str)]) -> Env {
 }
 
 fn try_load(disk: &MockDiskIo, manager: PackageManager, pairs: &[(&str, &str)]) -> Result<(RegistryConfig, Vec<ConfigWarning>), String> {
-  RegistryConfig::load(disk, &env(pairs), manager, &disk.root().join("project"), None).map_err(|error| error.to_string())
+  let cwd = disk.root().join("project");
+  let yarn_flavour = (manager == PackageManager::Yarn).then(|| {
+    let root_package_json = disk
+      .read_json_file::<serde_json::Value>(&cwd.join("package.json"))
+      .and_then(Result::ok);
+    YarnFlavour::detect(disk, &cwd, root_package_json.as_ref().map(|file| &file.contents))
+  });
+  RegistryConfig::load(disk, &env(pairs), manager, yarn_flavour, &cwd, None).map_err(|error| error.to_string())
 }
 
 fn load_npm(disk: &MockDiskIo, pairs: &[(&str, &str)]) -> (RegistryConfig, Vec<ConfigWarning>) {
@@ -1069,7 +1076,7 @@ fn userconfig_tilde_backslash_is_home_on_windows_only() {
     let env = Env::from_pairs(os, [("USERPROFILE", home.as_str()), ("NPM_CONFIG_USERCONFIG", r"~\custom.npmrc")]);
 
     let (config, _) =
-      RegistryConfig::load(&disk, &env, PackageManager::Npm, &disk.root().join("project"), None).expect("config should load");
+      RegistryConfig::load(&disk, &env, PackageManager::Npm, None, &disk.root().join("project"), None).expect("config should load");
 
     assert_eq!(sent(&config, "pkg"), sent_without_auth(expected), "{os}");
   }
@@ -1471,8 +1478,15 @@ fn try_load_pnpm(
 ) -> Result<(RegistryConfig, Vec<ConfigWarning>), String> {
   let workspace: Option<yaml_serde::Value> = workspace.map(|text| yaml_serde::from_str(text).expect("test yaml should parse"));
   let env = Env::from_pairs(os, pairs.iter().copied());
-  RegistryConfig::load(disk, &env, PackageManager::Pnpm, &disk.root().join("project"), workspace.as_ref())
-    .map_err(|error| error.to_string())
+  RegistryConfig::load(
+    disk,
+    &env,
+    PackageManager::Pnpm,
+    None,
+    &disk.root().join("project"),
+    workspace.as_ref(),
+  )
+  .map_err(|error| error.to_string())
 }
 
 fn load_pnpm(disk: &MockDiskIo, pairs: &[(&str, &str)]) -> (RegistryConfig, Vec<ConfigWarning>) {
@@ -1987,6 +2001,10 @@ fn a_yarn_lockfile_that_opens_with_a_metadata_key_makes_yarn_berry() {
       "# generated\r\n\r\n__metadata:\r\n  version: 8\r\n",
     ),
     ("byte order mark", "\u{feff}__metadata:\n  version: 8\n"),
+    (
+      "byte order mark, a bare crlf line and a comment",
+      "\u{feff}\r\n# generated\n__metadata:\n  version: 8\n",
+    ),
   ];
   for (label, lockfile) in rows {
     let mut disk = yarn_project(None);
@@ -2012,6 +2030,7 @@ fn a_package_manager_field_naming_yarn_2_or_later_makes_yarn_berry_whatever_the_
   let rows = [
     ("hashed version, empty lockfile", "yarn@4.5.0+sha512.abc", Some("")),
     ("the first berry major", "yarn@2.0.0", None),
+    ("a bare major", "yarn@2", None),
     ("a two digit major", "yarn@10.1.0", None),
     ("a v1 lockfile", "yarn@4.5.0", Some(CLASSIC_LOCKFILE)),
   ];
@@ -2065,6 +2084,14 @@ fn yarn_stays_classic_when_nothing_in_the_project_names_yarn_berry() {
     ("a number as the package manager field", Some(4.into()), None),
     ("another package manager", Some("pnpm@9.0.0".into()), None),
     ("a yarn field with a version that has no major", Some("yarn@latest".into()), None),
+    ("a yarn field with a v prefixed major", Some("yarn@v4".into()), None),
+    ("a yarn field with a range", Some("yarn@^4".into()), None),
+    ("a yarn field naming berry", Some("yarn@berry".into()), None),
+    (
+      "a whitespace only line before the metadata key",
+      None,
+      Some("  \n__metadata:\n  version: 8\n"),
+    ),
     (
       "an entry range named like the metadata key",
       None,
@@ -2084,6 +2111,14 @@ fn yarn_stays_classic_when_nothing_in_the_project_names_yarn_berry() {
 
     assert_eq!(yarn_acme_request(&disk), classic_acme_request(), "{label}");
   }
+}
+
+#[test]
+fn a_yarn_1_yarnrc_does_not_make_yarn_berry() {
+  let mut disk = yarn_project(None);
+  disk.add_file("project/.yarnrc", "registry \"https://yarnrc.example/\"\n".to_string());
+
+  assert_eq!(yarn_acme_request(&disk), classic_acme_request());
 }
 
 #[test]
@@ -2796,7 +2831,7 @@ fn bun_takes_the_home_directory_of_the_global_bunfig_from_userprofile_on_windows
     let env = Env::from_pairs(os, [("HOME", home.as_str()), ("USERPROFILE", profile.as_str())]);
 
     let (config, _) =
-      RegistryConfig::load(&disk, &env, PackageManager::Bun, &disk.root().join("project"), None).expect("config should load");
+      RegistryConfig::load(&disk, &env, PackageManager::Bun, None, &disk.root().join("project"), None).expect("config should load");
 
     assert_eq!(sent(&config, "pkg"), sent_without_auth(expected), "{os}");
   }
@@ -2910,7 +2945,7 @@ fn bun_expands_a_tilde_in_userconfig_to_the_home_directory_not_a_path_in_the_pro
     );
 
     let (config, warnings) =
-      RegistryConfig::load(&disk, &env, PackageManager::Bun, &disk.root().join("project"), None).expect("config should load");
+      RegistryConfig::load(&disk, &env, PackageManager::Bun, None, &disk.root().join("project"), None).expect("config should load");
 
     let url = match user_file {
       Some(_) => "https://user.example/react",
@@ -2991,6 +3026,7 @@ fn bun_treats_a_home_directory_which_is_not_absolute_as_no_home() {
       &ProjectCwdDisk(&disk),
       &env,
       PackageManager::Bun,
+      None,
       &disk.root().join("project"),
       None,
     )

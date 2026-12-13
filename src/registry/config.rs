@@ -9,7 +9,7 @@ mod yarnrc;
 
 use {
   crate::{
-    disk::{DiskIo, DiskIoError, PackageManager},
+    disk::{DiskIo, DiskIoError, PackageManager, YarnFlavour},
     env::Env,
   },
   base64::{Engine, engine::general_purpose::STANDARD},
@@ -243,10 +243,11 @@ impl RegistryConfig {
     io: &impl DiskIo,
     env: &Env,
     package_manager: PackageManager,
+    yarn_flavour: Option<YarnFlavour>,
     cwd: &Path,
     pnpm_workspace: Option<&yaml_serde::Value>,
   ) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
-    load::load(io, env, package_manager, cwd, pnpm_workspace)
+    load::load(io, env, package_manager, yarn_flavour, cwd, pnpm_workspace)
   }
 
   fn resolve(&self, name: &str) -> Result<Url, RequestError> {

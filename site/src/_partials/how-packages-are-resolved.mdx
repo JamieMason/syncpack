@@ -2,10 +2,11 @@ Syncpack will look in the following places for [glob](HREF_GLOB) patterns matchi
 
 1. If `--source` CLI options are provided, use those.
 1. If [`source`](CONFIG_SOURCE) is defined in configuration, use that.
-1. If using [npm workspaces](HREF_NPM_WORKSPACES) or [Yarn workspaces](HREF_YARN_WORKSPACES), read `workspaces` from `./package.json`.
-1. If using [pnpm](HREF_PNPM), read `packages` from `./pnpm-workspace.yaml`.
+1. If the project uses [pnpm](HREF_PNPM), read `packages` from `./pnpm-workspace.yaml`. Otherwise read `workspaces` from `./package.json`, as [npm](HREF_NPM_WORKSPACES), [Yarn](HREF_YARN_WORKSPACES) and Bun do.
 1. If using [Lerna](HREF_LERNA), read `packages` from `./lerna.json`.
 1. Default to `'package.json'` and `'packages/*/package.json'`.
+
+Syncpack decides which package manager the project uses from `packageManager` in `./package.json`, such as `"pnpm@9.1.0"`. Without one, it looks for `pnpm-lock.yaml` or `pnpm-workspace.yaml`, then `yarn.lock`, then `package-lock.json`, then `bun.lock` or `bun.lockb`, and the first one found decides. pnpm ignores `workspaces`, and npm, Yarn and Bun ignore `pnpm-workspace.yaml`, so only the file the project's package manager reads is used.
 
 Paths ignored by `.gitignore` are always skipped, even when a pattern matches them, as are `node_modules` and `.git`. Un-ignore a generated workspace package if syncpack should process it.
 

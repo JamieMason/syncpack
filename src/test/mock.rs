@@ -109,6 +109,7 @@ pub fn disk_and_sources_from_mocks(values: Vec<serde_json::Value>) -> (Disk, Sou
     package_json_root_idx: None,
     package_manager: None,
     pnpm_workspace: None,
+    yarn_flavour: None,
   };
   let sources = Sources::from_disk(&disk, &all_paths);
   (disk, sources)

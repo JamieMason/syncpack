@@ -42,18 +42,24 @@ pub struct Disk {
   pub package_json_root_idx: Option<usize>,
   pub package_manager: Option<PackageManager>,
   pub pnpm_workspace: Option<YamlFile>,
+  pub yarn_flavour: Option<YarnFlavour>,
 }
 
 impl Disk {
   pub fn from_workspace<T: DiskIo>(io: &T, directory: &Path) -> Result<Self, DiskIoError> {
     let lerna_json = io.read_json_file(&directory.join("lerna.json"));
     let package_json_root_file = io.read_json_file(&directory.join("package.json"));
-    let package_manager = Some(PackageManager::detect(io, directory));
+    let root_contents = package_json_root_file
+      .as_ref()
+      .and_then(|read| read.as_ref().ok())
+      .map(|file| &file.contents);
+    let package_manager = Some(PackageManager::detect(io, directory, root_contents));
     let pnpm_workspace = if let Some(PackageManager::Pnpm) = package_manager {
       io.read_yaml_file(&directory.join("pnpm-workspace.yaml")).transpose()?
     } else {
       None
     };
+    let yarn_flavour = (package_manager == Some(PackageManager::Yarn)).then(|| YarnFlavour::detect(io, directory, root_contents));
 
     let mut package_json_files = Vec::new();
     let mut package_json_root_idx = None;
@@ -69,6 +75,7 @@ impl Disk {
       package_json_root_idx,
       package_manager,
       pnpm_workspace,
+      yarn_flavour,
     })
   }
 

@@ -671,6 +671,19 @@ mod registry_routing {
   }
 
   #[tokio::test]
+  async fn a_yarn_berry_lockfile_routes_to_the_yarn_registry_and_ignores_the_npmrc() {
+    let (requests, _) = run_update(project().with_yarn_berry_package_manager().with_text_file(".npmrc", CORP_NPMRC)).await;
+
+    assert_eq!(
+      requests,
+      vec![
+        request("https://registry.yarnpkg.com/@acme%2fui", None),
+        request("https://registry.yarnpkg.com/react", None),
+      ]
+    );
+  }
+
+  #[tokio::test]
   async fn pnpm_routes_by_the_workspace_registries_with_tokens_from_the_npmrc_and_the_env_and_ignores_npm_config_registry() {
     let workspace = "registries:\n  'https://corp.example/npm/':\n    scopes: ['@']\n  'https://acme.example/':\n    scopes: ['@acme']\n";
     let npmrc = "//corp.example/npm/:_authToken=NPMRC-TOKEN\n_authToken=UNSCOPED-TOKEN\n";
