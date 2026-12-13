@@ -31,12 +31,17 @@ The key is shown in `lint` and `list` output when it differs from the name, and 
 - Three statuses are new, all valid: [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE), [IsOverrideRemoval](STATUS_IS_OVERRIDE_REMOVAL) and [IsOverrideReference](STATUS_IS_OVERRIDE_REFERENCE). `"-"` and `$zoo` were compared as versions, so `fix` could overwrite them.
 - A group with no `dependencies` no longer selects a scoped override, so a catch-all semver group no longer applies its range to one, and plain [`update`](COMMAND_UPDATE#scoped-overrides) no longer offers it updates. Use a pattern that matches its key, such as `**>zoo`.
 - `packageManager` decides which package manager a project uses before its lock files do, as described in the next section.
+- A `dependencies` or `packages` pattern which starts with `**/`, such as `**/zoo`, no longer matches `kazoo`.
 
 ## Packages are found where your package manager finds them <Badge text="15.6.0" variant="note" />
 
 Syncpack finds a project's packages in the file its package manager reads: `packages` in `pnpm-workspace.yaml` for pnpm, and `workspaces` in `package.json` for npm, Yarn and Bun. Before, `workspaces` was read first, so a pnpm project which still had a `workspaces` field, which pnpm ignores, was read from the wrong list. See [`source`](CONFIG_SOURCE).
 
 Syncpack also reads `packageManager` in the root `package.json`, such as `"pnpm@9.1.0"`, before looking for lock files. A project whose `packageManager` names a different tool from its lock file now follows `packageManager` when finding packages, for [catalogs](VERSION_GROUP_CATALOG) and for the registries [`update`](COMMAND_UPDATE#registries) asks.
+
+## `**/` patterns match whole names <Badge text="15.6.0" variant="note" />
+
+A `dependencies` or `packages` pattern in any group, or in `--dependencies` and `--packages`, which starts with `**/`, such as `**/zoo`, now matches `zoo`, `@scope/zoo` and `qar/zoo` but no longer `kazoo`. Before, it matched any name ending in `zoo`.
 
 ## Value groups keep any package.json value the same <Badge text="15.5.0" variant="note" />
 

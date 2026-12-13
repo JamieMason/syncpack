@@ -51,6 +51,19 @@ fn from_pattern_suffix_with_star_star() {
 }
 
 #[test]
+fn from_pattern_star_star_slash_matches_only_at_a_path_boundary() {
+  let matcher = PatternMatcher::from_pattern("**/zoo");
+  assert!(matches!(matcher, PatternMatcher::PathSuffix(_)));
+  assert!(matcher.is_match("zoo"));
+  assert!(matcher.is_match("@scope/zoo"));
+  assert!(matcher.is_match("qar/zoo"));
+  assert!(matcher.is_match("a/b/zoo"));
+  assert!(!matcher.is_match("kazoo"));
+  assert!(!matcher.is_match("@scope/kazoo"));
+  assert!(!matcher.is_match("zoo/qar"));
+}
+
+#[test]
 fn from_pattern_glob_complex() {
   let matcher = PatternMatcher::from_pattern("**/test/**");
   assert!(matches!(matcher, PatternMatcher::Glob(_)));

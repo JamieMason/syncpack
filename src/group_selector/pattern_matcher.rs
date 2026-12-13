@@ -15,6 +15,9 @@ pub enum PatternMatcher {
   /// Suffix match: "**-loader" → value.ends_with("-loader")
   Suffix(String),
 
+  /// Last path segments: "**/zoo" → value == "zoo" || value.ends_with("/zoo")
+  PathSuffix(String),
+
   /// Full glob matching for complex patterns
   Glob(GlobMatcher),
 }
@@ -26,6 +29,7 @@ impl PatternMatcher {
   /// - "react" → Exact("react")
   /// - "@aws-sdk/**" → Prefix("@aws-sdk/")
   /// - "**-loader" → Suffix("-loader")
+  /// - "**/zoo" → PathSuffix("zoo")
   /// - "**/test/**" → Glob(...)
   pub fn from_pattern(pattern: &str) -> Self {
     Self::try_from_pattern(pattern).expect("invalid glob pattern")
@@ -48,15 +52,18 @@ impl PatternMatcher {
       return Ok(Self::Prefix(format!("{prefix}/")));
     }
 
-    // Suffix: "**-loader", "**/test"
-    // Must start with **/ or ** and have no wildcards after
+    // Path suffix: "**/test"
+    // Must start with **/ and have no wildcards after
     if let Some(suffix) = pattern.strip_prefix("**/")
       && !suffix.contains('*')
       && !suffix.contains('?')
       && !suffix.contains('[')
     {
-      return Ok(Self::Suffix(suffix.to_string()));
+      return Ok(Self::PathSuffix(suffix.to_string()));
     }
+
+    // Suffix: "**-loader"
+    // Must start with ** and have no wildcards after
     if let Some(suffix) = pattern.strip_prefix("**")
       && !suffix.is_empty()
       && !suffix.contains('*')
@@ -77,6 +84,9 @@ impl PatternMatcher {
       Self::Exact(s) => value == s,
       Self::Prefix(p) => value.starts_with(p),
       Self::Suffix(s) => value.ends_with(s),
+      Self::PathSuffix(s) => value
+        .strip_suffix(s.as_str())
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('/')),
       Self::Glob(g) => g.is_match(value),
     }
   }
@@ -88,6 +98,7 @@ impl fmt::Debug for PatternMatcher {
       Self::Exact(s) => write!(f, "Exact({s:?})"),
       Self::Prefix(p) => write!(f, "Prefix({p:?})"),
       Self::Suffix(s) => write!(f, "Suffix({s:?})"),
+      Self::PathSuffix(s) => write!(f, "PathSuffix({s:?})"),
       Self::Glob(_) => write!(f, "Glob(...)"),
     }
   }
