@@ -338,3 +338,21 @@ fn a_dependency_line_names_the_status_of_its_invalid_instances() {
   let foo = report.iter().find(|line| line.contains("foo")).expect("foo is listed");
   assert!(foo.ends_with("(DiffersToHighestOrLowestSemver)"), "{foo}");
 }
+
+#[test]
+fn a_dependency_line_shows_its_worst_instance() {
+  let mut ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "foo": "1.0.0" } }),
+      json!({ "name": "pkg-b", "version": "0.0.0", "dependencies": { "foo": "2.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  ctx.config.cli.show_status_codes = true;
+  let foo = ctx
+    .version_groups
+    .iter()
+    .find_map(|group| group.dependencies().get("foo").map(|foo| (group, foo)))
+    .expect("foo is a dependency");
+  let line = ui::dependency::line(&ctx, foo.1, foo.0.variant_label()).expect("state is known");
+  assert_eq!(without_colours(&line), "   2x foo 2.0.0 (DiffersToHighestOrLowestSemver)");
+}

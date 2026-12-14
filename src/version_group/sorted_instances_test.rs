@@ -148,3 +148,29 @@ fn valid_instances_come_first_even_when_their_version_is_lower() {
     .collect();
   assert_eq!(order, vec![(true, "pkg-a"), (true, "pkg-b"), (false, "pkg-c")]);
 }
+
+#[test]
+fn an_instance_without_a_specifier_comes_last() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({ "name": "pkg-a" }),
+      json!({ "name": "pkg-z", "version": "0.0.0", "dependencies": { "pkg-a": "github:user/repo" } }),
+    ])
+    .build_and_visit_packages();
+  let pkg_a = ctx
+    .version_groups
+    .iter()
+    .find_map(|group| group.dependencies().get("pkg-a"))
+    .expect("pkg-a is a dependency");
+  let order: Vec<(bool, &str, &str)> = pkg_a
+    .get_sorted_instances(&ctx.instances, &ctx.sources.all)
+    .map(|(_, instance)| {
+      (
+        instance.is_valid(),
+        instance.descriptor.specifier.get_raw(),
+        ctx.sources.all[instance.source_idx().0].name(),
+      )
+    })
+    .collect();
+  assert_eq!(order, vec![(false, "github:user/repo", "pkg-z"), (false, "", "pkg-a")]);
+}
