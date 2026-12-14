@@ -805,6 +805,27 @@ fn comment_only_crlf_yaml_gets_crlf_on_every_added_line() {
 }
 
 #[test]
+fn yaml_with_only_a_document_start_or_directive_gets_new_block_after_it() {
+  for raw in ["---\n", "%YAML 1.2\n---\n"] {
+    let mut yaml = yaml_from(raw);
+    insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
+    assert_eq!(render(&yaml), format!("{raw}catalog:\n  react: ^18.0.0\n"), "{raw:?}");
+  }
+}
+
+#[test]
+fn render_refuses_text_which_does_not_hold_the_edits() {
+  // Removing a key which is not written leaves the text holding react
+  let mut yaml = yaml_from("catalog:\n  react: ^18.0.0\n");
+  yaml.contents = yaml_serde::Value::Mapping(yaml_serde::Mapping::new());
+  yaml.patches.push(PendingYamlOp::Remove {
+    segments: vec!["catalog".to_string(), "vue".to_string()],
+  });
+  let result = render_yaml_bytes(&yaml);
+  assert!(matches!(result, Err(DiskIoError::YamlNotReadBack)), "{result:?}");
+}
+
+#[test]
 fn yamlpatch_error_surfaces_as_disk_io_error() {
   // T11: pushing a Replace patch at a route that does not exist in
   // the underlying document forces yamlpatch to error. The error must
