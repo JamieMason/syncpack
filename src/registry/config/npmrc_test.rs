@@ -369,6 +369,16 @@ fn unscoped_credentials_are_never_sent_and_warn_that_they_need_a_registry_prefix
 }
 
 #[test]
+fn credentials_whose_key_does_not_start_with_a_registry_are_ignored_without_a_warning() {
+  let text = "@acme:_authToken=tok\nhttps://r.example/:username=bob\nhttps://r.example/:_password=n0t*base64!\n";
+  let (config, warnings) = read(text, &[]);
+
+  assert!(config.auth.is_empty());
+  assert!(warnings.is_empty(), "{warnings:?}");
+  assert_eq!(sent(&config, "react"), ("https://registry.npmjs.org/react".to_string(), None));
+}
+
+#[test]
 fn registry_keys_become_the_default_route_and_scope_routes_keyed_with_their_at_sign() {
   let (config, warnings) = read("registry=https://r.example/npm/\n@acme:registry=https://acme.example/", &[]);
 

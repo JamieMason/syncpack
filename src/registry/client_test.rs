@@ -213,6 +213,28 @@ async fn fetch_answered_with(response: String) -> Result<Arc<AllPackageVersions>
 }
 
 #[tokio::test]
+async fn publish_times_are_kept_per_version_without_created_and_modified() {
+  let body = r#"{"name":"pkg","versions":{"1.0.0":{}},"time":{"created":"2020-01-01T00:00:00.000Z","modified":"2021-01-01T00:00:00.000Z","1.0.0":"2020-06-01T00:00:00.000Z"}}"#;
+
+  let package = fetch_answered_with(http_response("200 OK", body)).await.expect("a package");
+
+  assert_eq!(package.times.keys().collect::<Vec<_>>(), vec!["1.0.0"]);
+}
+
+#[tokio::test]
+async fn requests_are_sent_by_a_client_built_from_the_builder_it_is_given() {
+  let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+  let port = listener.local_addr().unwrap().port();
+  let seen = serve_once(listener, http_response("200 OK", r#"{"name":"pkg","versions":{}}"#));
+  let client = LiveRegistryClient::with_builder(reqwest::Client::builder().no_proxy().user_agent("syncpack-test-agent"));
+
+  client.fetch(&update_url(port, None)).await.expect("a package");
+
+  let request = seen.recv_timeout(Duration::from_secs(5)).expect("the server saw the request");
+  assert_eq!(header(&request, "user-agent"), Some("syncpack-test-agent"), "{request}");
+}
+
+#[tokio::test]
 async fn a_status_other_than_200_is_an_http_error_which_keeps_the_status() {
   let rows = [
     (401, "401 Unauthorized"),

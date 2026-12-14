@@ -1130,6 +1130,12 @@ fn a_dollar_name_in_a_project_bunfig_credential_is_never_expanded_and_is_withhel
     sent(&config, "react"),
     with_auth("https://h.example/react", "Bearer npm-secret", PROJECT_RC)
   );
+  assert_eq!(config.withheld_placeholder("react"), Some(PROJECT));
+
+  // A literal credential holds no placeholder, so a refusal is not blamed on one
+  let (config, _) = read(&[INSTALL, r#"registry = { url = "https://h.example/", token = "lit" }"#]);
+
+  assert_eq!(config.withheld_placeholder("react"), None);
 }
 
 #[test]
@@ -1288,6 +1294,7 @@ fn a_global_bunfig_scope_token_without_a_url_is_withheld_from_a_route_a_project_
     ("a project npmrc default route", &[(PROJECT_RC, "registry=https://project.example/\n")], &[(GLOBAL, global)], "https://project.example/@acme%2fui"),
     ("a project bunfig default route", &[], &[(GLOBAL, global), (PROJECT, project_default)], "https://project.example/@acme%2fui"),
     ("a project route which is not the user npmrc route", &[(USER_RC, "registry=https://user.example/\n"), (PROJECT_RC, "@acme:registry=https://project.example/\n")], &[(GLOBAL, global)], "https://project.example/@acme%2fui"),
+    ("a url the user npmrc holds in a key which is not a route", &[(USER_RC, "home=https://project.example/\n"), (PROJECT_RC, "@acme:registry=https://project.example/\n")], &[(GLOBAL, global)], "https://project.example/@acme%2fui"),
   ];
   for (label, npmrc, bunfig, url) in withheld {
     let (config, warnings) = load(npmrc, bunfig, &[]);

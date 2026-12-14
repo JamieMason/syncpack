@@ -133,6 +133,48 @@ fn expired_entry_is_evicted_on_lookup() {
   assert!(cache.lookup("https://registry.npmjs.org/react").is_none());
 }
 
+/// A cache loaded from a file holding one entry for react, written `age` seconds ago
+fn cache_with_entry_aged(age: u64) -> (MockDiskIo, PathBuf, Cache) {
+  let mut disk = MockDiskIo::new();
+  let mut state = CacheState::default();
+  state.entries.insert(
+    "https://registry.npmjs.org/react".to_string(),
+    CacheEntry {
+      cached_at: unix_now().saturating_sub(age),
+      data: pkg("react", &["18.0.0"]),
+    },
+  );
+  disk.add_file("tmp/syncpack-test/cache.json", serde_json::to_string(&state).unwrap());
+  let abs_path = disk.root().join("tmp/syncpack-test/cache.json");
+  let cache = Cache::load(&disk, abs_path.clone());
+  (disk, abs_path, cache)
+}
+
+#[test]
+fn an_entry_is_served_for_thirty_minutes() {
+  let (_, _, cache) = cache_with_entry_aged(29 * 60);
+
+  assert!(cache.lookup("https://registry.npmjs.org/react").is_some());
+}
+
+#[test]
+fn an_entry_as_old_as_the_ttl_has_expired() {
+  let (_, _, cache) = cache_with_entry_aged(CACHE_TTL_SECS);
+
+  assert!(cache.lookup("https://registry.npmjs.org/react").is_none());
+}
+
+#[test]
+fn save_prunes_an_entry_as_old_as_the_ttl() {
+  let (disk, abs_path, cache) = cache_with_entry_aged(CACHE_TTL_SECS);
+  cache.store("https://registry.npmjs.org/vue", pkg("vue", &["3.0.0"]));
+  cache.save(&disk);
+
+  let written = disk.written_bytes(&abs_path).expect("cache file written");
+  let parsed: CacheState = serde_json::from_slice(&written).expect("valid JSON");
+  assert!(!parsed.entries.contains_key("https://registry.npmjs.org/react"));
+}
+
 #[test]
 fn unreadable_cache_file_yields_empty_cache() {
   let mut disk = MockDiskIo::new();

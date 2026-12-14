@@ -35,6 +35,32 @@ fn rejects_invalid_month() {
 }
 
 #[test]
+fn parses_the_last_valid_day_hour_minute_and_a_leap_second() {
+  // 2024-02-01T00:00:00Z
+  assert_eq!(parse_rfc3339_to_unix_seconds("2024-01-31T23:59:60Z"), Some(1706745600));
+}
+
+#[test]
+fn parses_seconds_and_dates_in_january_and_february() {
+  assert_eq!(parse_rfc3339_to_unix_seconds("2024-01-15T10:30:15Z"), Some(1705314615));
+  assert_eq!(parse_rfc3339_to_unix_seconds("2024-02-15T00:00:00Z"), Some(1707955200));
+  assert_eq!(parse_rfc3339_to_unix_seconds("0000-01-01T00:00:00Z"), Some(-62167219200));
+}
+
+#[test]
+fn rejects_each_out_of_range_day_hour_minute_and_second() {
+  for timestamp in [
+    "2024-01-00T10:30:00Z",
+    "2024-01-32T10:30:00Z",
+    "2024-01-15T24:30:00Z",
+    "2024-01-15T10:60:00Z",
+    "2024-01-15T10:30:61Z",
+  ] {
+    assert_eq!(parse_rfc3339_to_unix_seconds(timestamp), None, "{timestamp}");
+  }
+}
+
+#[test]
 fn cutoff_returns_none_when_filter_disabled() {
   assert_eq!(age_cutoff_unix_seconds(0), None);
 }
@@ -85,6 +111,14 @@ fn version_published_after_cutoff_is_filtered() {
   // cutoff at 2020-01-01
   let cutoff_2020 = parse_rfc3339_to_unix_seconds("2020-01-01T00:00:00Z").unwrap();
   assert!(is_too_recent("1.0.0", &times, Some(cutoff_2020)));
+}
+
+#[test]
+fn version_published_at_the_cutoff_is_kept() {
+  let mut times = HashMap::new();
+  times.insert("1.0.0".to_string(), "2020-01-01T00:00:00Z".to_string());
+  let cutoff = parse_rfc3339_to_unix_seconds("2020-01-01T00:00:00Z");
+  assert!(!is_too_recent("1.0.0", &times, cutoff));
 }
 
 #[test]
