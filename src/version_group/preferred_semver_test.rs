@@ -4147,6 +4147,21 @@ mod catalog_protocol_decides {
     ]);
   }
 
+  /// The others take the canonical form when the `catalog:` instances write it differently.
+  #[tokio::test]
+  async fn others_use_the_canonical_reference_when_catalog_instances_write_it_differently() {
+    let ctx = run_pnpm(Some("catalog:\n  foo: ^1.0.0\n"), &["catalog:default", "catalog:", "^2.0.0"], None).await;
+    expect(&ctx).to_have_instances(vec![
+      local(0),
+      local(1),
+      local(2),
+      definition("foo", "/catalog", "^1.0.0"),
+      foo(0, InstanceState::valid(IsCatalog), "catalog:default", "catalog:default"),
+      foo(1, InstanceState::valid(IsCatalog), "catalog:", "catalog:"),
+      foo(2, InstanceState::fixable(DiffersToCatalog), "^2.0.0", "catalog:"),
+    ]);
+  }
+
   /// The others take the form of `catalog:` reference the project already uses.
   #[tokio::test]
   async fn others_use_the_raw_specifier_the_catalog_instances_share() {

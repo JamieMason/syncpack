@@ -2451,6 +2451,16 @@ fn unreadable_yarnrc_is_reported_by_name_without_quoting_the_file() {
   }
 }
 
+#[test]
+fn a_yarnrc_which_cannot_be_read_is_not_reported_as_invalid_utf8() {
+  let mut io = yarn_io("catalog:\n  react: ^18.3.1\n");
+  io.fail_read_at(".yarnrc.yml");
+  let display = Disk::from_workspace(&io, io.root())
+    .expect_err("an unreadable .yarnrc.yml must be reported")
+    .to_string();
+  assert!(display.contains(".yarnrc.yml could not be read"), "{display}");
+}
+
 #[tokio::test]
 async fn unreadable_yarnrc_aborts_the_command_without_quoting_the_file() {
   for (label, contents, _, phrase) in unreadable_yarnrcs() {
