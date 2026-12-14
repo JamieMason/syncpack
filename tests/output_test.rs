@@ -102,3 +102,358 @@ fn lint_shows_a_line_for_each_instance_with_an_issue() {
     Some(native_paths("! 1.0.0 in packages/package-c/package.json at .dependencies").as_str())
   );
 }
+
+/// A project on the real disk, removed when dropped.
+struct Project(PathBuf);
+
+impl Project {
+  fn new(name: &str, files: &[(&str, &str)]) -> Self {
+    let root = std::env::temp_dir().join(format!("syncpack-output-{}-{name}", std::process::id()));
+    for (path, contents) in files {
+      let path = root.join(path);
+      std::fs::create_dir_all(path.parent().unwrap()).expect("create project dir");
+      std::fs::write(path, contents).expect("write project file");
+    }
+    Self(root)
+  }
+
+  /// Packages whose dependencies have issues of each severity, and whose
+  /// package.json files break a value group and are not sorted.
+  fn with_issues(name: &str) -> Self {
+    Self::new(
+      name,
+      &[
+        (
+          "package.json",
+          r#"{"name":"root","version":"0.0.0","private":true,"workspaces":["packages/*"]}"#,
+        ),
+        (
+          ".syncpackrc",
+          r#"{
+            "dependencyGroups": [{ "aliasName": "aliased", "dependencies": ["alias-*"] }],
+            "versionGroups": [
+              { "label": "Warned", "dependencies": ["warned"], "severity": { "DiffersToHighestOrLowestSemver": "warn" } },
+              { "label": "Pinned", "dependencies": ["pkg-a"], "pinVersion": "2.0.0", "severity": { "RefuseToPinLocal": "error" } }
+            ],
+            "valueGroups": [{ "values": { "license": "MIT", "scripts": { "prepublish": null } } }]
+          }"#,
+        ),
+        (
+          "packages/pkg-a/package.json",
+          r#"{"name":"pkg-a","version":"1.0.0","license":"ISC","scripts":{"prepublish":"x"},"dependencies":{"foo":"1.0.0","same":"1.0.0","warned":"1.0.0","alias-one":"1.0.0"}}"#,
+        ),
+        (
+          "packages/pkg-b/package.json",
+          r#"{"name":"pkg-b","version":"1.0.0","dependencies":{"foo":"2.0.0","same":"1.0.0","warned":"2.0.0","alias-two":"1.0.0"}}"#,
+        ),
+      ],
+    )
+  }
+
+  fn run(&self, args: &[&str]) -> (String, i32) {
+    let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
+      .args(args)
+      .current_dir(&self.0)
+      .env_remove("CLICOLOR_FORCE")
+      .output()
+      .expect("failed to run syncpack");
+    (String::from_utf8(output.stderr).unwrap(), output.status.code().unwrap_or(1))
+  }
+
+  /// The lines of stderr when colours are forced on
+  fn run_in_colour(&self, args: &[&str]) -> Vec<String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
+      .args(args)
+      .current_dir(&self.0)
+      .env("CLICOLOR_FORCE", "1")
+      .env_remove("NO_COLOR")
+      .output()
+      .expect("failed to run syncpack");
+    String::from_utf8(output.stderr).unwrap().lines().map(String::from).collect()
+  }
+}
+
+impl Drop for Project {
+  fn drop(&mut self) {
+    let _ = std::fs::remove_dir_all(&self.0);
+  }
+}
+
+#[test]
+fn lint_reports_each_group_dependency_and_instance_with_an_issue() {
+  let project = Project::with_issues("lint");
+  assert_eq!(
+    project.run(&["lint"]),
+    (
+      native_paths(
+        &[
+          "= Warned =======================================================================",
+          "   2x warned",
+          "      ! 1.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
+          "= Pinned =======================================================================",
+          "   1x pkg-a (local)",
+          "      ✘ 1.0.0 in packages/pkg-a/package.json at .version (RefuseToPinLocal) (local)",
+          "= Default Version Group ========================================================",
+          "   2x foo",
+          "      ✘ 1.0.0 → 2.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
+          "✗ Issues found\n",
+        ]
+        .join("\n")
+      ),
+      1
+    )
+  );
+  assert_eq!(
+    project.run(&["lint", "--show", "statuses"]),
+    (
+      native_paths(
+        &[
+          "= Warned =======================================================================",
+          "   2x warned 2.0.0 (DiffersToHighestOrLowestSemver)",
+          "= Pinned =======================================================================",
+          "   1x pkg-a 2.0.0 (RefuseToPinLocal)",
+          "= Default Version Group ========================================================",
+          "   2x foo 2.0.0 (DiffersToHighestOrLowestSemver)",
+          "✗ Issues found\n",
+        ]
+        .join("\n")
+      ),
+      1
+    )
+  );
+}
+
+#[test]
+fn list_without_details_shows_each_dependency_and_its_expected_specifier() {
+  let project = Project::with_issues("list");
+  assert_eq!(
+    project.run(&["list", "--show", "none"]).0,
+    [
+      "= Warned =======================================================================",
+      "   2x warned 2.0.0",
+      "= Pinned =======================================================================",
+      "   1x pkg-a 2.0.0",
+      "= Default Version Group ========================================================",
+      "   2x aliased 1.0.0 (aliased)",
+      "   2x foo 2.0.0",
+      "   1x pkg-b 1.0.0",
+      "   1x root 0.0.0",
+      "   2x same 1.0.0",
+      "✗ Issues found\n",
+    ]
+    .join("\n")
+  );
+}
+
+#[test]
+fn fix_reports_what_it_fixed_and_what_it_could_not() {
+  let project = Project::with_issues("fix");
+  let unfixable = "! Some issues remain which cannot be fixed automatically, run syncpack lint to view them";
+  assert_eq!(
+    project.run(&["fix", "--dry-run"]),
+    (
+      native_paths(
+        &[
+          "= Default Version Group ========================================================",
+          "   2x foo",
+          "      ✓ 2.0.0 ← 1.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
+          unfixable,
+          "✗ Issues found\n",
+        ]
+        .join("\n")
+      ),
+      1
+    )
+  );
+  assert_eq!(
+    project.run(&["fix", "--dry-run", "--show", "none"]),
+    (
+      native_paths(
+        &[
+          "= Default Version Group ========================================================",
+          "   2x ✓ foo 2.0.0",
+          unfixable,
+          "✗ Issues found\n",
+        ]
+        .join("\n")
+      ),
+      1
+    )
+  );
+}
+
+#[test]
+fn format_reports_each_property_it_checked_or_fixed() {
+  let project = Project::with_issues("format");
+  assert_eq!(
+    project.run(&["format", "--check"]),
+    (
+      native_paths(
+        &[
+          "   2x root at package.json",
+          "      ✘ PropertyDiffersFromValueGroup at .license (missing) → \"MIT\"",
+          "      ✘ PackagePropertiesAreNotSorted at root",
+          "   4x pkg-a at packages/pkg-a/package.json",
+          "      ✘ PropertyIsBannedByValueGroup at .scripts.prepublish \"x\" → (removed)",
+          "      ✘ PropertyDiffersFromValueGroup at .license \"ISC\" → \"MIT\"",
+          "      ✘ PackagePropertiesAreNotSorted at root",
+          "      ✘ PropertyIsNotSortedAz at .dependencies",
+          "   2x pkg-b at packages/pkg-b/package.json",
+          "      ✘ PropertyDiffersFromValueGroup at .license (missing) → \"MIT\"",
+          "      ✘ PropertyIsNotSortedAz at .dependencies",
+          "✗ Issues found\n",
+        ]
+        .join("\n")
+      ),
+      1
+    )
+  );
+  assert_eq!(
+    project.run(&["format", "--dry-run"]),
+    (
+      native_paths(
+        &[
+          "   2x root at package.json",
+          "      ✓ PropertyDiffersFromValueGroup at .license",
+          "      ✓ PackagePropertiesAreNotSorted at root",
+          "   4x pkg-a at packages/pkg-a/package.json",
+          "      ✓ PropertyIsBannedByValueGroup at .scripts.prepublish",
+          "      ✓ PropertyDiffersFromValueGroup at .license",
+          "      ✓ PackagePropertiesAreNotSorted at root",
+          "      ✓ PropertyIsNotSortedAz at .dependencies",
+          "   2x pkg-b at packages/pkg-b/package.json",
+          "      ✓ PropertyDiffersFromValueGroup at .license",
+          "      ✓ PropertyIsNotSortedAz at .dependencies\n",
+        ]
+        .join("\n")
+      ),
+      0
+    )
+  );
+}
+
+#[test]
+fn a_project_without_issues_says_so() {
+  let project = Project::new("clean", &[("package.json", r#"{"name":"clean","version":"1.0.0"}"#)]);
+  for args in [
+    &["lint"][..],
+    &["fix", "--dry-run"],
+    &["format", "--check"],
+    &["format", "--dry-run"],
+  ] {
+    assert_eq!(project.run(args), ("✓ No issues found\n".to_string(), 0), "{args:?}");
+  }
+}
+
+#[test]
+fn colours_show_the_severity_of_each_dependency() {
+  let project = Project::with_issues("colours");
+  let lint = project.run_in_colour(&["lint", "--show", "statuses"]);
+  let status =
+    |name: &str, kebab: &str| format!("\u{1b}[2m(\u{1b}]8;;https://syncpack.dev/status/{kebab}/\u{1b}\\{name}\u{1b}]8;;\u{1b}\\)\u{1b}[0m");
+  let differs = status("DiffersToHighestOrLowestSemver", "differs-to-highest-or-lowest-semver");
+  for line in [
+    format!("\u{1b}[2m   2x\u{1b}[0m warned \u{1b}[33m2.0.0\u{1b}[0m {differs}"),
+    format!(
+      "\u{1b}[2m   1x\u{1b}[0m pkg-a \u{1b}[31m2.0.0\u{1b}[0m {}",
+      status("RefuseToPinLocal", "refuse-to-pin-local")
+    ),
+    format!("\u{1b}[2m   2x\u{1b}[0m foo \u{1b}[31m2.0.0\u{1b}[0m {differs}"),
+  ] {
+    assert!(lint.contains(&line), "{line:?} in {lint:#?}");
+  }
+  let list = project.run_in_colour(&["list", "--show", "none"]);
+  let valid = "\u{1b}[2m   2x\u{1b}[0m same \u{1b}[2m1.0.0\u{1b}[0m".to_string();
+  assert!(list.contains(&valid), "{valid:?} in {list:#?}");
+  let fix = project.run_in_colour(&["fix", "--dry-run", "--show", "none"]);
+  let fixed = "\u{1b}[2m   2x\u{1b}[0m \u{1b}[32m✓\u{1b}[0m foo \u{1b}[2m2.0.0\u{1b}[0m".to_string();
+  assert!(fix.contains(&fixed), "{fixed:?} in {fix:#?}");
+}
+
+#[test]
+fn a_command_which_v14_does_not_have_says_what_replaced_it() {
+  let explain_fix = [
+    "fix-mismatches and set-semver-ranges have been merged into a single fix command which autofixes",
+    "issues found by syncpack lint. The fix command no longer fixes formatting, which is now handled",
+    "by syncpack format.",
+  ];
+  let explain_lint = [
+    "list-mismatches and lint-semver-ranges have been merged into a single lint command which checks",
+    "whether every specifier matches the semver group and version group they belong to.",
+    "The lint command no longer checks formatting, which is now handled by syncpack format --check.",
+  ];
+  let explain_ranges = [
+    "It's no longer possible to manage semver ranges without also checking version mismatches,",
+    "because the two things are so closely linked. Changes to semver ranges affect which",
+    "versions are considered valid and can indirectly cause version mismatches, so they are",
+    "now always checked and changed together via the lint and fix commands.",
+  ];
+  let explain_prompt = [
+    "The prompt command is an interactive prompt which lists all current issues which syncpack",
+    "can't fix automatically. It is not yet available in v14 and will be added at a later date.",
+    "",
+    "Syncpack can't automatically fix mismatches between specifiers it does not support,",
+    "which are usually specifiers which are not semver, such as pnpm overrides, or complex",
+    "semver specifiers like ^1.2.3 || ^2.0.0.",
+  ];
+  let notice = |title: &str, explanation: &[&[&str]], heading: &str, v13: &str, v14: &str, url: &str| {
+    let mut lines = vec!["Deprecated in syncpack v14", "", title, ""];
+    for paragraph in explanation {
+      lines.extend_from_slice(paragraph);
+      lines.push("");
+    }
+    lines.extend([
+      heading,
+      "",
+      "  # v13",
+      v13,
+      "",
+      "  # v14",
+      v14,
+      "",
+      url,
+      "",
+      "✗ Deprecated command\n",
+    ]);
+    lines.join("\n")
+  };
+  let cases = [
+    (
+      "set-semver-ranges",
+      notice(
+        "set-semver-ranges → fix",
+        &[&explain_fix, &explain_ranges],
+        "Migration Example:",
+        "  syncpack set-semver-ranges",
+        "  syncpack fix",
+        "https://syncpack.dev/guide/migrate-v14/#set-semver-ranges--fix",
+      ),
+    ),
+    (
+      "lint-semver-ranges",
+      notice(
+        "lint-semver-ranges → lint",
+        &[&explain_lint, &explain_ranges],
+        "Migration Example:",
+        "  syncpack lint-semver-ranges",
+        "  syncpack lint",
+        "https://syncpack.dev/guide/migrate-v14/#lint-semver-ranges--lint",
+      ),
+    ),
+    (
+      "prompt",
+      notice(
+        "prompt → Removed",
+        &[&explain_prompt],
+        "Status:",
+        "  syncpack prompt",
+        "  # Not yet implemented",
+        "https://syncpack.dev/guide/migrate-v14/#prompt--removed",
+      ),
+    ),
+  ];
+  for (command, expected) in cases {
+    let (_, stderr, code) = run("json-reporter", &[command]);
+    assert_eq!((stderr, code), (expected, 1), "{command}");
+  }
+}
