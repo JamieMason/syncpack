@@ -3,9 +3,9 @@ use {
     catalog_name::CatalogName,
     catalog_strategy::pnpm_or_bun_catalog_name,
     disk::{
-      Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, YarnFlavour, detect_formatting, empty_yaml_file, ensure_object_path,
-      insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_from_block, remove_prop, render_yaml_bytes,
-      set_nested_prop, set_prop,
+      Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, YarnFlavour, detect_formatting, empty_yaml_file,
+      ensure_object_path, insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_from_block, remove_prop,
+      render_yaml_bytes, set_nested_prop, set_prop,
     },
     specifier::Specifier,
     test::{builder::TestBuilder, mock_disk::MockDiskIo},
@@ -2204,10 +2204,13 @@ fn render_yaml_bytes_replaces_and_removes_any_mapping_key_as_written() {
     let raw = format!("overrides:\n  {written}: 0.8.0 # note\n  keep: 1.0.0\n");
     let segments = vec!["overrides".to_string(), key.to_string()];
     let mut replaced = yaml_from(&raw);
-    push_patch(&mut replaced, PendingYamlOp::Replace {
-      segments: segments.clone(),
-      value: yaml_serde::Value::String("^1.0.0".to_string()),
-    });
+    push_patch(
+      &mut replaced,
+      PendingYamlOp::Replace {
+        segments: segments.clone(),
+        value: yaml_serde::Value::String("^1.0.0".to_string()),
+      },
+    );
     assert_eq!(
       render(&replaced),
       format!("overrides:\n  {written}: ^1.0.0 # note\n  keep: 1.0.0\n"),
@@ -2244,11 +2247,14 @@ fn render_yaml_bytes_adds_any_mapping_key_as_valid_yaml() {
     "? a",
   ] {
     let mut yaml = yaml_from("overrides:\n  keep: 1.0.0\n");
-    push_patch(&mut yaml, PendingYamlOp::Add {
-      segments: vec!["overrides".to_string()],
-      key: key.to_string(),
-      value: yaml_serde::Value::String("^1.0.0".to_string()),
-    });
+    push_patch(
+      &mut yaml,
+      PendingYamlOp::Add {
+        segments: vec!["overrides".to_string()],
+        key: key.to_string(),
+        value: yaml_serde::Value::String("^1.0.0".to_string()),
+      },
+    );
     let out = yaml_serde::from_str::<yaml_serde::Value>(&render(&yaml)).expect("output must be valid YAML");
     assert_eq!(
       out["overrides"][key],
@@ -2277,10 +2283,13 @@ fn render_yaml_bytes_replaces_an_alias_without_touching_its_anchor() {
   ];
   for (raw, expected) in cases {
     let mut yaml = yaml_from(raw);
-    push_patch(&mut yaml, PendingYamlOp::Replace {
-      segments: vec!["catalog".to_string(), "zoo".to_string()],
-      value: yaml_serde::Value::String("3.0.0".to_string()),
-    });
+    push_patch(
+      &mut yaml,
+      PendingYamlOp::Replace {
+        segments: vec!["catalog".to_string(), "zoo".to_string()],
+        value: yaml_serde::Value::String("3.0.0".to_string()),
+      },
+    );
     assert_eq!(render(&yaml), expected, "replace zoo in {raw:?}");
   }
 }

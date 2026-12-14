@@ -1,7 +1,7 @@
 use {
   crate::{
-    context::Context,
     catalog_name::CatalogName,
+    context::Context,
     dependency::{DependencyType, Strategy},
     disk::{Disk, File, detect_formatting, parse_yaml_file},
     instance::{InstanceState, ValidInstance::IsScopedOverride},
