@@ -52,6 +52,7 @@ fn raw_rcfile_defaults_when_every_key_is_omitted() {
   assert!(raw.custom_types.is_empty());
   assert_eq!(raw.indent, None);
   assert_eq!(raw.minimum_release_age_exclude, None);
+  assert!(raw.sort_packages);
   assert!(raw.source.is_empty());
   assert!(!raw.strict);
 }
@@ -161,21 +162,28 @@ fn valid_v14_config_has_no_unknown_fields() {
 fn validate_unknown_fields_returns_deprecated_errors() {
   let raw: RawRcfile = serde_json::from_value(json!({
     "dependencyTypes": ["prod"],
+    "specifierTypes": ["exact"],
     "lintFormatting": true,
+    "lintSemverRanges": true,
+    "lintVersions": true,
   }))
   .unwrap();
   let errors = raw.validate_unknown_fields().unwrap_err();
-  assert_eq!(errors.len(), 2);
-  assert!(
-    errors
-      .iter()
-      .any(|e| matches!(e, UnsupportedConfigError::DeprecatedProperty { property, .. } if property == "dependencyTypes"))
-  );
-  assert!(
-    errors
-      .iter()
-      .any(|e| matches!(e, UnsupportedConfigError::DeprecatedProperty { property, .. } if property == "lintFormatting"))
-  );
+  assert_eq!(errors.len(), 5);
+  for deprecated in [
+    "dependencyTypes",
+    "specifierTypes",
+    "lintFormatting",
+    "lintSemverRanges",
+    "lintVersions",
+  ] {
+    assert!(
+      errors
+        .iter()
+        .any(|e| matches!(e, UnsupportedConfigError::DeprecatedProperty { property, .. } if property == deprecated)),
+      "{deprecated}"
+    );
+  }
 }
 
 #[test]

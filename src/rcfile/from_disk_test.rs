@@ -98,6 +98,18 @@ mod a_config_file_which_cannot_be_read {
   }
 
   #[tokio::test]
+  async fn the_config_flag_reads_a_yaml_file_as_yaml() {
+    let error = error_of(
+      TestBuilder::new()
+        .with_text_file("config/custom.yml", "sortAz: nope\n")
+        .with_flag("--config")
+        .with_flag("config/custom.yml"),
+    )
+    .await;
+    assert!(error.contains("invalid type"), "{error}");
+  }
+
+  #[tokio::test]
   async fn names_the_package_json_property_which_cannot_be_read() {
     let package_json = json!({ "name": "root", "config": { "syncpack": { "sortAz": "nope" } } });
     let error = error_of(TestBuilder::new().with_text_file("package.json", &package_json.to_string())).await;

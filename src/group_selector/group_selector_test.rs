@@ -1,6 +1,7 @@
 use {
   crate::{
     dependency::{DependencyType, Strategy},
+    errors::UnsupportedConfigError,
     group_selector::GroupSelector,
     instance::{InstanceDescriptor, OverrideExemption},
     source::SourceKind,
@@ -271,4 +272,39 @@ fn a_default_group_takes_a_scoped_override_and_a_dependencies_filter_still_needs
   assert!(selector(vec![]).admitting_scoped_overrides().can_add(&scoped, PKG_NAME));
   assert!(!selector(vec!["bar"]).admitting_scoped_overrides().can_add(&scoped, PKG_NAME));
   assert!(selector(vec!["**>bar"]).admitting_scoped_overrides().can_add(&scoped, PKG_NAME));
+}
+
+fn strings(values: &[&str]) -> Vec<String> {
+  values.iter().map(|value| value.to_string()).collect()
+}
+
+#[test]
+fn specifier_types_select_instances_by_how_their_version_is_written() {
+  let exact = descriptor("foo", false);
+  let range = InstanceDescriptor {
+    specifier: Specifier::new("^1.0.0"),
+    ..descriptor("foo", false)
+  };
+  let s = GroupSelector::new(vec![], vec![], "test".to_string(), vec![], strings(&["exact"]));
+  assert!(s.can_add(&exact, PKG_NAME));
+  assert!(!s.can_add(&range, PKG_NAME));
+}
+
+#[test]
+fn a_negated_package_pattern_excludes_only_that_package() {
+  let s = GroupSelector::new(vec![], vec![], "test".to_string(), strings(&["!docs"]), vec![]);
+  assert!(!s.can_add(&descriptor("foo", false), "docs"));
+  assert!(s.can_add(&descriptor("foo", false), PKG_NAME));
+}
+
+#[test]
+fn dependency_types_must_name_a_known_dependency_type() {
+  let known = [make_dep_type()];
+  let valid = GroupSelector::new(vec![], strings(&["prod", "!prod"]), "test".to_string(), vec![], vec![]);
+  assert!(valid.validate_dependency_types(&known).is_ok());
+  let invalid = GroupSelector::new(vec![], strings(&["!nonexistent"]), "test".to_string(), vec![], vec![]);
+  assert!(matches!(
+    invalid.validate_dependency_types(&known),
+    Err(UnsupportedConfigError::InvalidDependencyType { name }) if name == "nonexistent"
+  ));
 }

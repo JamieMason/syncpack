@@ -835,3 +835,20 @@ async fn an_empty_object_given_by_replace_is_kept_when_its_properties_are_remove
     json!({ "name": "pkg-a", "scripts": {} })
   );
 }
+
+#[test]
+fn a_property_within_an_object_an_earlier_group_set_to_null_is_reported_at_that_object() {
+  let groups = json!([
+    { "values": { "config": null } },
+    { "values": { "config": { "c": 1 } } }
+  ]);
+  let package = json!({ "name": "pkg-a", "config": { "a": { "b": 1 }, "c": 1 } });
+  assert_eq!(
+    mismatches_of(&visit(groups, vec![package]), "pkg-a"),
+    vec![(
+      "/config/a".to_string(),
+      FormatMismatchVariant::PropertyIsBannedByValueGroup,
+      Value::Null
+    )]
+  );
+}
