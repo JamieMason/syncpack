@@ -179,6 +179,34 @@ pub fn get_complex_semver() -> Vec<(&'static str, ComplexSemver)> {
         node_range: Rc::new(node_semver::Range::parse("1.0.0-rc.1 - 2.0.0").unwrap()),
       },
     ),
+    (
+      "1.2.3 || *",
+      ComplexSemver {
+        raw: "1.2.3 || *".to_string(),
+        node_range: Rc::new(node_semver::Range::parse("1.2.3 || *").unwrap()),
+      },
+    ),
+    (
+      "1.2.3 || x",
+      ComplexSemver {
+        raw: "1.2.3 || x".to_string(),
+        node_range: Rc::new(node_semver::Range::parse("1.2.3 || x").unwrap()),
+      },
+    ),
+    (
+      "1 || 2",
+      ComplexSemver {
+        raw: "1 || 2".to_string(),
+        node_range: Rc::new(node_semver::Range::parse("1 || 2").unwrap()),
+      },
+    ),
+    (
+      ">=1.2 <2",
+      ComplexSemver {
+        raw: ">=1.2 <2".to_string(),
+        node_range: Rc::new(node_semver::Range::parse(">=1.2 <2").unwrap()),
+      },
+    ),
   ]
 }
 
@@ -364,6 +392,10 @@ pub fn get_unsupported() -> Vec<&'static str> {
     "user/foo#path:dist",
     "user/foo#semver:^1.2.3",
     "#1.2.3",
+    "1.2.3-",
+    "1.2.3 ",
+    "1.0.0 || 1.2.3-",
+    "1.0.0 || 2.x",
   ]
 }
 

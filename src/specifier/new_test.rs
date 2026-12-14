@@ -3,125 +3,129 @@ use {
   crate::specifier::{Specifier, workspace_specifier::WorkspaceSpecifier},
 };
 
+/// `Specifier` equality compares raw strings only, so also compare the variant
+fn assert_parses_as(value: &str, expected: Specifier) {
+  let actual = Specifier::new(value);
+  assert_eq!(actual.get_config_identifier(), expected.get_config_identifier(), "{value}");
+  assert_eq!(*actual, expected);
+}
+
 #[test]
 fn valid_latest() {
   for (value, expected) in faker::get_latest() {
-    assert_eq!(*Specifier::new(value), Specifier::Latest(expected));
+    assert_parses_as(value, Specifier::Latest(expected));
   }
 }
 
 #[test]
 fn valid_tag() {
   for (value, expected) in faker::get_tag() {
-    assert_eq!(*Specifier::new(value), Specifier::Tag(expected));
+    assert_parses_as(value, Specifier::Tag(expected));
   }
 }
 
 #[test]
 fn valid_catalog() {
   for (value, expected) in faker::get_catalog() {
-    assert_eq!(*Specifier::new(value), Specifier::Catalog(expected));
+    assert_parses_as(value, Specifier::Catalog(expected));
   }
 }
 
 #[test]
 fn valid_major() {
   for (value, expected) in faker::get_major() {
-    assert_eq!(*Specifier::new(value), Specifier::Major(expected));
+    assert_parses_as(value, Specifier::Major(expected));
   }
 }
 
 #[test]
 fn valid_minor() {
   for (value, expected) in faker::get_minor() {
-    assert_eq!(*Specifier::new(value), Specifier::Minor(expected));
+    assert_parses_as(value, Specifier::Minor(expected));
   }
 }
 
 #[test]
 fn valid_exact() {
   for (value, expected) in faker::get_exact() {
-    assert_eq!(*Specifier::new(value), Specifier::Exact(expected));
+    assert_parses_as(value, Specifier::Exact(expected));
   }
 }
 
 #[test]
 fn valid_complex_semver() {
   for (value, expected) in faker::get_complex_semver() {
-    let actual = Specifier::new(value);
-    // PartialEq compares raw strings only, so also check the variant
-    assert!(matches!(*actual, Specifier::ComplexSemver(_)), "{value} parsed as {actual:?}");
-    assert_eq!(*actual, Specifier::ComplexSemver(expected));
+    assert_parses_as(value, Specifier::ComplexSemver(expected));
   }
 }
 
 #[test]
 fn valid_workspace_protocol() {
   for (value, expected) in faker::get_workspace_protocol() {
-    assert_eq!(*Specifier::new(value), Specifier::WorkspaceProtocol(expected));
+    assert_parses_as(value, Specifier::WorkspaceProtocol(expected));
   }
 }
 
 #[test]
 fn valid_range() {
   for (value, expected) in faker::get_range() {
-    assert_eq!(*Specifier::new(value), Specifier::Range(expected));
+    assert_parses_as(value, Specifier::Range(expected));
   }
 }
 
 #[test]
 fn valid_unsupported() {
   for value in faker::get_unsupported() {
-    assert_eq!(*Specifier::new(value), Specifier::Unsupported(value.to_string()));
+    assert_parses_as(value, Specifier::Unsupported(value.to_string()));
   }
 }
 
 #[test]
 fn valid_range_major() {
   for (value, expected) in faker::get_range_major() {
-    assert_eq!(*Specifier::new(value), Specifier::RangeMajor(expected));
+    assert_parses_as(value, Specifier::RangeMajor(expected));
   }
 }
 
 #[test]
 fn valid_range_minor() {
   for (value, expected) in faker::get_range_minor() {
-    assert_eq!(*Specifier::new(value), Specifier::RangeMinor(expected));
+    assert_parses_as(value, Specifier::RangeMinor(expected));
   }
 }
 
 #[test]
 fn valid_alias() {
   for (value, expected) in faker::get_alias() {
-    assert_eq!(*Specifier::new(value), Specifier::Alias(expected));
+    assert_parses_as(value, Specifier::Alias(expected));
   }
 }
 
 #[test]
 fn valid_file() {
   for (value, expected) in faker::get_file() {
-    assert_eq!(*Specifier::new(value), Specifier::File(expected));
+    assert_parses_as(value, Specifier::File(expected));
   }
 }
 
 #[test]
 fn valid_link() {
   for (value, expected) in faker::get_link() {
-    assert_eq!(*Specifier::new(value), Specifier::Link(expected));
+    assert_parses_as(value, Specifier::Link(expected));
   }
 }
 
 #[test]
 fn valid_git() {
   for (value, expected) in faker::get_git() {
-    assert_eq!(*Specifier::new(value), Specifier::Git(expected));
+    assert_parses_as(value, Specifier::Git(expected));
   }
 }
 
 #[test]
 fn valid_url() {
   for (value, expected) in faker::get_url() {
-    assert_eq!(*Specifier::new(value), Specifier::Url(expected));
+    assert_parses_as(value, Specifier::Url(expected));
   }
 }
 

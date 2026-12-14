@@ -293,6 +293,7 @@ fn specifiers_without_node_version() {
     ),
     // Mixed - one with version, one without
     ("1.4.1", "latest"),
+    ("latest", "999999"),
     ("^1.4.1", "https://example.com/package.tgz"),
     ("~1.4.1", "file:../foo"),
     ("npm:foo@1.4.1", "npm:bar"),

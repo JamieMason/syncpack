@@ -176,10 +176,37 @@ fn omits_huge_values() {
     ("^1.2", "2.3.999999", "^2.3"),
     ("workspace:~1", "2.999999.999999", "workspace:~2"),
     ("npm:foo@1.2", "2.3.999999", "npm:foo@2.3"),
+    ("workspace:~1.2", "2.3.999999", "workspace:~2.3"),
+    ("git@github.com:npm/cli.git#1", "2.999999.999999", "git@github.com:npm/cli.git#2"),
+    ("git@github.com:npm/cli.git#^1.2", "2.3.999999", "git@github.com:npm/cli.git#^2.3"),
   ];
   for (old, new_version_str, expected) in cases {
     let new_version = node_semver::Version::parse(new_version_str).unwrap();
     assert_eq!(Specifier::new(old).with_node_version(&new_version), Some(Specifier::new(expected)));
+  }
+}
+
+#[test]
+fn keeps_real_values_on_shorthand_workspace_and_git() {
+  let cases: Vec<(&str, &str, &str)> = vec![
+    ("workspace:~1", "2.3.4", "workspace:~2.3.4"),
+    ("workspace:~1", "2.3.999999", "workspace:~2.3.999999"),
+    ("workspace:~1.2", "2.3.4", "workspace:~2.3.4"),
+    ("git@github.com:npm/cli.git#1", "2.3.4", "git@github.com:npm/cli.git#2.3.4"),
+    (
+      "git@github.com:npm/cli.git#1",
+      "2.3.999999",
+      "git@github.com:npm/cli.git#2.3.999999",
+    ),
+    ("git@github.com:npm/cli.git#^1.2", "2.3.4", "git@github.com:npm/cli.git#^2.3.4"),
+  ];
+  for (old, new_version_str, expected) in cases {
+    let new_version = node_semver::Version::parse(new_version_str).unwrap();
+    assert_eq!(
+      Specifier::new(old).with_node_version(&new_version),
+      Some(Specifier::new(expected)),
+      "{old}"
+    );
   }
 }
 
