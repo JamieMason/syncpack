@@ -1,0 +1,18 @@
+# Mutants which cannot change what a user sees, so are never worth testing.
+exclude_re = [
+  # Debug output is for diagnosis and never part of a report
+  'impl (std::)?(fmt::)?Debug for .*>::fmt',
+  # The only arithmetic in these is the indentation of debug log lines
+  'replace \+ with [-*] in (DependencyCore::visit_peers|is_not_a_catalog_definition)',
+  '(in|replace) indent( ->|$)',
+  # serde's expecting text is discarded; callers keep only the error's location
+  '<impl Visitor<.*>::expecting -> fmt::Result',
+  # Specifier compares raw strings, so the eq of the structs inside it is never called
+  '<impl PartialEq for (Latest|Major|Minor|RangeMajor|RangeMinor)>::eq',
+  # Hash only spreads keys over buckets; equality decides membership
+  'replace <impl (std::hash::)?Hash for (Specifier|SemverRange)>::hash with \(\)',
+  # Nothing compares a Name with a str
+  '<impl PartialEq<str> for Name>::eq',
+  # Fewer threads give the same results in the same order
+  'replace (thread_count|chunk_size) -> usize with 1',
+]
