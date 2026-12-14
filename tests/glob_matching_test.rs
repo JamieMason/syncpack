@@ -419,3 +419,46 @@ mod unix_filesystem {
     }
   }
 }
+
+// — the real filesystem —
+
+#[test]
+fn a_link_to_the_directory_of_a_local_package_satisfies_it() {
+  let ws = Workspace::new(
+    "link-to-local-package",
+    &[
+      ("package.json", ROOT_WITH_PACKAGES_STAR),
+      ("packages/a/package.json", r#"{"name":"a","version":"1.0.0"}"#),
+      (
+        "packages/b/package.json",
+        r#"{"name":"b","version":"1.0.0","dependencies":{"a":"link:../a"}}"#,
+      ),
+    ],
+  );
+  let (_stdout, stderr, code) = ws.run(&["lint"]);
+  assert_eq!(code, 0, "stderr:\n{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_which_cannot_be_read_does_not_repeat_debug_lines() {
+  use std::os::unix::fs::PermissionsExt;
+  let ws = Workspace::new(
+    "unreadable-directory",
+    &[
+      ("package.json", ROOT_WITH_PACKAGES_STAR),
+      ("packages/a/package.json", r#"{"name":"a","version":"1.0.0"}"#),
+    ],
+  );
+  let locked = ws.0.join("packages/locked");
+  fs::create_dir_all(&locked).unwrap();
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+  let (_stdout, stderr, _code) = ws.run(&["lint", "--log-levels", "debug"]);
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+  let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? whitelisting ")).collect();
+  assert!(!found.is_empty(), "stderr:\n{stderr}");
+  let mut unique = found.clone();
+  unique.sort();
+  unique.dedup();
+  assert_eq!(found.len(), unique.len(), "stderr:\n{stderr}");
+}

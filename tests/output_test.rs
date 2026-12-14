@@ -2,7 +2,7 @@
 //! together. These tests run the real binary with its output piped, as a
 //! script or CI job would, and check that what arrives is unchanged.
 
-use std::{path::PathBuf, process::Command};
+use std::{env, fs, path::PathBuf, process::Command};
 
 /// `expected` with each `/` written as this platform's path separator, the
 /// way syncpack prints file paths
@@ -11,9 +11,14 @@ fn native_paths(expected: &str) -> String {
 }
 
 fn run(fixture: &str, args: &[&str]) -> (String, String, i32) {
+  run_in(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(fixture), args)
+}
+
+fn run_in(dir: &PathBuf, args: &[&str]) -> (String, String, i32) {
   let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
     .args(args)
-    .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(fixture))
+    .current_dir(dir)
+    .env_remove("CLICOLOR_FORCE")
     .output()
     .expect("failed to run syncpack");
   (
@@ -456,4 +461,91 @@ fn a_command_which_v14_does_not_have_says_what_replaced_it() {
     let (_, stderr, code) = run("json-reporter", &[command]);
     assert_eq!((stderr, code), (expected, 1), "{command}");
   }
+}
+
+/// `run` in a new project holding nothing but a package.json of `contents`
+fn run_in_project(name: &str, contents: &str, args: &[&str]) -> (String, String, i32) {
+  let dir = env::temp_dir().join(format!("syncpack-output-{}-{name}", std::process::id()));
+  fs::create_dir_all(&dir).expect("create project dir");
+  fs::write(dir.join("package.json"), contents).expect("write package.json");
+  let result = run_in(&dir, args);
+  let _ = fs::remove_dir_all(&dir);
+  result
+}
+
+#[test]
+fn a_command_line_error_is_printed() {
+  let (_, stderr, code) = run("defaults", &["lint", "--not-a-flag"]);
+  assert!(stderr.contains("unexpected argument '--not-a-flag'"), "{stderr}");
+  assert_eq!(code, 1);
+}
+
+#[test]
+fn lines_held_back_are_printed_before_a_warning() {
+  let (_, stderr, _) = run_in_project(
+    "held-back-before-warning",
+    r#"{ "name": "a", "version": "1.0.0", "dependencies": { "foo": "1.0.0", "bar": "github:a/b" }, "devDependencies": { "foo": "2.0.0", "bar": "github:c/d" } }"#,
+    &["fix", "--dry-run"],
+  );
+  let lines: Vec<&str> = stderr.lines().collect();
+  assert!(lines[0].starts_with("= Default Version Group"), "{stderr}");
+  assert_eq!(
+    lines[1..],
+    [
+      "   2x foo",
+      "      ✓ 2.0.0 ← 1.0.0 in package.json at .dependencies (DiffersToHighestOrLowestSemver)",
+      "! Some issues remain which cannot be fixed automatically, run syncpack lint to view them",
+      "✗ Issues found",
+    ]
+  );
+}
+
+#[test]
+fn only_the_chosen_log_levels_are_printed() {
+  let warning = "! Some issues remain which cannot be fixed automatically, run syncpack lint to view them\n";
+  let error = "✗ Issues found\n";
+  for (levels, expected) in [
+    (None, format!("{warning}{error}")),
+    (Some("error,warn"), format!("{warning}{error}")),
+    (Some("warn"), warning.to_string()),
+    (Some("error"), error.to_string()),
+    (Some("info"), String::new()),
+  ] {
+    let mut args = vec!["fix", "--dry-run"];
+    args.extend(levels.iter().flat_map(|levels| ["--log-levels", *levels]));
+    assert_eq!(run("severity-warn-all", &args).1, expected, "{levels:?}");
+  }
+  assert_eq!(run("the-repo", &["lint", "--log-levels", "error"]).1, error);
+}
+
+#[test]
+fn an_escape_code_in_a_name_is_not_printed() {
+  let (_, stderr, _) = run_in_project(
+    "escape-in-a-name",
+    r#"{ "name": "a", "version": "1.0.0", "dependencies": { "evil\u001b[31m": "1.0.0" }, "devDependencies": { "evil\u001b[31m": "2.0.0" } }"#,
+    &["lint"],
+  );
+  assert!(stderr.contains("2x evil"), "{stderr}");
+  assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+}
+
+#[test]
+fn forced_colours_keep_their_links() {
+  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
+    .arg("lint")
+    .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("the-repo"))
+    .env("CLICOLOR_FORCE", "1")
+    .env_remove("NO_COLOR")
+    .output()
+    .expect("failed to run syncpack");
+  let stderr = String::from_utf8(output.stderr).unwrap();
+  assert!(stderr.contains("\u{1b}]8;;"), "{stderr:?}");
+}
+
+#[test]
+fn debug_lines_from_other_threads_arrive_in_order() {
+  let (_, stderr, _) = run("fluid-framework", &["lint", "--log-levels", "debug"]);
+  let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? whitelisting ")).collect();
+  assert!(found.len() > 100, "found {} lines", found.len());
+  assert!(found.is_sorted(), "{found:#?}");
 }
