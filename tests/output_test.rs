@@ -4,6 +4,12 @@
 
 use std::{path::PathBuf, process::Command};
 
+/// `expected` with each `/` written as this platform's path separator, the
+/// way syncpack prints file paths
+fn native_paths(expected: &str) -> String {
+  expected.replace('/', std::path::MAIN_SEPARATOR_STR)
+}
+
 fn run(fixture: &str, args: &[&str]) -> (String, String, i32) {
   let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
     .args(args)
@@ -81,4 +87,18 @@ fn a_report_is_the_same_every_time() {
   for _ in 0..5 {
     assert_eq!(run("severity-warn-all", &["lint", "--show", "all"]), first);
   }
+}
+
+#[test]
+fn lint_shows_a_line_for_each_instance_with_an_issue() {
+  let (_, stderr, _) = run("severity-warn-all", &["lint", "--show", "instances"]);
+  let lines: Vec<&str> = stderr.lines().collect();
+  let banned = lines
+    .iter()
+    .position(|line| line.trim() == "1x dep-banned")
+    .expect("the banned dependency is listed");
+  assert_eq!(
+    lines.get(banned + 1).map(|line| line.trim()),
+    Some(native_paths("! 1.0.0 in packages/package-c/package.json at .dependencies").as_str())
+  );
 }
