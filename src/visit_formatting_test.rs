@@ -65,3 +65,22 @@ fn mismatches_of_many_packages_are_attached_to_the_right_package_in_order() {
   }
   assert_eq!(checked, PACKAGES);
 }
+
+#[test]
+fn sort_first_applies_when_sort_packages_is_off() {
+  let ctx = TestBuilder::new()
+    .with_config(json!({ "sortFirst": ["name", "version"], "sortPackages": false }))
+    .with_package(json!({ "version": "0.0.0", "name": "pkg-a" }))
+    .build_and_visit_formatting();
+  let variants: Vec<FormatMismatchVariant> = ctx
+    .sources
+    .all
+    .iter()
+    .filter_map(|source| match source {
+      Source::Package { formatting_mismatches, .. } => Some(formatting_mismatches.iter().map(|mismatch| mismatch.variant.clone())),
+      _ => None,
+    })
+    .flatten()
+    .collect();
+  assert_eq!(variants, vec![FormatMismatchVariant::PackagePropertiesAreNotSorted]);
+}

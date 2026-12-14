@@ -323,6 +323,32 @@ async fn arrays_are_replaced_not_merged() {
   );
 }
 
+#[test]
+fn arrays_are_compared_item_by_item_and_key_by_key() {
+  for (given, actual) in [
+    (json!(["dist"]), json!(["src"])),
+    (json!([{ "name": "Jo" }]), json!([{ "name": "Al" }])),
+    (
+      json!([{ "name": "Jo", "email": "jo@x.io" }]),
+      json!([{ "email": "jo@x.io", "name": "Jo" }]),
+    ),
+  ] {
+    let ctx = visit(
+      json!([{ "values": { "files": given } }]),
+      vec![json!({ "name": "pkg-a", "files": actual })],
+    );
+    assert_eq!(
+      mismatches_of(&ctx, "pkg-a"),
+      vec![(
+        "/files".to_string(),
+        FormatMismatchVariant::PropertyDiffersFromValueGroup,
+        given.clone()
+      )],
+      "{given} given, {actual} found"
+    );
+  }
+}
+
 #[tokio::test]
 async fn added_values_are_sorted_like_everything_else() {
   let package = format_with_config(
@@ -464,6 +490,24 @@ fn a_value_which_only_differs_by_formatting_is_not_reported() {
     .with_package(json!({ "name": "pkg-a", "keywords": ["a", "b"] }))
     .build_and_visit_formatting();
   assert_eq!(mismatches_of(&ctx, "pkg-a"), vec![]);
+}
+
+#[test]
+fn a_property_which_already_has_its_value_is_left_to_formatting() {
+  let mut config = sorting_off(json!([{ "values": { "license": "MIT" } }]));
+  config["formatBugs"] = json!(true);
+  let ctx = TestBuilder::new()
+    .with_config(config)
+    .with_package(json!({ "name": "pkg-a", "license": "MIT", "bugs": { "url": "https://github.com/foo/bar/issues" } }))
+    .build_and_visit_formatting();
+  assert_eq!(
+    mismatches_of(&ctx, "pkg-a"),
+    vec![(
+      "/bugs".to_string(),
+      FormatMismatchVariant::BugsPropertyIsNotFormatted,
+      json!("https://github.com/foo/bar/issues")
+    )]
+  );
 }
 
 #[tokio::test]
