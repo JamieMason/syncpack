@@ -312,3 +312,29 @@ async fn an_instance_defined_in_the_pnpm_workspace_names_it_as_its_file() {
   let line = without_colours(&InstanceLine::new(&ctx, instance).expect("state is known").render());
   assert!(line.contains("pnpm-workspace.yaml"), "line should name pnpm-workspace.yaml: {line}");
 }
+
+#[test]
+fn an_ignored_group_is_not_listed() {
+  let ctx = TestBuilder::new()
+    .with_version_group(json!({ "dependencies": ["foo"], "isIgnored": true }))
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "foo": "1.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  let report = report_of(ctx);
+  assert!(report.iter().all(|line| !line.contains("foo")), "{report:?}");
+}
+
+#[test]
+fn a_dependency_line_names_the_status_of_its_invalid_instances() {
+  let mut ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "foo": "1.0.0" } }),
+      json!({ "name": "pkg-b", "version": "0.0.0", "dependencies": { "foo": "2.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  ctx.config.cli.show_status_codes = true;
+  let report = report_of(ctx);
+  let foo = report.iter().find(|line| line.contains("foo")).expect("foo is listed");
+  assert!(foo.ends_with("(DiffersToHighestOrLowestSemver)"), "{foo}");
+}

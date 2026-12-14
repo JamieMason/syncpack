@@ -126,3 +126,25 @@ fn valid_instances_come_before_invalid_ones() {
     ]
   );
 }
+
+#[test]
+fn valid_instances_come_first_even_when_their_version_is_lower() {
+  let ctx = TestBuilder::new()
+    .with_version_group(json!({ "dependencies": ["foo"], "preferVersion": "lowestSemver" }))
+    .with_packages(vec![
+      json!({ "name": "pkg-c", "version": "0.0.0", "dependencies": { "foo": "2.0.0" } }),
+      json!({ "name": "pkg-b", "version": "0.0.0", "dependencies": { "foo": "1.0.0" } }),
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "foo": "1.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  let foo = ctx
+    .version_groups
+    .iter()
+    .find_map(|group| group.dependencies().get("foo"))
+    .expect("foo is a dependency");
+  let order: Vec<(bool, &str)> = foo
+    .get_sorted_instances(&ctx.instances, &ctx.sources.all)
+    .map(|(_, instance)| (instance.is_valid(), ctx.sources.all[instance.source_idx().0].name()))
+    .collect();
+  assert_eq!(order, vec![(true, "pkg-a"), (true, "pkg-b"), (false, "pkg-c")]);
+}
