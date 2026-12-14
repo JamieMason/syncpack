@@ -219,6 +219,20 @@ fn validate_unknown_fields_returns_nested_unrecognised_errors() {
 }
 
 #[test]
+fn unsupported_config_errors_are_printed_one_per_line() {
+  use crate::errors::UnsupportedConfigErrors;
+  let unrecognised = |path: &str| UnsupportedConfigError::UnrecognisedProperty { path: path.to_string() };
+  assert_eq!(
+    UnsupportedConfigErrors(vec![unrecognised("a")]).to_string(),
+    "Config property 'a' is not recognised"
+  );
+  assert_eq!(
+    UnsupportedConfigErrors(vec![unrecognised("a"), unrecognised("b")]).to_string(),
+    "Config property 'a' is not recognised\nConfig property 'b' is not recognised"
+  );
+}
+
+#[test]
 fn validate_unknown_fields_ok_when_valid() {
   let raw: RawRcfile = serde_json::from_value(json!({})).unwrap();
   assert!(raw.validate_unknown_fields().is_ok());
