@@ -336,3 +336,20 @@ fn an_invalid_release_age_setting_fails_update_with_exit_code_1_naming_the_key_a
   assert!(stderr.contains("Invalid min-release-age in"), "{stderr}");
   assert!(stderr.contains(".npmrc"), "{stderr}");
 }
+
+#[test]
+fn update_creates_the_cache_directory_when_it_does_not_exist_yet() {
+  let body = r#"{"name":"@a/ui","versions":{"2.0.0":{}}}"#;
+  let registry = Registry::serving(format!(
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+    body.len()
+  ));
+  let workspace = Workspace::new("creates-cache-dir", registry.port);
+  fs::remove_dir_all(workspace.0.join("syncpack")).expect("remove cache dir");
+
+  let (_, stderr) = workspace.update();
+
+  let cache = fs::read_to_string(workspace.0.join("syncpack").join("cache.json"))
+    .unwrap_or_else(|err| panic!("the cache was not written ({err}), stderr:\n{stderr}"));
+  assert!(cache.contains(&format!("http://127.0.0.1:{}/@a%2fui", registry.port)), "{cache}");
+}

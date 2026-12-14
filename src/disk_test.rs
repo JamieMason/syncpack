@@ -8,8 +8,9 @@ use {
       render_yaml_bytes, set_nested_prop, set_prop,
     },
     specifier::Specifier,
-    test::{builder::TestBuilder, mock_disk::MockDiskIo},
+    test::{builder::TestBuilder, log_capture::capture, mock_disk::MockDiskIo},
   },
+  log::Level,
   serde_json::json,
   std::path::PathBuf,
 };
@@ -290,7 +291,13 @@ fn reading_package_files_changes_nothing_until_they_are_added() {
   assert!(matches!(&reads[0], PackageJsonRead::Parsed(file) if file.filepath == paths[1]));
   assert!(matches!(&reads[1], PackageJsonRead::InvalidJson { path, .. } if *path == paths[2]));
   assert!(matches!(&reads[2], PackageJsonRead::Missing { path } if *path == paths[3]));
-  disk.add_package_files(reads);
+  let ((), log) = capture(|| disk.add_package_files(reads));
+  assert!(
+    log
+      .iter()
+      .any(|(level, line)| *level == Level::Error && line.starts_with(&format!("Invalid JSON at {}", paths[2].display()))),
+    "{log:?}"
+  );
   assert_eq!(disk.package_json_files.len(), 2, "only the valid file is appended");
   assert_eq!(disk.package_json_files[1].filepath, paths[1]);
 }
@@ -763,6 +770,14 @@ fn yamlpatch_replace_and_remove_in_crlf_file_keep_crlf() {
 }
 
 #[test]
+fn yamlpatch_edit_in_a_mostly_lf_file_keeps_its_crlf_lines() {
+  // Two LF lines outnumber the one CRLF line, so the file counts as LF
+  let mut yaml = yaml_from("catalog:\r\n  react: ^17.0.0\n  lodash: ^4.0.0\n");
+  insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
+  assert_eq!(render(&yaml), "catalog:\r\n  react: ^18.0.0\n  lodash: ^4.0.0\n");
+}
+
+#[test]
 fn fresh_yaml_ends_with_exactly_one_newline() {
   let mut created = empty_yaml_file(PathBuf::from("/test/pnpm-workspace.yaml"));
   insert_catalog_definition(&mut created, &CatalogName::Default, "react", &Specifier::new("^18.0.0"));
@@ -997,6 +1012,15 @@ fn json_view_returns_owned_eager() {
 }
 
 #[test]
+fn json_view_keeps_number_and_bool_keys_as_text() {
+  let yaml = yaml_from("catalogs:\n  18:\n    react: ^18.0.0\n  true:\n    vue: ^3.0.0\n");
+  assert_eq!(
+    json_view(&yaml),
+    json!({ "catalogs": { "18": { "react": "^18.0.0" }, "true": { "vue": "^3.0.0" } } })
+  );
+}
+
+#[test]
 fn detects_tab_indent_and_crlf_newline() {
   let formatting = detect_formatting("{\r\n\t\"a\": 1\r\n}\r\n");
   assert_eq!(formatting.indent, "\t");
@@ -1005,7 +1029,7 @@ fn detects_tab_indent_and_crlf_newline() {
 
 #[test]
 fn detects_newline_by_strict_plurality_of_crlf_lf_and_cr() {
-  let cases: [(&str, &str, &str); 4] = [
+  let cases: [(&str, &str, &str); 5] = [
     ("cr only", "{\r  \"a\": 1\r}\r", "\r"),
     ("lf-cr pairs tie lf against cr", "{\n\r  \"a\": 1,\n\r  \"b\": 2\n\r}\n\r", "\n"),
     (
@@ -1014,6 +1038,7 @@ fn detects_newline_by_strict_plurality_of_crlf_lf_and_cr() {
       "\r",
     ),
     ("empty", "", "\n"),
+    ("one crlf ties one cr", "{\r\n}\r", "\n"),
   ];
   for (name, raw, expected) in cases {
     assert_eq!(detect_formatting(raw).newline, expected, "{name}: {raw:?}");
@@ -1038,6 +1063,14 @@ fn json_values_differ_is_order_aware_for_objects() {
 #[test]
 fn json_values_differ_detects_array_order_changes() {
   assert!(json_values_differ(&json!(["react", "vue"]), &json!(["vue", "react"])));
+  assert!(
+    json_values_differ(&json!(["react"]), &json!(["react", "vue"])),
+    "a longer array differs"
+  );
+  assert!(
+    json_values_differ(&json!([{ "a": 1, "b": 2 }]), &json!([{ "b": 2, "a": 1 }])),
+    "key order inside an array counts"
+  );
 }
 
 #[test]

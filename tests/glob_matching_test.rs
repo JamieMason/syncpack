@@ -290,6 +290,64 @@ fn assert_config_error_leaves_packages_untouched(ws: &Workspace, expected_in_std
 }
 
 #[test]
+fn a_yaml_rcfile_is_read() {
+  let ws = Workspace::new(
+    "yaml-rcfile",
+    &[
+      ("package.json", ROOT_WITH_PACKAGES_STAR),
+      (
+        "packages/a/package.json",
+        r#"{"name":"a","version":"1.0.0","dependencies":{"react":"17.0.0"}}"#,
+      ),
+      (
+        "packages/b/package.json",
+        r#"{"name":"b","version":"1.0.0","dependencies":{"react":"18.0.0"}}"#,
+      ),
+      (
+        ".syncpackrc.yaml",
+        "versionGroups:\n  - dependencies: [react]\n    isIgnored: true\n",
+      ),
+    ],
+  );
+  let (stdout, stderr, code) = ws.run(&["lint"]);
+  assert_eq!(code, 0, "the rcfile ignores react, stdout:\n{stdout}\nstderr:\n{stderr}");
+}
+
+#[test]
+fn node_modules_is_never_walked() {
+  let package = |name: &str| format!(r#"{{"name":"{name}","version":"1.0.0","dependencies":{{"react":"18.0.0"}}}}"#);
+  let ws = Workspace::new(
+    "node-modules-never-walked",
+    &[
+      ("package.json", &package("root")),
+      ("packages/a/package.json", &package("a")),
+      ("node_modules/x/package.json", &package("x")),
+    ],
+  );
+  let (stdout, stderr, _) = ws.run(&["json", "--source", "**/package.json"]);
+  let paths = package_paths(&stdout);
+  assert!(ends_with(&paths, "packages/a/package.json"), "{paths:?}\nstderr:\n{stderr}");
+  assert!(!has_component(&paths, "node_modules"), "{paths:?}");
+}
+
+#[test]
+fn a_directory_named_like_a_matching_file_is_not_read() {
+  let ws = Workspace::new(
+    "directory-named-package-json",
+    &[
+      (
+        "package.json",
+        r#"{"name":"root","version":"1.0.0","dependencies":{"react":"18.0.0"}}"#,
+      ),
+      ("packages/c/package.json/README.md", "a directory, not a package.json"),
+    ],
+  );
+  let (stdout, stderr, _) = ws.run(&["json", "--source", "**/package.json"]);
+  assert!(ends_with(&package_paths(&stdout), "package.json"), "stdout:\n{stdout}");
+  assert_eq!(stderr, "", "the directory was read as a file");
+}
+
+#[test]
 fn unrecognised_custom_type_strategy_fails_instead_of_panicking() {
   let ws = disagreeing_react_with_rcfile(
     "unrecognised-custom-type-strategy",
