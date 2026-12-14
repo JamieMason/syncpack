@@ -237,6 +237,15 @@ mod handle_key {
   }
 
   #[test]
+  fn ctrl_a_and_a_plain_c_do_nothing() {
+    let rows = rows(3);
+    let mut s = PickerState::new(&rows, 80, 24);
+    assert_eq!(handle_key(&mut s, KeyCode::Char('a'), KeyModifiers::CONTROL), KeyOutcome::Continue);
+    assert_eq!(press(&mut s, KeyCode::Char('c')), KeyOutcome::Continue);
+    assert_eq!(s.selection, vec![true, true, true]);
+  }
+
+  #[test]
   fn esc_cancels() {
     let rows = rows(3);
     let mut s = PickerState::new(&rows, 80, 24);
