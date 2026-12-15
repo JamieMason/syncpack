@@ -418,6 +418,27 @@ mod unix_filesystem {
       assert_eq!(written["dependencies"]["react"], "18.0.0", "{name} after fix:\n{written}");
     }
   }
+
+  #[test]
+  fn a_package_json_which_is_a_link_to_a_file_is_found() {
+    let ws = Workspace::new(
+      "linked-package-json",
+      &[
+        ("package.json", ROOT_WITH_PACKAGES_STAR),
+        ("shared/a.json", r#"{"name":"a","version":"1.0.0"}"#),
+      ],
+    );
+    for name in ["a", "b"] {
+      fs::create_dir_all(ws.0.join(format!("packages/{name}"))).unwrap();
+    }
+    std::os::unix::fs::symlink("../../shared/a.json", ws.0.join("packages/a/package.json")).unwrap();
+    // A link to nothing is passed over
+    std::os::unix::fs::symlink("../../nowhere.json", ws.0.join("packages/b/package.json")).unwrap();
+    let (stdout, stderr, _) = ws.run(&["json", "--source", "packages/*/package.json"]);
+    let paths = package_paths(&stdout);
+    assert!(ends_with(&paths, "packages/a/package.json"), "{paths:?}\nstderr:\n{stderr}");
+    assert!(!ends_with(&paths, "packages/b/package.json"), "{paths:?}");
+  }
 }
 
 // — the real filesystem —

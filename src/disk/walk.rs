@@ -84,9 +84,13 @@ fn is_walkable(entry: &ignore::DirEntry, scope: &WalkScope) -> bool {
   !is_dir || entry.depth() == 0 || scope.may_contain_matches(entry.path())
 }
 
-/// Is this walked entry a `.json` file?
+/// Is this walked entry a `.json` file, or a link to one? Links to
+/// directories are still not entered.
 fn is_json_file(entry: &ignore::DirEntry) -> bool {
-  entry.file_type().is_some_and(|t| t.is_file()) && entry.file_name().to_string_lossy().ends_with(".json")
+  entry.file_name().to_string_lossy().ends_with(".json")
+    && entry
+      .file_type()
+      .is_some_and(|t| t.is_file() || (t.is_symlink() && entry.path().is_file()))
 }
 
 /// Walk on one thread, logging each error as it is met. The paths come
