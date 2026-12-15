@@ -3,6 +3,7 @@ use {
     dependency::{UpdateName, UpdateUrl},
     group_selector::GroupSelector,
     instance::Instance,
+    logger,
     registry::{
       client::{AllPackageVersions, RegistryClient, RegistryError, TransportKind},
       config::{RegistryConfig, RequestError, host_port},
@@ -167,6 +168,7 @@ impl RegistryUpdates {
         },
       });
     }
+    logger::print_worker_lines();
 
     Self {
       updates_by_internal_name,

@@ -40,7 +40,6 @@ pub async fn syncpack<D: DiskIo>(
 /// Analyse the project, discover config and packages, and return a `Context`.
 /// All disk reads happen here.
 fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackError> {
-  logger::configure(&cli);
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
   let (registry_config, config_warnings) = load_registry_config(&cli, io, env, &disk)?;

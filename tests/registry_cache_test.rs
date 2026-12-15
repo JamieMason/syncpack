@@ -145,6 +145,17 @@ fn update_prints_only_the_lines_of_the_chosen_log_levels() {
 }
 
 #[test]
+fn update_prints_debug_lines_logged_while_loading_the_cache() {
+  let workspace = Workspace::new("update-debug-cache-load", PACKAGE_JSON_WITH_REACT);
+  workspace.seed_cache(&fresh_cache("https://registry.npmjs.org/react", "99.0.0"));
+
+  let output = workspace.run(&["update", "--dry-run", "--log-levels", "debug"]);
+
+  assert!(output.contains("registry cache loaded from"), "{output}");
+  assert!(output.contains("registry cache hit for"), "{output}");
+}
+
+#[test]
 fn interactive_update_without_a_terminal_says_it_needs_one() {
   let workspace = Workspace::new("update-interactive-not-a-tty", PACKAGE_JSON_WITH_REACT);
   workspace.seed_cache(&fresh_cache("https://registry.npmjs.org/react", "99.0.0"));

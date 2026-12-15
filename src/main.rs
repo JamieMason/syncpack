@@ -88,6 +88,8 @@ fn async_runtime(cli: &Result<Cli, SyncpackError>) -> tokio::runtime::Runtime {
 /// of every instance, then report or fix.
 async fn run(cli: Result<Cli, SyncpackError>) -> Result<(), SyncpackError> {
   let cli = cli?;
+  // Before anything else, so lines logged while setting up are not lost
+  logger::configure(&cli);
   let env = Env::from_process();
   let io = Arc::new(LiveDiskIo::new());
   let registry_client = registry_client(&cli, &env, &io);
