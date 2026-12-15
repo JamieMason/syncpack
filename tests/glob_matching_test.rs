@@ -438,6 +438,7 @@ mod unix_filesystem {
     let paths = package_paths(&stdout);
     assert!(ends_with(&paths, "packages/a/package.json"), "{paths:?}\nstderr:\n{stderr}");
     assert!(!ends_with(&paths, "packages/b/package.json"), "{paths:?}");
+    assert!(!stderr.contains("not readable"), "stderr:\n{stderr}");
   }
 }
 
