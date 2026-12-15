@@ -634,16 +634,13 @@ impl Specifier {
   ///
   /// Examples:
   /// - "workspace:^1.2.3" + "2.3.4" -> Some("workspace:^2.3.4")
+  /// - "workspace:^1" + "2.3.4" -> Some("workspace:^2")
   /// - "^1.2.3" + "2.3.4" -> Some("^2.3.4")
   /// - "*" + "1.2.3" -> None
   /// - "npm:@scope/package@1.2.3" + "2.3.4" → Some("npm:@scope/package@2.3.4")
   /// - "npm:@scope/package@~1.2.3" + "2.3.4" → Some("npm:@scope/package@~2.3.4")
   pub fn with_node_version(&self, node_version: &node_semver::Version) -> Option<Rc<Self>> {
     let version_str = node_version.to_string();
-
-    // Check if this is a padded HUGE value (999999) and omit it from output
-    let is_huge_minor = node_version.minor == HUGE;
-    let is_huge_patch = node_version.patch == HUGE;
 
     match self {
       Self::Exact(_) => Some(Self::new(&version_str)),
@@ -680,48 +677,23 @@ impl Specifier {
         .with_node_version(node_version)
         .map(|new_inner| Self::new(&format!("npm:{}@{}", a.name, new_inner.get_raw()))),
 
-      Self::WorkspaceProtocol(wp) => {
-        // Only works if there's a resolved specifier with version
-        wp.as_resolved().and_then(|resolved: &Rc<Specifier>| {
-          resolved.get_semver_number().map(|semver_number| {
-            let range_str = resolved.get_semver_range().map(|r| r.unwrap()).unwrap_or_default();
+      // The version after `workspace:` or `#` is updated as if it stood
+      // alone, so it keeps its own short format
+      Self::WorkspaceProtocol(wp) => wp
+        .as_resolved()
+        .and_then(|resolved| resolved.with_node_version(node_version))
+        .map(|new_inner| Self::new(&format!("workspace:{}", new_inner.get_raw()))),
 
-            // Check if original was shorthand
-            let original_parts: Vec<&str> = semver_number.split('.').collect();
-            let formatted_version = match original_parts.len() {
-              1 if is_huge_minor && is_huge_patch => node_version.major.to_string(),
-              2 if is_huge_patch => {
-                format!("{}.{}", node_version.major, node_version.minor)
-              }
-              _ => version_str.clone(),
-            };
-
-            Self::new(&format!("workspace:{range_str}{formatted_version}"))
-          })
+      // Note: Output format is always origin#range+version, not
+      // origin#semver:range+version
+      Self::Git(g) => g
+        .semver_number
+        .as_ref()
+        .and_then(|semver_number| {
+          let range_str = g.semver_range.as_ref().map(|r| r.unwrap()).unwrap_or_default();
+          Self::new(&format!("{range_str}{semver_number}")).with_node_version(node_version)
         })
-      }
-
-      Self::Git(g) => {
-        // Only works if there's a semver tag
-        g.semver_number.as_ref().map(|_| {
-          let range_str = g.semver_range.as_ref().map(|r| r.unwrap()).unwrap_or_else(String::new);
-
-          // Check if original was shorthand
-          let original_parts: Vec<&str> = g.semver_number.as_ref().unwrap().split('.').collect();
-          let formatted_version = match original_parts.len() {
-            1 if is_huge_minor && is_huge_patch => node_version.major.to_string(),
-            2 if is_huge_patch => {
-              format!("{}.{}", node_version.major, node_version.minor)
-            }
-            _ => version_str.clone(),
-          };
-
-          // Rebuild git URL with new version
-          // Note: Output format is always origin#range+version, not
-          // origin#semver:range+version
-          Self::new(&format!("{}#{}{}", g.origin, range_str, formatted_version))
-        })
-      }
+        .map(|new_inner| Self::new(&format!("{}#{}", g.origin, new_inner.get_raw()))),
 
       // These types don't have semver versions, return None
       Self::Catalog(_)
