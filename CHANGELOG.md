@@ -1,5 +1,28 @@
 # Changelog
 
+## [15.6.0](https://github.com/JamieMason/syncpack/compare/15.5.0...15.6.0) (2026-12-18)
+
+### Features
+
+* **catalogs:** read catalogs.default as the default catalog ([1b49529](https://github.com/JamieMason/syncpack/commit/1b4952904e1f131ae8c666201d0e22dc8e38a7a7))
+* **catalogs:** support Yarn catalogs in .yarnrc.yml ([795934b](https://github.com/JamieMason/syncpack/commit/795934bdaf5e41d1aa80ef799bb9b60ce5260ea3)), closes [#340](https://github.com/JamieMason/syncpack/issues/340)
+* **overrides:** support override keys for pnpm, npm and yarn ([123d644](https://github.com/JamieMason/syncpack/commit/123d644a5812ee00bdf2ff4bde4c3af5c4a13ca6)), references [#231](https://github.com/JamieMason/syncpack/issues/231) [#268](https://github.com/JamieMason/syncpack/issues/268)
+* **update:** inherit minimum release age from package managers ([e0c03a0](https://github.com/JamieMason/syncpack/commit/e0c03a0a5f70d6da307b382bbc62986a10fdbbac)), closes [#302](https://github.com/JamieMason/syncpack/issues/302)
+
+### Bug Fixes
+
+* **cargo:** update dependencies ([f13b77a](https://github.com/JamieMason/syncpack/commit/f13b77af19375621dd927be6d73d203626dc882f))
+* **catalogs:** don't point at unwritten catalog entries ([500dfda](https://github.com/JamieMason/syncpack/commit/500dfda89f24bfdf271e8d0846770f43b1ca7e27))
+* **catalogs:** read catalogs whose names contain / or ~ ([eed909f](https://github.com/JamieMason/syncpack/commit/eed909fda0d9bbd3b0ed6c8f2db5c2dabb4e935a))
+* **disk:** find a package.json which is a link to a file ([fd11fa0](https://github.com/JamieMason/syncpack/commit/fd11fa0e48ffc6eca3250b5254f46d424824074d))
+* **groups:** stop **/ matching part of a name ([a504254](https://github.com/JamieMason/syncpack/commit/a50425470416ba4b3d8382295ca0682546a48bdb))
+* **logger:** print debug lines from cache load and registry workers ([427ce05](https://github.com/JamieMason/syncpack/commit/427ce05f1e685994d239fa5c517a87fc31183193))
+* **pnpm:** stop yaml edits mangling keys containing ":" and aliases ([b768eb0](https://github.com/JamieMason/syncpack/commit/b768eb00bb9165bde7d9b84056a1c202a38ecdf4))
+* **semver-groups:** check catalog: instances and pick their version ([4f6b248](https://github.com/JamieMason/syncpack/commit/4f6b2484a9b1f75db083400acec624b4491d0f69))
+* **specifier:** keep the short format of workspace and git versions ([ff7fdfb](https://github.com/JamieMason/syncpack/commit/ff7fdfb4ea3da9810fa3e2afcdcf4387ba1de042))
+* **workspaces:** ignore package.json workspaces in pnpm projects ([ed6137e](https://github.com/JamieMason/syncpack/commit/ed6137e72e65f6d0a7d03a02ea2ccb52bf4c30af))
+* **yaml:** handle BOM and comment-only files ([a20453f](https://github.com/JamieMason/syncpack/commit/a20453fc297a05bfc595a353a6ce961ccdb41fbb))
+
 ## [15.5.0](https://github.com/JamieMason/syncpack/compare/15.4.0...15.5.0) (2026-12-06)
 
 ### Features
