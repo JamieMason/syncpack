@@ -18,11 +18,11 @@ clap = { version = "4.6.10", features = ["cargo"] }
 color-print = "0.3.7"
 colored = "3.1.1"
 crossterm = "0.29.0"
-env_logger = "0.11.12"
+env_logger = "0.11.13"
 globset = "0.4.22"
 ignore = "0.4.35"
 indicatif = "0.18.6"
-itertools = "0.15.0"
+itertools = "0.16.0"
 log = "0.4.35"
 node-semver = "2.2.0"
 percent-encoding = "2.3"
@@ -33,15 +33,15 @@ reqwest = { version = "0.13", features = [
   "rustls",
 ], default-features = false }
 detect-indent = "0.1.0"
-serde = { version = "1.0.229", features = ["derive", "rc"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 thiserror = "2.0.21"
 yaml_serde = "0.10"
 yamlpatch = "1.33"
 yamlpath = "1.33"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde", "preserve_order"] }
-unicode-segmentation = "1.13"
+unicode-segmentation = "1.14"
 unicode-width = "0.2"
 anstream = "1.0.1"
 
