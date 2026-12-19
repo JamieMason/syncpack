@@ -324,6 +324,7 @@ create-npm-binary-package-json:
         description: `Rust Binary for ${process.env.NODE_OS} ${process.env.NODE_ARCH}`,
         os: [process.env.NODE_OS],
         cpu: [process.env.NODE_ARCH],
+        libc: process.env.NODE_OS === 'linux' ? [process.env.NAME.endsWith('musl') ? 'musl' : 'glibc'] : undefined,
     };
     const json = JSON.stringify(nextPkg, null, 2);
     console.log(json);
