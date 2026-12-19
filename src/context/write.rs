@@ -6,7 +6,7 @@ use {
   super::Context,
   crate::{
     catalog_name::CatalogName,
-    disk::{copy_expected_specifier_json, copy_expected_specifier_yaml, remove_instance_json, remove_instance_yaml},
+    disk::{PnpmFileId, copy_expected_specifier_json, copy_expected_specifier_yaml, remove_instance_json, remove_instance_yaml},
     instance::{Instance, InstanceIdx},
     source::Source,
     specifier::Specifier,
@@ -18,7 +18,7 @@ use {
 enum FileOf {
   /// A package.json file, by its position in `Disk::package_json_files`.
   PackageJson(usize),
-  PnpmWorkspace,
+  PnpmWorkspace(PnpmFileId),
   YarnRc,
 }
 
@@ -29,9 +29,9 @@ impl Context {
     let instance = &self.instances[idx.0];
     match self.file_of(instance) {
       FileOf::PackageJson(file_idx) => copy_expected_specifier_json(&mut self.disk.package_json_files[file_idx], instance),
-      FileOf::PnpmWorkspace => {
-        if let Some(workspace) = self.disk.pnpm_workspace.as_mut() {
-          copy_expected_specifier_yaml(workspace.root_mut(), instance);
+      FileOf::PnpmWorkspace(id) => {
+        if let Some(yaml) = self.disk.pnpm_workspace.as_mut().and_then(|workspace| workspace.file_mut(id)) {
+          copy_expected_specifier_yaml(yaml, instance);
         }
       }
       FileOf::YarnRc => {
@@ -47,9 +47,9 @@ impl Context {
     let instance = &self.instances[idx.0];
     match self.file_of(instance) {
       FileOf::PackageJson(file_idx) => remove_instance_json(&mut self.disk.package_json_files[file_idx], instance),
-      FileOf::PnpmWorkspace => {
-        if let Some(workspace) = self.disk.pnpm_workspace.as_mut() {
-          remove_instance_yaml(workspace.root_mut(), instance);
+      FileOf::PnpmWorkspace(id) => {
+        if let Some(yaml) = self.disk.pnpm_workspace.as_mut().and_then(|workspace| workspace.file_mut(id)) {
+          remove_instance_yaml(yaml, instance);
         }
       }
       FileOf::YarnRc => {
@@ -72,7 +72,7 @@ impl Context {
   fn file_of(&self, instance: &Instance) -> FileOf {
     match &self.sources.all[instance.source_idx().0] {
       Source::Package { file_idx, .. } => FileOf::PackageJson(*file_idx),
-      Source::PnpmYaml => FileOf::PnpmWorkspace,
+      Source::PnpmYaml { file, .. } => FileOf::PnpmWorkspace(*file),
       Source::YarnRc => FileOf::YarnRc,
     }
   }

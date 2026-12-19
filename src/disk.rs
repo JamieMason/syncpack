@@ -107,8 +107,8 @@ impl Disk {
   /// written stops every package.json write, as they may point at its
   /// catalogs.
   pub fn write_dirty<D: DiskIo>(&mut self, io: &D, indent: Option<&str>) -> Result<(), WriteErrors> {
-    let rendered = render_dirty_yaml_files([self.pnpm_workspace.as_mut().map(PnpmWorkspace::root_mut), self.yarnrc.as_mut()])
-      .map_err(|error| WriteErrors(vec![error]))?;
+    let pnpm_files = self.pnpm_workspace.iter_mut().flat_map(|workspace| workspace.writable_files_mut());
+    let rendered = render_dirty_yaml_files(pnpm_files.chain(self.yarnrc.as_mut())).map_err(|error| WriteErrors(vec![error]))?;
     let yaml_errors = Self::write_dirty_yaml_files(rendered, io, indent);
     if !yaml_errors.is_empty() {
       return Err(WriteErrors(yaml_errors));
@@ -236,10 +236,8 @@ fn yarnrc_unreadable(error: DiskIoError) -> DiskIoError {
   }
 }
 
-fn render_dirty_yaml_files(yaml_files: [Option<&mut YamlFile>; 2]) -> Result<Vec<(&mut YamlFile, Vec<u8>)>, WriteError> {
+fn render_dirty_yaml_files<'a>(yaml_files: impl Iterator<Item = &'a mut YamlFile>) -> Result<Vec<(&'a mut YamlFile, Vec<u8>)>, WriteError> {
   yaml_files
-    .into_iter()
-    .flatten()
     .filter(|yaml| yaml.dirty)
     .map(|yaml| {
       render_yaml_bytes(yaml)

@@ -1,4 +1,5 @@
 use crate::{
+  disk::PnpmFileId,
   errors::UnsupportedConfigError,
   source::{Source, SourceKind},
 };
@@ -22,18 +23,28 @@ fn source_kind_returns_correct_variant() {
   };
   assert_eq!(pkg_source.kind(), SourceKind::PackageJson);
 
-  let yaml_source = Source::PnpmYaml;
+  let yaml_source = Source::PnpmYaml {
+    file: PnpmFileId::Root,
+    name: "pnpm-workspace.yaml".to_string(),
+  };
   assert_eq!(yaml_source.kind(), SourceKind::PnpmWorkspace);
 }
 
 #[test]
-fn source_pnpm_yaml_is_unit_variant() {
-  let s = Source::PnpmYaml;
-  match s {
-    Source::Package { .. } => panic!("not a package"),
-    Source::PnpmYaml => {}
-    Source::YarnRc => panic!("not the yarnrc"),
-  }
+fn source_pnpm_yaml_names_its_file() {
+  let s = Source::PnpmYaml {
+    file: PnpmFileId::Local(1),
+    name: "config/catalogs.yaml".to_string(),
+  };
+  assert_eq!(s.name(), "config/catalogs.yaml");
+  assert_eq!(s.kind(), SourceKind::PnpmWorkspace);
+  assert!(matches!(
+    s,
+    Source::PnpmYaml {
+      file: PnpmFileId::Local(1),
+      ..
+    }
+  ));
 }
 
 #[test]
@@ -53,7 +64,7 @@ fn source_package_is_struct_variant() {
       assert_eq!(name, "pkg");
       assert!(formatting_mismatches.is_empty());
     }
-    Source::PnpmYaml | Source::YarnRc => panic!("not yaml"),
+    Source::PnpmYaml { .. } | Source::YarnRc => panic!("not yaml"),
   }
   assert_eq!(s.name(), "pkg");
 }

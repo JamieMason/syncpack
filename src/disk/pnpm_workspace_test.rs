@@ -1110,3 +1110,110 @@ fn a_root_which_cannot_be_parsed_is_not_called_an_included_file() {
   assert!(message.contains("pnpm-workspace.yaml"), "{message}");
   assert!(!message.contains("included file"), "{message}");
 }
+
+// -- writing ----------------------------------------------------------------
+
+mod writing {
+  use {
+    super::*,
+    crate::{
+      catalog_name::CatalogName,
+      disk::{PendingYamlOp, insert_catalog_definition},
+      specifier::Specifier,
+    },
+  };
+
+  fn project() -> MockDiskIo {
+    mock(&[
+      (
+        "pnpm-workspace.yaml",
+        "configDependencies:\n  '@acme/policy': 1.0.0\ninclude:\n  '@acme/policy': [minimumReleaseAge]\n  ./a.yaml: [catalog]\n  ./b.yaml: [catalogs.legacy]\nnodeLinker: hoisted\n",
+      ),
+      ("a.yaml", "catalog:\n  react: ^19.0.0\n"),
+      ("b.yaml", "catalogs:\n  legacy:\n    react: ^16.0.0\n"),
+      (POLICY_MANIFEST, r#"{"name":"@acme/policy","pnpm":{"config":"config.yaml"}}"#),
+      (POLICY_CONFIG, "minimumReleaseAge: 1440\n"),
+    ])
+  }
+
+  fn dirty(disk: &mut Disk, id: PnpmFileId) {
+    let file = disk
+      .pnpm_workspace
+      .as_mut()
+      .and_then(|workspace| workspace.file_mut(id))
+      .unwrap_or_else(|| panic!("{id:?} is writable"));
+    insert_catalog_definition(file, &CatalogName::Default, "vue", &Specifier::new("^3.0.0"));
+    assert!(file.dirty);
+  }
+
+  fn written(io: &MockDiskIo, relative: &str) -> Option<String> {
+    io.written_text(&path(relative))
+  }
+
+  #[test]
+  fn every_dirty_file_is_written_and_clean_or_config_dependency_files_are_not() {
+    let io = project();
+    let mut disk = load(&io).expect("loads");
+    dirty(&mut disk, PnpmFileId::Local(1));
+    dirty(&mut disk, PnpmFileId::Local(0));
+    disk.write_dirty(&io, None).expect("writes");
+    assert_eq!(
+      written(&io, "a.yaml").as_deref(),
+      Some("catalog:\n  react: ^19.0.0\n  vue: ^3.0.0\n")
+    );
+    assert!(written(&io, "b.yaml").is_some());
+    assert!(written(&io, "pnpm-workspace.yaml").is_none(), "a clean root is not written");
+    assert!(written(&io, POLICY_CONFIG).is_none());
+    assert!(!workspace(&disk).file(PnpmFileId::Local(0)).unwrap().dirty, "flag reset");
+    dirty(&mut disk, PnpmFileId::Root);
+    disk.write_dirty(&io, None).expect("writes");
+    assert!(written(&io, "pnpm-workspace.yaml").is_some());
+    assert!(written(&io, POLICY_CONFIG).is_none(), "a config dependency is never written");
+  }
+
+  #[test]
+  fn a_config_dependency_file_cannot_be_borrowed_to_write() {
+    let io = project();
+    let mut disk = load(&io).expect("loads");
+    let workspace = disk.pnpm_workspace.as_mut().expect("loaded");
+    assert!(workspace.file(PnpmFileId::ConfigDep(0)).is_some(), "it is installed and readable");
+    assert!(workspace.file_mut(PnpmFileId::ConfigDep(0)).is_none());
+    assert!(workspace.file_mut(PnpmFileId::ConfigDep(7)).is_none());
+    assert!(workspace.file_mut(PnpmFileId::Local(9)).is_none());
+    assert!(workspace.file_mut(PnpmFileId::Root).is_some());
+  }
+
+  #[test]
+  fn writable_files_are_the_root_and_the_local_files() {
+    let io = project();
+    let mut disk = load(&io).expect("loads");
+    let paths: Vec<PathBuf> = disk
+      .pnpm_workspace
+      .as_mut()
+      .expect("loaded")
+      .writable_files_mut()
+      .map(|file| file.filepath.clone())
+      .collect();
+    assert_eq!(paths, vec![path("pnpm-workspace.yaml"), path("a.yaml"), path("b.yaml")]);
+  }
+
+  #[test]
+  fn a_file_which_cannot_be_rendered_stops_package_json_files_being_written() {
+    let mut io = project();
+    io.add_json("package.json", &json!({"name": "root", "version": "0.0.0"}));
+    let mut disk = load(&io).expect("loads");
+    disk.package_json_files[0].dirty = true;
+    dirty(&mut disk, PnpmFileId::Local(1));
+    let file = disk.pnpm_workspace.as_mut().unwrap().file_mut(PnpmFileId::Local(1)).unwrap();
+    file.patches.push(PendingYamlOp::Replace {
+      segments: vec!["catalogs".to_string(), "missing".to_string()],
+      value: yaml_serde::Value::String("^1.0.0".to_string()),
+    });
+    let errors = disk.write_dirty(&io, None).expect_err("render fails");
+    assert!(
+      format!("{errors:?}").contains("b.yaml"),
+      "the error names the file which failed: {errors:?}"
+    );
+    assert!(written(&io, "package.json").is_none(), "package.json files are left alone");
+  }
+}

@@ -10,7 +10,7 @@ use {
       settings::{reject_default_catalog_defined_twice, settings_of},
     },
   },
-  std::path::Path,
+  std::path::{Component, Path},
   yaml_serde::Mapping,
 };
 
@@ -95,6 +95,35 @@ impl PnpmWorkspace {
     &mut self.root
   }
 
+  /// The file `id` names when syncpack may write it: pnpm installs config
+  /// dependencies from a registry, so they are never written
+  pub fn file_mut(&mut self, id: PnpmFileId) -> Option<&mut YamlFile> {
+    match id {
+      PnpmFileId::Root => Some(&mut self.root),
+      PnpmFileId::Local(i) => self.local_files.get_mut(i),
+      PnpmFileId::ConfigDep(_) => None,
+    }
+  }
+
+  /// The root, then each local file in the order `include` lists them
+  pub fn writable_files_mut(&mut self) -> impl Iterator<Item = &mut YamlFile> {
+    std::iter::once(&mut self.root).chain(self.local_files.iter_mut())
+  }
+
+  /// The root and each local file, by the name each is shown by: the root,
+  /// then each local file by its path from the workspace root. A config
+  /// dependency has none, as none of its entries are reported.
+  pub fn file_names(&self) -> impl Iterator<Item = (PnpmFileId, String)> + '_ {
+    let workspace_dir = self.root.filepath.parent().unwrap_or_else(|| Path::new("."));
+    let root = std::iter::once((PnpmFileId::Root, "pnpm-workspace.yaml".to_string()));
+    let locals = self
+      .local_files
+      .iter()
+      .enumerate()
+      .map(move |(i, file)| (PnpmFileId::Local(i), relative_name(workspace_dir, &file.filepath)));
+    root.chain(locals)
+  }
+
   /// The file `id` names, `None` for a config dependency which is not installed
   #[cfg_attr(not(test), allow(dead_code, reason = "no command reads an included file yet"))]
   pub fn file(&self, id: PnpmFileId) -> Option<&YamlFile> {
@@ -153,4 +182,20 @@ fn root_settings_with_include(root: &YamlFile) -> Result<Option<Mapping>, PnpmWo
     }),
     Err(_) => Ok(None),
   }
+}
+
+/// `path` from `workspace_dir` with `/` separators and without `./`, worked
+/// out from the path as written so that a symbolic link is shown as named
+fn relative_name(workspace_dir: &Path, path: &Path) -> String {
+  path.strip_prefix(workspace_dir).map_or_else(
+    |_| path.display().to_string(),
+    |relative| {
+      relative
+        .components()
+        .filter(|component| !matches!(component, Component::CurDir))
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+    },
+  )
 }

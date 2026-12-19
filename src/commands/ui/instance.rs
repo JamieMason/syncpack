@@ -35,7 +35,7 @@ pub fn file_link(without_ansi: bool, disk: &Disk, source: &Source) -> String {
     Source::Package { file_idx, .. } => {
       ui::package::package_json_link(without_ansi, &disk.cwd, &disk.package_json_files[*file_idx].filepath)
     }
-    Source::PnpmYaml | Source::YarnRc => source.name().to_string(),
+    Source::PnpmYaml { .. } | Source::YarnRc => source.name().to_string(),
   }
 }
 
