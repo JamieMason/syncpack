@@ -802,3 +802,155 @@ mod yarn {
     );
   }
 }
+
+mod nested_pnpm_sections {
+  use super::*;
+
+  /// (dependency name, dep type name, dep type path) for every instance read from the yaml.
+  async fn read_from_yaml(yaml: &str) -> Vec<(String, String, String)> {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(yaml)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .run()
+      .await;
+    let mut found: Vec<_> = ctx
+      .instances
+      .iter()
+      .filter(|instance| instance.id.contains("pnpm-workspace.yaml"))
+      .map(|instance| {
+        let dt = &instance.descriptor.dependency_type;
+        (instance.descriptor.name.to_string(), dt.name.clone(), dt.path.clone())
+      })
+      .collect();
+    found.sort();
+    found
+  }
+
+  fn row(name: &str, dep_type: &str, path: &str) -> (String, String, String) {
+    (name.to_string(), dep_type.to_string(), path.to_string())
+  }
+
+  #[tokio::test]
+  async fn nested_catalog_reads_only_its_entries() {
+    assert_eq!(
+      read_from_yaml("catalog:\n  entries:\n    react: ^18.0.0\n  mode: strict\n").await,
+      vec![row("react", "pnpmCatalog", "/catalog/entries")]
+    );
+  }
+
+  #[tokio::test]
+  async fn nested_overrides_read_only_their_rules() {
+    assert_eq!(
+      read_from_yaml("overrides:\n  rules:\n    lodash: ^3.0.0\n    \"foo@1>bar\": ^1.0.0\n  unused: warn\n").await,
+      vec![
+        row("bar", "pnpmOverrides", "/overrides/rules"),
+        row("lodash", "pnpmOverrides", "/overrides/rules"),
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn plain_catalog_with_a_package_named_entries_is_read_as_flat() {
+    assert_eq!(
+      read_from_yaml("catalog:\n  entries: ^1.0.0\n").await,
+      vec![row("entries", "pnpmCatalog", "/catalog")]
+    );
+  }
+
+  #[tokio::test]
+  async fn plain_override_named_rules_is_read_as_flat() {
+    assert_eq!(
+      read_from_yaml("overrides:\n  rules: ^1.0.0\n").await,
+      vec![row("rules", "pnpmOverrides", "/overrides")]
+    );
+  }
+
+  #[tokio::test]
+  async fn catalog_without_entries_reads_mode_as_a_package() {
+    assert_eq!(
+      read_from_yaml("catalog:\n  mode: strict\n").await,
+      vec![row("mode", "pnpmCatalog", "/catalog")]
+    );
+  }
+
+  #[tokio::test]
+  async fn named_catalogs_are_never_nested_so_a_mapping_under_entries_is_not_read() {
+    assert_eq!(
+      read_from_yaml("catalogs:\n  react18:\n    entries:\n      react: ^17.0.0\n").await,
+      Vec::new(),
+    );
+  }
+
+  #[tokio::test]
+  async fn consumer_using_catalog_is_valid_against_a_nested_definition() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  entries:\n    react: ^18.0.0\n  mode: strict\n")
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "catalog:"}}),
+      ])
+      .run()
+      .await;
+    let consumer = ctx.instances.iter().find(|i| i.id == "react in /dependencies of pkg-a").unwrap();
+    assert!(
+      matches!(*consumer.state.borrow(), InstanceState::Valid(_)),
+      "consumer must be valid: {:?}",
+      consumer.state.borrow()
+    );
+  }
+
+  #[tokio::test]
+  async fn consumer_not_using_catalog_is_flagged_against_a_nested_definition() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  entries:\n    react: ^18.0.0\n")
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    let consumer = ctx.instances.iter().find(|i| i.id == "react in /dependencies of pkg-a").unwrap();
+    assert!(
+      matches!(*consumer.state.borrow(), InstanceState::Invalid(_)),
+      "consumer must be flagged: {:?}",
+      consumer.state.borrow()
+    );
+  }
+
+  #[test]
+  fn nested_catalog_with_entries_and_catalogs_default_is_an_error() {
+    let mut io = MockDiskIo::new();
+    io.add_file(
+      "pnpm-workspace.yaml",
+      "catalog:\n  entries:\n    react: ^18.0.0\ncatalogs:\n  default:\n    react: ^17.0.0\n".to_string(),
+    );
+    let err = Disk::from_workspace(&io, io.root()).unwrap_err().to_string();
+    assert!(err.contains("catalogs.default"), "{err}");
+  }
+
+  #[test]
+  fn nested_catalog_with_no_entries_and_catalogs_default_is_not_an_error() {
+    let mut io = MockDiskIo::new();
+    io.add_file(
+      "pnpm-workspace.yaml",
+      "catalog:\n  entries: {}\n  mode: strict\ncatalogs:\n  default:\n    react: ^17.0.0\n".to_string(),
+    );
+    assert!(Disk::from_workspace(&io, io.root()).is_ok());
+  }
+
+  #[tokio::test]
+  async fn yarn_catalog_with_a_package_named_entries_is_read_as_flat() {
+    let ctx = TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_text_file(".yarnrc.yml", "catalog:\n  entries: ^1.0.0\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .run()
+      .await;
+    let found: Vec<_> = ctx
+      .instances
+      .iter()
+      .filter(|i| i.id.contains(".yarnrc.yml"))
+      .map(|i| (i.descriptor.name.to_string(), i.descriptor.dependency_type.path.clone()))
+      .collect();
+    assert_eq!(found, vec![("entries".to_string(), "/catalog".to_string())]);
+  }
+}

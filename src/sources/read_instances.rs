@@ -12,7 +12,7 @@ use {
   super::{SourceIdx, Sources},
   crate::{
     dependency::{DependencyType, Strategy},
-    disk::{Disk, YarnFlavour, json_view, yarn_catalogs_view},
+    disk::{Disk, YarnFlavour, json_view, package_map_pointer, yarn_catalogs_view},
     instance::{InstanceDescriptor, Name, OverrideExemption},
     npm_override_key::{NpmOverride, visit_overrides},
     parallel::{chunk_size, par_map},
@@ -52,9 +52,10 @@ impl Sources {
       // Already read once when the disk was loaded, so it cannot fail here
       yarnrc: disk.yarnrc.as_ref().and_then(|file| yarn_catalogs_view(file).ok()),
     };
-    let reads = self.dependency_reads(disk, dep_types, &yaml_json);
+    let dep_types = at_real_locations(dep_types, disk);
+    let reads = self.dependency_reads(disk, &dep_types, &yaml_json);
     let found = find_on_threads(&reads, disk.yarn_flavour);
-    share_names_and_specifiers(&found, dep_types, &self.local_package_names())
+    share_names_and_specifiers(&found, &dep_types, &self.local_package_names())
   }
 
   /// The descriptors of `read_instances` alone.
@@ -170,6 +171,22 @@ impl Sources {
       source_idx: SourceIdx(yaml_idx),
     })
   }
+}
+
+/// Each dependency type, where one read from pnpm-workspace.yaml has the path
+/// of the packages of a section in its nested form, such as `/catalog/entries`.
+fn at_real_locations(dep_types: &[DependencyType], disk: &Disk) -> Vec<DependencyType> {
+  let pnpm_contents = disk.pnpm_workspace.as_ref().map(|workspace| &workspace.root().contents);
+  dep_types
+    .iter()
+    .map(|dep_type| match (pnpm_contents, &dep_type.source, &dep_type.strategy) {
+      (Some(contents), SourceKind::PnpmWorkspace, Strategy::VersionsByName) => DependencyType {
+        path: package_map_pointer(contents, &dep_type.path),
+        ..dep_type.clone()
+      },
+      _ => dep_type.clone(),
+    })
+    .collect()
 }
 
 /// The contents of each yaml file as JSON.

@@ -191,3 +191,35 @@ fn instances_alike_but_for_their_key_have_lines_of_their_own() {
   keys.sort();
   assert_eq!(keys, vec!["qar@1>zoo", "zoo"]);
 }
+
+#[test]
+fn property_of_a_nested_catalog_entry_is_the_real_location() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("catalog:\n  entries:\n    react: ^18.0.0\n  mode: strict\noverrides:\n  rules:\n    lodash: ^3.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .build_and_visit_packages();
+  let property_of = |name: &str| {
+    let instance = ctx
+      .instances
+      .iter()
+      .find(|instance| instance.descriptor.name == name)
+      .expect("instance exists");
+    instance_to_json(&ctx, instance, "HighestSemver")["property"].clone()
+  };
+  assert_eq!(property_of("react"), json!(["catalog", "entries"]));
+  assert_eq!(property_of("lodash"), json!(["overrides", "rules"]));
+}
+
+#[test]
+fn property_of_a_plain_catalog_entry_is_unchanged() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .build_and_visit_packages();
+  let instance = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.descriptor.name == "react")
+    .expect("instance exists");
+  assert_eq!(instance_to_json(&ctx, instance, "HighestSemver")["property"], json!(["catalog"]));
+}
