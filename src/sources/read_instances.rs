@@ -73,7 +73,7 @@ impl Sources {
       .iter()
       .filter_map(|s| match s {
         Source::Package { name, .. } => Some(name.as_str()),
-        Source::PnpmYaml | Source::YarnRc => None,
+        Source::PnpmYaml { .. } | Source::YarnRc => None,
       })
       .collect()
   }

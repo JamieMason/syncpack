@@ -36,9 +36,10 @@ pub struct Sources {
   /// always iterable when present (pnpm catalogs are not user-pattern
   /// controlled).
   pub user_source_indices: Vec<usize>,
-  /// Slot in `all` holding the `Source::PnpmYaml` unit variant for the
-  /// parse-time yaml. `None` if no yaml exists at parse time. Auto-created
-  /// yaml at fix-time is invisible to sources — it lives only on Disk.
+  /// Slot in `all` holding the `Source::PnpmYaml` of the parse-time
+  /// pnpm-workspace.yaml; the files it includes follow it. `None` if no yaml
+  /// exists at parse time. Auto-created yaml at fix-time is invisible to
+  /// sources — it lives only on Disk.
   pub pnpm_yaml_source_idx: Option<usize>,
   /// Slot in `all` holding `Source::YarnRc`, as `pnpm_yaml_source_idx` does
   /// for the pnpm yaml.
@@ -59,8 +60,9 @@ impl Sources {
   /// Each file becomes one `Source::Package { file_idx, name,
   /// formatting_mismatches: [] }`. `user_source_indices` is computed by
   /// matching each file's `filepath` against the user-pattern-filtered
-  /// `file_paths`. Appends `Source::PnpmYaml` and `Source::YarnRc` at the
-  /// tail when `disk.pnpm_workspace` and `disk.yarnrc` are `Some`.
+  /// `file_paths`. Appends a `Source::PnpmYaml` for each pnpm file which was
+  /// read, then `Source::YarnRc`, when `disk.pnpm_workspace` and
+  /// `disk.yarnrc` are `Some`.
   pub fn from_disk(disk: &Disk, file_paths: &[PathBuf]) -> Self {
     let mut all: Vec<Source> = Vec::with_capacity(disk.package_json_files.len() + 2);
     let mut user_source_indices: Vec<usize> = Vec::new();
@@ -78,9 +80,9 @@ impl Sources {
       }
     }
     let mut pnpm_yaml_source_idx = None;
-    if disk.pnpm_workspace.is_some() {
+    if let Some(workspace) = &disk.pnpm_workspace {
       pnpm_yaml_source_idx = Some(all.len());
-      all.push(Source::PnpmYaml);
+      all.extend(workspace.file_names().map(|(file, name)| Source::PnpmYaml { file, name }));
     }
     let mut yarnrc_source_idx = None;
     if disk.yarnrc.is_some() {
@@ -100,7 +102,7 @@ impl Sources {
   pub fn packages_iter(&self) -> impl Iterator<Item = (SourceIdx, &Source)> {
     self.all.iter().enumerate().filter_map(|(i, s)| match s {
       Source::Package { .. } => Some((SourceIdx(i), s)),
-      Source::PnpmYaml | Source::YarnRc => None,
+      Source::PnpmYaml { .. } | Source::YarnRc => None,
     })
   }
 

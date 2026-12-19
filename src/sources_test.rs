@@ -924,3 +924,99 @@ mod npm_override_keys {
     assert_eq!(actual, wanted);
   }
 }
+
+/// One `Source::PnpmYaml` for every file pnpm reads settings from.
+mod one_source_per_pnpm_file {
+  use {
+    crate::{
+      disk::{Disk, PnpmFileId},
+      source::Source,
+      sources::Sources,
+      test::mock_disk::MockDiskIo,
+    },
+    serde_json::json,
+  };
+
+  const ROOT: &str = "include:\n  ./config/catalogs.yaml: [catalog]\n  ./other/catalogs.yaml: [catalogs.legacy]\n  '@acme/policy': [minimumReleaseAge]\n\
+                      configDependencies:\n  '@acme/policy': 1.0.0\n";
+
+  fn project() -> MockDiskIo {
+    let mut io = MockDiskIo::new();
+    io.add_file("pnpm-workspace.yaml", ROOT.to_string());
+    io.add_json("package.json", &json!({"name": "root", "version": "0.0.0"}));
+    io.add_file("config/catalogs.yaml", "catalog:\n  react: ^19.0.0\n".to_string());
+    io.add_file("other/catalogs.yaml", "catalogs:\n  legacy:\n    react: ^16.0.0\n".to_string());
+    io.add_json(
+      "node_modules/.pnpm-config/@acme/policy/package.json",
+      &json!({"name": "@acme/policy", "pnpm": {"config": "config.yaml"}}),
+    );
+    io.add_file(
+      "node_modules/.pnpm-config/@acme/policy/config.yaml",
+      "minimumReleaseAge: 1440\n".to_string(),
+    );
+    io
+  }
+
+  fn yaml_sources(sources: &Sources) -> Vec<(usize, PnpmFileId, &str)> {
+    sources
+      .all
+      .iter()
+      .enumerate()
+      .filter_map(|(idx, source)| match source {
+        Source::PnpmYaml { file, .. } => Some((idx, *file, source.name())),
+        Source::Package { .. } | Source::YarnRc => None,
+      })
+      .collect()
+  }
+
+  #[test]
+  fn every_pnpm_file_has_a_source_in_the_order_root_locals_config_dependencies() {
+    let io = project();
+    let disk = Disk::from_workspace(&io, io.root()).expect("loads");
+    let sources = Sources::from_disk(&disk, &[]);
+    let packages = sources.packages_iter().count();
+    assert_eq!(
+      yaml_sources(&sources),
+      vec![
+        (packages, PnpmFileId::Root, "pnpm-workspace.yaml"),
+        (packages + 1, PnpmFileId::Local(0), "config/catalogs.yaml"),
+        (packages + 2, PnpmFileId::Local(1), "other/catalogs.yaml"),
+        (packages + 3, PnpmFileId::ConfigDep(0), "@acme/policy"),
+      ]
+    );
+    assert_eq!(sources.all.len(), packages + 4);
+    assert_eq!(sources.pnpm_yaml_source_idx, Some(packages), "the root keeps its slot");
+  }
+
+  #[test]
+  fn the_yarnrc_source_comes_after_the_pnpm_sources() {
+    let io = project();
+    let mut disk = Disk::from_workspace(&io, io.root()).expect("loads");
+    disk.yarnrc = crate::disk::parse_yaml_file("nodeLinker: node-modules\n".to_string(), io.root().join(".yarnrc.yml"));
+    let sources = Sources::from_disk(&disk, &[]);
+    assert_eq!(sources.yarnrc_source_idx, Some(sources.all.len() - 1));
+    assert!(matches!(sources.all.last(), Some(Source::YarnRc)));
+  }
+
+  #[test]
+  fn a_config_dependency_which_is_not_installed_has_no_source() {
+    let mut io = project();
+    io.add_file(
+      "pnpm-workspace.yaml",
+      "include:\n  '@acme/missing': [minimumReleaseAge]\nconfigDependencies:\n  '@acme/missing': 1.0.0\n".to_string(),
+    );
+    let disk = Disk::from_workspace(&io, io.root()).expect("loads");
+    let sources = Sources::from_disk(&disk, &[]);
+    let files: Vec<PnpmFileId> = yaml_sources(&sources).into_iter().map(|(_, file, _)| file).collect();
+    assert_eq!(files, vec![PnpmFileId::Root]);
+  }
+
+  #[test]
+  fn a_root_without_include_has_the_one_source_it_always_had() {
+    let mut io = MockDiskIo::new();
+    io.add_file("pnpm-workspace.yaml", "catalog:\n  react: ^19.0.0\n".to_string());
+    let disk = Disk::from_workspace(&io, io.root()).expect("loads");
+    let sources = Sources::from_disk(&disk, &[]);
+    assert_eq!(yaml_sources(&sources), vec![(0, PnpmFileId::Root, "pnpm-workspace.yaml")]);
+  }
+}
