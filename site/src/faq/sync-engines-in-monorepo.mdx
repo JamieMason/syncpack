@@ -1,26 +1,26 @@
 ---
-title: Manage npm engines throughout monorepo
+title: How do I keep engines versions in step?
+topic: package-json
 ---
 
 Add the [`engines`](HREF_ENGINES) property of package.json files to also be inspected by syncpack.
 
-### 1. Add a custom type
+**1.** Add a custom type
 
-I've chosen a name of `engines` but it can be anything you like. Once defined, every syncpack command checks versions under `engines` alongside the default dependency types.
+The name `engines` is your own choice. Once defined, every syncpack command checks versions under `engines` alongside the default dependency types.
 
-```jsonc title=".syncpackrc.json"
+```json title=".syncpackrc.json"
 {
   "customTypes": {
     "engines": {
-      // ^ this is your custom name
       "path": "engines",
-      "strategy": "versionsByName",
-    },
-  },
+      "strategy": "versionsByName"
+    }
+  }
 }
 ```
 
-### 2. Look for mismatches
+**2.** Look for mismatches
 
 Perform a one-off check of all versions defined under `engines` in your monorepo.
 
@@ -34,7 +34,7 @@ If the versions are not identical, they can be synchronised to all use the highe
 syncpack fix --dependency-types engines
 ```
 
-### 3. Relax the rules (optional)
+**3.** Relax the rules (optional)
 
 If you don't want the Node.js version to be identical in every package but do want them all to be compatible with each other, you can use a [Same Range](VERSION_GROUP_SAME_RANGE) Version Group. This defines an exception which only applies to Node.js, leaving anything else found under `engines` unaffected.
 
@@ -55,3 +55,9 @@ If you don't want the Node.js version to be identical in every package but do wa
   ]
 }
 ```
+
+**Before:** one package has `"node": ">=20.0.0"` and another `">=22.0.0"`. **After:** both are `">=22.0.0"`.
+
+Only properties which exist are compared; a missing `engines` is not added.
+
+Related: [customTypes](/config/custom-types/), [versionGroups](/version-groups/).

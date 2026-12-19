@@ -1,0 +1,28 @@
+---
+title: How do I forbid a property in package.json?
+topic: package-json
+---
+
+Give the property the value `null` in a [value group](/value-groups/).
+
+```json title=".syncpackrc.json"
+{
+  "valueGroups": [
+    {
+      "label": "Publish settings live in CI",
+      "values": { "publishConfig": null }
+    }
+  ]
+}
+```
+
+```bash frame="none"
+syncpack format --check
+syncpack format
+```
+
+**Before:** `"publishConfig": { "access": "public" }`. **After:** the property is removed.
+
+Without `packages`, the group applies to every package.json with a `name`.
+
+Related: [valueGroups](/value-groups/).

@@ -10,8 +10,15 @@ const faqs = await Promise.all(
     faq,
     slug: faq.id,
     title: faq.data.title,
+    topic: faq.data.topic,
   })),
 );
+
+const topics = [
+  { id: 'versions', title: 'Keeping versions in step' },
+  { id: 'banned', title: 'Banned and misplaced dependencies' },
+  { id: 'package-json', title: 'package.json rules' },
+].map(topic => ({ ...topic, faqs: faqs.filter(faq => faq.topic === topic.id) }));
 ---
 
 <StarlightPage
@@ -19,18 +26,22 @@ const faqs = await Promise.all(
     title: "FAQ",
     editUrl: `https://github.com/JamieMason/syncpack/edit/main/site/src/pages/faq.astro`,
   }}
-  headings={faqs.map((faq) => ({
-    depth: 2,
-    text: faq.title,
-    slug: faq.slug,
-  }))}
+  headings={topics.flatMap((topic) => [
+    { depth: 2, text: topic.title, slug: topic.id },
+    ...topic.faqs.map((faq) => ({ depth: 3, text: faq.title, slug: faq.slug })),
+  ])}
 >
   <div itemscope itemtype="https://schema.org/FAQPage">
     {
-      faqs.map(({ Answer, slug, title }) => (
-        <Question slug={slug} title={title}>
-          <Answer />
-        </Question>
+      topics.map((topic) => (
+        <>
+          <h2 id={topic.id}>{topic.title}</h2>
+          {topic.faqs.map(({ Answer, slug, title }) => (
+            <Question slug={slug} title={title} level={3}>
+              <Answer />
+            </Question>
+          ))}
+        </>
       ))
     }
   </div>

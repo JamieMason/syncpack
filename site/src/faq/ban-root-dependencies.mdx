@@ -1,0 +1,31 @@
+---
+title: How do I stop the root package.json having dependencies?
+topic: banned
+---
+
+The root of a monorepo is not published, so its tools can all live in `devDependencies`. Ban `dependencies` there, using the `name` of your root package.json.
+
+```json title=".syncpackrc.json"
+{
+  "versionGroups": [
+    {
+      "label": "Use devDependencies in the root package",
+      "packages": ["my-repo"],
+      "dependencyTypes": ["prod"],
+      "isBanned": true
+    }
+  ]
+}
+```
+
+```bash frame="none"
+syncpack lint
+```
+
+**Before:** `"dependencies": { "turbo": "2.0.0" }` in the root, reported as `IsBanned`. **After:** you move the entry to `devDependencies` yourself.
+
+:::caution
+`fix` deletes these entries, leaving `"dependencies": {}`. It does not move them.
+:::
+
+Related: [Banned](VERSION_GROUP_BANNED), [versionGroups](/version-groups/).

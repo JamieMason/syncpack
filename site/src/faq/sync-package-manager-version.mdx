@@ -1,5 +1,6 @@
 ---
-title: Manage monorepo packageManager version
+title: How do I use the same packageManager version in every package?
+topic: versions
 ---
 
 Add support for managing versions in [`engines`](HREF_ENGINES) and [`packageManager`](HREF_PACKAGE_MANAGER) properties of your package.json files.
@@ -18,3 +19,11 @@ Add support for managing versions in [`engines`](HREF_ENGINES) and [`packageMana
   }
 }
 ```
+
+**Check** for differences with `syncpack lint`, and align them on the highest version with `syncpack fix`.
+
+**Before:** `pnpm@9.0.0` in one package and `pnpm@10.0.0` in another. **After:** both are `pnpm@10.0.0`.
+
+To require the field where it is missing, see [How do I require a packageManager field?](/faq/require-package-manager-field/).
+
+Related: [customTypes](/config/custom-types/).

@@ -1,10 +1,11 @@
 ---
-title: Ensure AWS SDK dependencies always have the same version
+title: How do I keep every AWS SDK package on the same version?
+topic: versions
 ---
 
 Pin all dependencies from [@aws-sdk](HREF_AWS_SDK) so that they are always identical.
 
-### 1. Add a pinned version group
+**1.** Add a pinned version group
 
 - Match all **dependencies** whose name starts with `@aws-sdk/`.
 - Mark the version as being pinned to **3.272.0** in this case.
@@ -22,7 +23,7 @@ Pin all dependencies from [@aws-sdk](HREF_AWS_SDK) so that they are always ident
 }
 ```
 
-### 2. Look for mismatches
+**2.** Look for mismatches
 
 Any `@aws-sdk` packages which do not have the expected version can then be found:
 
@@ -35,3 +36,9 @@ And fixed:
 ```bash frame="none"
 syncpack fix
 ```
+
+**Before:** `"@aws-sdk/client-s3": "3.0.0"`. **After:** `"@aws-sdk/client-s3": "3.272.0"`.
+
+Every matched package must publish the version you pin.
+
+Related: [Pinned](VERSION_GROUP_PINNED), [versionGroups](/version-groups/).

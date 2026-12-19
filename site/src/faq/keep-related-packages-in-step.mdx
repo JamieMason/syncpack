@@ -1,0 +1,61 @@
+---
+title: How do I keep related packages such as react and react-dom on the same version?
+topic: versions
+---
+
+Use [dependencyGroups](CONFIG_DEPENDENCY_GROUPS) to treat them as one dependency. Keep only the groups you use.
+
+```json title=".syncpackrc.json"
+{
+  "dependencyGroups": [
+    {
+      "aliasName": "react-family",
+      "dependencies": ["react", "react-dom"],
+      "dependencyTypes": ["!peer"]
+    },
+    {
+      "aliasName": "trpc-family",
+      "dependencies": ["@trpc/server", "@trpc/client", "@trpc/next", "@trpc/react-query"],
+      "dependencyTypes": ["!peer"]
+    },
+    {
+      "aliasName": "playwright-family",
+      "dependencies": ["playwright", "@playwright/test"],
+      "dependencyTypes": ["!peer"]
+    },
+    {
+      "aliasName": "typescript-eslint-family",
+      "dependencies": ["typescript-eslint", "@typescript-eslint/eslint-plugin", "@typescript-eslint/parser"],
+      "dependencyTypes": ["!peer"]
+    },
+    {
+      "aliasName": "lexical-family",
+      "dependencies": ["lexical", "@lexical/react", "@lexical/rich-text", "@lexical/list", "@lexical/utils"],
+      "dependencyTypes": ["!peer"]
+    },
+    {
+      "aliasName": "nextjs-family",
+      "dependencies": ["next", "eslint-config-next", "@next/eslint-plugin-next", "@next/mdx", "@next/bundle-analyzer", "@next/third-parties"],
+      "dependencyTypes": ["!peer"]
+    },
+    {
+      "aliasName": "storybook-family",
+      "dependencies": ["storybook", "@storybook/react", "@storybook/react-vite", "@storybook/nextjs", "@storybook/addon-docs", "@storybook/addon-a11y", "@storybook/addon-links", "@storybook/addon-themes"],
+      "dependencyTypes": ["!peer"]
+    }
+  ]
+}
+```
+
+```bash frame="none"
+syncpack lint
+syncpack fix
+```
+
+**Before:** `"react": "18.2.0", "react-dom": "18.3.1"`. **After:** both are `18.3.1`.
+
+- A group applies across the whole monorepo, not one package.json at a time.
+- `"!peer"` leaves `peerDependencies` ranges alone. Without it, `fix` would replace a range such as `^18.0.0` with an exact version.
+- Only add packages which publish every version together, or `fix` can write a version which does not exist. For example, `@storybook/addon-essentials` and `@next/font` stopped being released alongside the rest of their families.
+
+Related: [dependencyGroups](CONFIG_DEPENDENCY_GROUPS), [Highest Semver](/version-groups/highest-semver/).

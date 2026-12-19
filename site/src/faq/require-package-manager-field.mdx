@@ -1,0 +1,29 @@
+---
+title: How do I require a packageManager field?
+topic: package-json
+---
+
+Give the root package an exact value with a [value group](/value-groups/).
+
+```json title=".syncpackrc.json"
+{
+  "valueGroups": [
+    {
+      "label": "Everyone uses the same package manager",
+      "packages": ["my-repo"],
+      "values": { "packageManager": "pnpm@10.0.0" }
+    }
+  ]
+}
+```
+
+```bash frame="none"
+syncpack format --check
+syncpack format
+```
+
+**Before:** `packageManager` is missing or different. **After:** `"packageManager": "pnpm@10.0.0"`.
+
+Value groups cannot require a property to exist with any value: you have to state the version, and update it here when you upgrade. The root package.json needs a `name`.
+
+Related: [valueGroups](/value-groups/).

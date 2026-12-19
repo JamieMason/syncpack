@@ -1,5 +1,6 @@
 ---
-title: Fix React Native version mismatch
+title: How do I make every package use the React version of my mobile app?
+topic: versions
 ---
 
 Add a [Snapped To Version Group](VERSION_GROUP_SNAPPED_TO) which allows some of the packages in your monorepo to "follow" other packages in terms of which versions they should use.
@@ -23,3 +24,9 @@ Here is the Version Group configuration to do it:
   ]
 }
 ```
+
+**Before:** `mobile-app` has `react` `18.0.0` and another package has `19.0.0`. **After:** `syncpack fix` changes the other package to `18.0.0`.
+
+The name in `snapTo` must match the `name` in that package.json.
+
+Related: [Snapped To](VERSION_GROUP_SNAPPED_TO), [versionGroups](/version-groups/).

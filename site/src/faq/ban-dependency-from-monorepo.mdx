@@ -1,15 +1,15 @@
 ---
-title: How to stop an npm dependency being installed?
+title: How do I stop a dependency being used in my monorepo?
+topic: banned
 ---
 
-Ban a dependency from being used anywhere in your monorepo.
-
-### 1. Add a version group
+Add a [Banned Version Group](VERSION_GROUP_BANNED).
 
 ```json title=".syncpackrc.json"
 {
   "versionGroups": [
     {
+      "label": "Do not use never-gonna",
       "dependencies": ["never-gonna"],
       "isBanned": true
     }
@@ -17,16 +17,17 @@ Ban a dependency from being used anywhere in your monorepo.
 }
 ```
 
-### 2. Look for mismatches
-
-Now when you run any syncpack command, banned dependencies will be listed:
+Find where it is used, then remove it:
 
 ```bash frame="none"
-syncpack list
-```
-
-And can be removed:
-
-```bash frame="none"
+syncpack lint
 syncpack fix
 ```
+
+**Before:** `"dependencies": { "never-gonna": "1.0.0" }`. **After:** `"dependencies": {}`.
+
+:::caution
+`fix` deletes the entry. If the package still imports the dependency, it will stop working until you replace it.
+:::
+
+Related: [versionGroups](/version-groups/).

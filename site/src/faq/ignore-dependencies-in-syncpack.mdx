@@ -1,10 +1,11 @@
 ---
-title: Hide dependencies from syncpack
+title: How do I stop syncpack checking some dependencies?
+topic: banned
 ---
 
 Ignore one or more dependencies so that syncpack does not inspect them.
 
-### 1. Add an ignored version group
+**1.** Add an ignored version group
 
 - Match 2 specific **packages** in the repo.
 - Match only the **peerDependencies** in those packages.
@@ -24,3 +25,7 @@ Ignore one or more dependencies so that syncpack does not inspect them.
 ```
 
 With this configuration in place, syncpack will now completely ignore every dependency listed under `peerDependencies` in the two named packages `oops-moment` and `workaround` only.
+
+**Before:** two packages have different `peerDependencies` versions, reported as a mismatch. **After:** they are not reported or changed.
+
+Related: [Ignored](/version-groups/ignored/), [versionGroups](/version-groups/).

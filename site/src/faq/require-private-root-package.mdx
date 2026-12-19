@@ -1,0 +1,29 @@
+---
+title: How do I require the root package.json to be private?
+topic: package-json
+---
+
+Add a [value group](/value-groups/) for the root package, using its `name`. This stops a monorepo root being published by accident.
+
+```json title=".syncpackrc.json"
+{
+  "valueGroups": [
+    {
+      "label": "Never publish the root package",
+      "packages": ["my-repo"],
+      "values": { "private": true }
+    }
+  ]
+}
+```
+
+```bash frame="none"
+syncpack format --check
+syncpack format
+```
+
+**Before:** no `private` property. **After:** `"private": true`.
+
+Value groups are applied by `format`, not `lint`, so use `format --check` in CI. It also reports other formatting differences. A package.json without a `name` is never given values.
+
+Related: [valueGroups](/value-groups/).

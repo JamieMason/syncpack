@@ -1,5 +1,6 @@
 ---
-title: Pin local versions to pnpm workspace:*
+title: How do I require workspace:* for local packages?
+topic: versions
 ---
 
 Add a [Pinned Version Group](VERSION_GROUP_PINNED) so that local packages are always installed using `workspace:*` when they are used in `devDependencies`.
@@ -40,3 +41,9 @@ The above example can be shortened: The `$LOCAL` keyword is a helper to avoid wr
 ```
 
 :::
+
+**Before:** `"dashboard-ui": "1.0.0"` in `devDependencies`. **After:** `"dashboard-ui": "workspace:*"`.
+
+Only package managers which support the `workspace:` protocol can install it.
+
+Related: [Pinned](VERSION_GROUP_PINNED), [versionGroups](/version-groups/).

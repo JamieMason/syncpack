@@ -1,5 +1,6 @@
 ---
-const { slug, title } = Astro.props;
+const { slug, title, level = 2 } = Astro.props;
+const Heading = level === 3 ? 'h3' : 'h2';
 ---
 
 <article
@@ -8,7 +9,7 @@ const { slug, title } = Astro.props;
   itemtype="https://schema.org/Question"
   aria-labelledby={slug}
 >
-  <h2 id={slug} itemprop="name">{title}</h2>
+  <Heading id={slug} itemprop="name">{title}</Heading>
   <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
     <div itemprop="text">
       <slot />
