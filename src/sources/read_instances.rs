@@ -39,6 +39,8 @@ pub struct InstancesRead {
   pub names: Vec<Name>,
   /// For each of `descriptors`, where its name is in `names`
   pub name_positions: Vec<usize>,
+  /// For each of `descriptors`, whether its source is read-only
+  pub is_read_only: Vec<bool>,
 }
 
 impl Sources {
@@ -57,7 +59,15 @@ impl Sources {
     let dep_types = at_real_locations(dep_types, disk);
     let reads = self.dependency_reads(disk, &dep_types, &yaml_json);
     let found = find_on_threads(&reads, disk.yarn_flavour);
-    share_names_and_specifiers(&found, &dep_types, &self.local_package_names())
+    let read = share_names_and_specifiers(&found, &dep_types, &self.local_package_names());
+    InstancesRead {
+      is_read_only: read
+        .descriptors
+        .iter()
+        .map(|descriptor| self.all[descriptor.source_idx.0].is_read_only())
+        .collect(),
+      ..read
+    }
   }
 
   /// The descriptors of `read_instances` alone.
@@ -480,6 +490,7 @@ fn share_names_and_specifiers(
     descriptors: Vec::with_capacity(total),
     names: vec![],
     name_positions: Vec::with_capacity(total),
+    is_read_only: vec![],
   };
   let mut name_is_local: Vec<bool> = vec![];
   let mut position_of_name: HashMap<&str, usize> = HashMap::new();

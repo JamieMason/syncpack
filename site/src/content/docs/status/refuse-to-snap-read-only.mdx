@@ -1,0 +1,19 @@
+---
+title: RefuseToSnapReadOnly
+status: suspect
+description: Entry of a catalog owned by a config dependency cannot be snapped to another package and must be handled differently
+---
+
+import SeveritySuspect from "@partials/severity/suspect-default.mdx";
+
+## When this happens
+
+- ✓ Instance is an entry of a catalog owned by a config dependency
+- ✘ Instance is in a [Snapped To](VERSION_GROUP_SNAPPED_TO) version group and mismatches the snap target
+- ✘ Misconfiguration: Syncpack cannot change it, so it refuses
+
+The other instances in the group are still snapped. To change the entry, publish a new version of the config dependency.
+
+## Severity
+
+<SeveritySuspect reason="syncpack cannot change an entry of a catalog owned by a config dependency" />

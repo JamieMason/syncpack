@@ -3117,3 +3117,257 @@ mod catalogs_by_owner {
     assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
   }
 }
+
+/// `fix` and `lint` leave the entries of a catalog owned by a config
+/// dependency alone, and never report one as fixed or removed
+mod read_only_entries {
+  use {
+    super::*,
+    crate::test::read_only::{POLICY, package},
+    std::cell::{Cell, RefCell},
+  };
+
+  const OWNER_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
+
+  /// Records which instances `fix` reports as fixed
+  #[derive(Default)]
+  struct Recorder {
+    fixed: RefCell<Vec<String>>,
+    warned_of_unfixable_issues: Cell<bool>,
+  }
+
+  impl FixReporter for Recorder {
+    fn on_group_header(&self, _: &Context, _: &VersionGroup) {}
+
+    fn on_dependency(&self, _: &Context, _: &DependencyCore, _: &str) {}
+
+    fn on_instance(&self, _: &Context, instance: &Instance, _: &str) {
+      self.fixed.borrow_mut().push(instance.id.clone());
+    }
+
+    fn on_no_issues(&self) {}
+
+    fn on_unfixable_warning(&self) {
+      self.warned_of_unfixable_issues.set(true);
+    }
+  }
+
+  struct Outcome {
+    result: Result<Context, SyncpackError>,
+    disk: MockDiskIo,
+    recorder: Recorder,
+  }
+
+  impl Outcome {
+    fn written(&self, relative: &str) -> Option<String> {
+      self.disk.written_text(&self.disk.root().join(relative))
+    }
+
+    fn written_react(&self) -> Option<String> {
+      let json: serde_json::Value = serde_json::from_str(&self.written("packages/pkg-a/package.json")?).ok()?;
+      json.pointer("/dependencies/react")?.as_str().map(str::to_string)
+    }
+  }
+
+  async fn fix(builder: TestBuilder) -> Outcome {
+    let (ctx, _) = builder
+      .with_subcommand("fix")
+      .try_run_with_updates()
+      .await
+      .expect("the project loads");
+    let disk = MockDiskIo::new();
+    let recorder = Recorder::default();
+    let result = fix::run(ctx, &recorder, &disk);
+    Outcome { result, disk, recorder }
+  }
+
+  fn project(entry_specifier: &str, consumer_specifier: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+      .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+  }
+
+  #[tokio::test]
+  async fn a_consumer_is_fixed_to_the_entry_and_nothing_is_written_to_the_config_dependency() {
+    let run = fix(project("^19.0.0", "^18.0.0")).await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    assert_eq!(run.written_react().as_deref(), Some("^19.0.0"));
+    assert_eq!(run.written(OWNER_CONFIG), None);
+    assert_eq!(run.written("pnpm-workspace.yaml"), None);
+    assert_eq!(*run.recorder.fixed.borrow(), vec!["react in /dependencies of pkg-a"]);
+    assert!(!run.recorder.warned_of_unfixable_issues.get());
+  }
+
+  #[tokio::test]
+  async fn a_direct_range_beside_catalog_users_of_the_entry_is_rewritten_to_the_reference() {
+    let run = fix(
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+        .with_packages(vec![
+          package("pkg-a", json!({"react": "^18.0.0"})),
+          package("pkg-b", json!({"react": "catalog:shared"})),
+        ]),
+    )
+    .await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    assert_eq!(run.written_react().as_deref(), Some("catalog:shared"));
+    assert_eq!(run.written(OWNER_CONFIG), None);
+    assert_eq!(*run.recorder.fixed.borrow(), vec!["react in /dependencies of pkg-a"]);
+  }
+
+  #[tokio::test]
+  async fn a_banned_entry_is_not_reported_as_removed() {
+    let run = fix(project("^19.0.0", "^19.0.0").with_version_group(json!({"dependencies": ["react"], "isBanned": true}))).await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    assert_eq!(*run.recorder.fixed.borrow(), vec!["react in /dependencies of pkg-a"]);
+    assert_eq!(run.written(OWNER_CONFIG), None);
+    assert_eq!(run.written("pnpm-workspace.yaml"), None);
+  }
+
+  #[tokio::test]
+  async fn a_pinned_entry_is_not_reported_as_fixed() {
+    let run = fix(project("^19.0.0", "^17.0.0").with_version_group(json!({"dependencies": ["react"], "pinVersion": "18.0.0"}))).await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    assert_eq!(run.written_react().as_deref(), Some("18.0.0"));
+    assert_eq!(*run.recorder.fixed.borrow(), vec!["react in /dependencies of pkg-a"]);
+    assert_eq!(run.written(OWNER_CONFIG), None);
+  }
+
+  #[tokio::test]
+  async fn a_dependency_which_a_read_only_catalog_lacks_is_left_as_it_is_and_nothing_is_reported_as_fixed() {
+    let run = fix(
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("lodash", "^4.0.0")])
+        .with_packages(vec![package("pkg-a", json!({"react": "^19.0.0"}))])
+        .with_version_group(json!({"dependencies": ["react", "lodash"], "policy": "catalog"})),
+    )
+    .await;
+    assert!(run.result.is_err(), "the issue remains");
+    assert!(run.recorder.fixed.borrow().is_empty(), "{:?}", run.recorder.fixed.borrow());
+    assert_eq!(run.written_react(), None);
+    assert_eq!(run.written(OWNER_CONFIG), None);
+    assert_eq!(run.written("pnpm-workspace.yaml"), None);
+  }
+
+  #[tokio::test]
+  async fn lint_warns_about_a_pinned_entry_without_failing() {
+    let builder = project("^19.0.0", "18.0.0")
+      .with_subcommand("lint")
+      .with_version_group(json!({"dependencies": ["react"], "pinVersion": "18.0.0"}));
+    let run = builder.run_command().await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+  }
+
+  #[tokio::test]
+  async fn lint_fails_on_a_pinned_entry_in_strict_mode() {
+    let builder = project("^19.0.0", "18.0.0")
+      .with_subcommand("lint")
+      .with_strict(true)
+      .with_version_group(json!({"dependencies": ["react"], "pinVersion": "18.0.0"}));
+    let run = builder.run_command().await;
+    assert!(run.result.is_err());
+  }
+
+  #[tokio::test]
+  async fn lint_fails_when_entries_of_two_config_dependencies_disagree() {
+    let builder = project("^19.0.0", "^19.0.0")
+      .with_config_dependency_catalog("@acme/other", "extra", &[("react", "^19.1.0")])
+      .with_subcommand("lint");
+    let run = builder.run_command().await;
+    assert!(run.result.is_err());
+  }
+
+  #[tokio::test]
+  async fn lint_passes_when_the_consumers_match_the_entry() {
+    let run = project("^19.0.0", "^19.0.0").with_subcommand("lint").run_command().await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+  }
+
+  fn nothing_is_rewritten(run: &Outcome) {
+    assert!(run.recorder.fixed.borrow().is_empty(), "{:?}", run.recorder.fixed.borrow());
+    assert_eq!(run.written("packages/pkg-a/package.json"), None);
+    assert_eq!(run.written("pnpm-workspace.yaml"), None);
+    assert_eq!(run.written(OWNER_CONFIG), None);
+  }
+
+  #[tokio::test]
+  async fn a_same_range_group_leaves_a_catalog_user_of_the_entry_as_it_is() {
+    let run = fix(
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "react19", &[("react", "^19.1.0")])
+        .with_packages(vec![package("pkg-a", json!({"react": "catalog:react19"}))])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"})),
+    )
+    .await;
+    nothing_is_rewritten(&run);
+  }
+
+  #[tokio::test]
+  async fn a_same_range_group_leaves_an_editable_catalog_and_its_user_as_they_are() {
+    let run = fix(
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+        .with_pnpm_catalogs("catalogs:\n  react18:\n    react: ^18.0.0\n")
+        .with_packages(vec![package("pkg-a", json!({"react": "catalog:react18"}))])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"})),
+    )
+    .await;
+    nothing_is_rewritten(&run);
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_leaves_an_editable_catalog_as_it_is() {
+    let run = fix(
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.1.0")])
+        .with_pnpm_catalogs("catalogs:\n  other:\n    react: 19.0.0\n")
+        .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"})),
+    )
+    .await;
+    nothing_is_rewritten(&run);
+  }
+
+  async fn the_version_of_a_local_package_is_not_written(policy: &str, entry_specifier: &str, version: &str) {
+    let run = fix(
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "x", &[("ui", entry_specifier)])
+        .with_packages(vec![
+          json!({"name": "ui", "version": version}),
+          package("pkg-a", json!({"ui": entry_specifier})),
+        ])
+        .with_version_group(json!({"dependencies": ["ui"], "policy": policy})),
+    )
+    .await;
+    assert_eq!(run.written("packages/ui/package.json"), None, "{policy} rewrote the version of ui");
+    assert!(
+      !run.recorder.fixed.borrow().iter().any(|id| id == "ui in /version of ui"),
+      "{policy} reported the version of ui as fixed"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_same_range_group_never_writes_the_version_of_a_local_package() {
+    the_version_of_a_local_package_is_not_written("sameRange", "^1.0.0", "2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_never_writes_the_version_of_a_local_package() {
+    the_version_of_a_local_package_is_not_written("sameMinor", "~1.0.0", "1.2.0").await;
+  }
+
+  #[tokio::test]
+  async fn one_fix_finishes_the_job_for_an_exact_semver_group_and_a_same_range_group() {
+    let run = fix(
+      project("18.3.1", "^18.0.0")
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+        .with_semver_group(json!({"packages": ["pkg-a"], "range": ""})),
+    )
+    .await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    assert_eq!(run.written_react().as_deref(), Some("18.3.1"));
+    assert_eq!(run.written(OWNER_CONFIG), None);
+    assert_eq!(*run.recorder.fixed.borrow(), vec!["react in /dependencies of pkg-a"]);
+    assert!(!run.recorder.warned_of_unfixable_issues.get());
+  }
+}

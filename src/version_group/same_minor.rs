@@ -1,5 +1,9 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, PreferVersion},
+  super::{
+    Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, PreferVersion,
+    dependency_core::all_identical,
+    read_only::{self, ReadOnlyTarget, editable_peers},
+  },
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance},
@@ -7,6 +11,7 @@ use {
     specifier::Specifier,
   },
   log::debug,
+  node_semver::Version,
   std::rc::Rc,
 };
 
@@ -30,7 +35,7 @@ fn get_highest_or_lowest_minor_specifier(
   };
   let specifiers = dep
     .peers(arena)
-    .filter(|instance| instance.descriptor.specifier.get_node_version().is_some())
+    .filter(|instance| !instance.is_read_only && instance.descriptor.specifier.get_node_version().is_some())
     .map(|instance| {
       instance
         .preferred_semver_range
@@ -48,33 +53,41 @@ pub(super) fn visit(dependencies: &Dependencies, prefer_version: &Option<PreferV
   for dep in dependencies.values() {
     debug!("visit same minor version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
-    visit_dependency(prefer_version, dep, &ctx.instances);
+    visit_dependency(prefer_version, dep, ctx);
+    if let Some(local_specifier) = dep.get_local_specifier(&ctx.instances) {
+      read_only::mark_entries_which_differ_to_local(dep, &ctx.instances, &local_specifier);
+    }
   }
 }
 
-fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore, arena: &[Instance]) {
-  if !dep.any_has_semver(arena) {
+fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore, ctx: &Context) {
+  let arena = &ctx.instances;
+  if let Some(target) = read_only::target_of(dep, arena).filter(|_| dep.get_local_specifier(arena).is_none()) {
+    return visit_read_only(dep, ctx, &target);
+  }
+  let specifiers = read_only::specifiers_in_use(dep, ctx);
+  if !specifiers.iter().any(|specifier| specifier.get_node_version().is_some()) {
     debug!("{L2}no instances have a semver version");
-    if dep.every_specifier_is_already_identical(arena) {
+    if all_identical(&specifiers) {
       debug!("{L3}but all are identical");
-      for instance in dep.visit_peers(arena, 4) {
+      for instance in editable_peers(dep, ctx, 4) {
         instance.mark_valid(ValidInstance::IsNonSemverButIdentical, &instance.descriptor.specifier);
       }
     } else {
       debug!("{L3}and they differ");
-      mark_all_unfixable(dep, arena, 4, UnfixableInstance::NonSemverMismatch);
+      mark_all_unfixable(dep, ctx, 4, UnfixableInstance::NonSemverMismatch);
     }
     return;
   }
-  if !dep.all_share_major(arena) {
+  if !all_versions_agree(&specifiers, |a, b| a.major == b.major) {
     debug!("{L2}instances have differing MAJOR versions");
-    mark_all_unfixable(dep, arena, 3, UnfixableInstance::SameMinorHasMajorMismatch);
+    mark_all_unfixable(dep, ctx, 3, UnfixableInstance::SameMinorHasMajorMismatch);
     return;
   }
   debug!("{L2}all instances share the same MAJOR");
-  if dep.all_share_minor(arena) {
+  if all_versions_agree(&specifiers, |a, b| a.major == b.major && a.minor == b.minor) {
     debug!("{L3}all instances share the same MAJOR.MINOR");
-    for instance in dep.visit_peers(arena, 4) {
+    for instance in editable_peers(dep, ctx, 4) {
       visit_instance_at_correct_minor(instance, &instance.descriptor.specifier);
     }
     return;
@@ -82,17 +95,76 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
   debug!("{L3}instances have differing MAJOR.MINOR");
   if prefer_version.is_none() {
     debug!("{L4}preferVersion is not set");
-    mark_all_unfixable(dep, arena, 5, UnfixableInstance::SameMinorMismatch);
+    mark_all_unfixable(dep, ctx, 5, UnfixableInstance::SameMinorMismatch);
     return;
   }
   let Some(fix_target) = get_highest_or_lowest_minor_specifier(prefer_version, dep, arena) else {
     debug!("{L4}could not determine a fix target");
-    mark_all_unfixable(dep, arena, 5, UnfixableInstance::SameMinorMismatch);
+    mark_all_unfixable(dep, ctx, 5, UnfixableInstance::SameMinorMismatch);
     return;
   };
   debug!("{L4}fix target is {fix_target:?}");
-  for instance in dep.visit_peers(arena, 5) {
+  for instance in editable_peers(dep, ctx, 5) {
     move_to_minor_of(instance, &fix_target);
+  }
+}
+
+/// Catalog users and catalog definitions are left as they are. When the
+/// read-only entries agree on a target, an instance at its major and minor
+/// is left to the same minor policy, and any other is fixed to it.
+fn visit_read_only(dep: &DependencyCore, ctx: &Context, target: &ReadOnlyTarget) {
+  debug!("{L2}it has read-only entries");
+  let direct: Vec<&Instance> = read_only::direct_peers(dep, ctx, 3).collect();
+  match target {
+    ReadOnlyTarget::Mismatch => direct.into_iter().for_each(|instance| read_only::mark_mismatch(instance, 3)),
+    ReadOnlyTarget::Specifier(specifier) if crosses_a_major(&direct, specifier) => {
+      debug!("{L3}instances have differing MAJOR versions");
+      for instance in direct {
+        instance.mark_unfixable(UnfixableInstance::SameMinorHasMajorMismatch);
+      }
+    }
+    ReadOnlyTarget::Specifier(specifier) => direct
+      .into_iter()
+      .for_each(|instance| match_to_entry(instance, dep, ctx, specifier)),
+  }
+}
+
+/// Do the `direct` instances and a semver `target` not share one MAJOR?
+fn crosses_a_major(direct: &[&Instance], target: &Rc<Specifier>) -> bool {
+  let specifiers: Vec<Rc<Specifier>> = direct
+    .iter()
+    .map(|instance| Rc::clone(&instance.descriptor.specifier))
+    .chain(std::iter::once(Rc::clone(target)))
+    .collect();
+  target.get_node_version().is_some() && !all_versions_agree(&specifiers, |a, b| a.major == b.major)
+}
+
+/// Does every specifier have a semver version which `agrees` with that of
+/// the first? Not so when there are none.
+fn all_versions_agree(specifiers: &[Rc<Specifier>], agrees: impl Fn(&Version, &Version) -> bool) -> bool {
+  let mut versions = specifiers.iter().map(|specifier| specifier.get_node_version());
+  match versions.next() {
+    Some(Some(first)) => versions.all(|version| version.is_some_and(|version| agrees(&first, &version))),
+    _ => false,
+  }
+}
+
+fn match_to_entry(instance: &Instance, dep: &DependencyCore, ctx: &Context, target: &Rc<Specifier>) {
+  if read_only::is_identical_to_entry(instance, target) {
+    debug!("{L4}it is identical to the read-only entry");
+    instance.mark_valid(ValidInstance::IsIdenticalToReadOnly, target);
+  } else if shares_minor_with(instance, target) {
+    debug!("{L4}it has the major and minor of the read-only entry");
+    visit_instance_at_correct_minor(instance, &instance.descriptor.specifier);
+  } else {
+    read_only::mark_differs(instance, dep, ctx, target, 4);
+  }
+}
+
+fn shares_minor_with(instance: &Instance, target: &Rc<Specifier>) -> bool {
+  match (instance.descriptor.specifier.get_node_version(), target.get_node_version()) {
+    (Some(version), Some(target_version)) => version.major == target_version.major && version.minor == target_version.minor,
+    _ => false,
   }
 }
 
@@ -208,8 +280,8 @@ fn determine_fix_specifier_for_wrong_minor(
 
 /// Mark every instance of a dependency as one which cannot be fixed, for a
 /// `reason` which applies to the dependency as a whole.
-fn mark_all_unfixable(dep: &DependencyCore, arena: &[Instance], level: usize, reason: UnfixableInstance) {
-  for instance in dep.visit_peers(arena, level) {
+fn mark_all_unfixable(dep: &DependencyCore, ctx: &Context, level: usize, reason: UnfixableInstance) {
+  for instance in editable_peers(dep, ctx, level) {
     instance.mark_unfixable(reason.clone());
   }
 }

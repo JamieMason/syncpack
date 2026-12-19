@@ -1,0 +1,19 @@
+---
+title: RefuseToPinReadOnly
+status: suspect
+description: Entry of a catalog owned by a config dependency cannot be pinned and must be handled differently
+---
+
+import SeveritySuspect from "@partials/severity/suspect-default.mdx";
+
+## When this happens
+
+- ✓ Instance is an entry of a catalog owned by a config dependency
+- ✘ Instance is in a [Pinned](VERSION_GROUP_PINNED) version group and mismatches its pinned version
+- ✘ Misconfiguration: Syncpack cannot change it, so it refuses
+
+The other instances in the group are still pinned. To change the entry, publish a new version of the config dependency.
+
+## Severity
+
+<SeveritySuspect reason="syncpack cannot change an entry of a catalog owned by a config dependency" />

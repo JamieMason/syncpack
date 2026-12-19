@@ -455,7 +455,7 @@ impl Rcfile {
       .collect::<Result<Vec<_>, _>>()?;
     let catalog_dep_type_names = self.catalog_dep_type_names();
     if !catalog_dep_type_names.is_empty() {
-      all_groups.push(VersionGroup::for_catalog_definitions(catalog_dep_type_names));
+      all_groups.push(VersionGroup::for_catalog_definitions(catalog_dep_type_names, sources));
     }
     all_groups.push(VersionGroup::get_catch_all());
     Ok(all_groups)

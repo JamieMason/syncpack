@@ -1,0 +1,18 @@
+---
+title: ReadOnlyMismatch
+status: unfixable
+description: Entries of catalogs owned by config dependencies do not match each other
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Same Range](VERSION_GROUP_SAME_RANGE) or [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ Catalogs owned by two or more config dependencies define this dependency in the group
+- ✘ Those read-only entries do not match each other
+- ? Syncpack cannot change them and cannot know which one the user wants
+
+## Severity
+
+<SeverityUnfixable />

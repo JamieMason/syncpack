@@ -76,6 +76,15 @@ pub struct TestBuilder {
   unreadable_files: Vec<PathBuf>,
   unwritable_files: Vec<PathBuf>,
   cli_flags: Vec<String>,
+  config_dependencies: Vec<ConfigDependency>,
+}
+
+/// A config dependency which owns one catalog of the project
+struct ConfigDependency {
+  package: String,
+  catalog: String,
+  /// `None` when the package is not installed
+  entries: Option<Vec<(String, String)>>,
 }
 
 /// What `TestBuilder::run_command` leaves behind: the outcome of the
@@ -118,6 +127,7 @@ impl TestBuilder {
       unreadable_files: vec![],
       unwritable_files: vec![],
       cli_flags: vec![],
+      config_dependencies: vec![],
     }
   }
 
@@ -138,6 +148,36 @@ impl TestBuilder {
       self.package_manager = Some(PackageManager::Pnpm);
     }
     self
+  }
+
+  /// Delegate `catalogs.<catalog>` to the installed config dependency
+  /// `package`, which defines each of `entries` (dependency, specifier) in
+  /// it. The catalog is read-only. Keeps any yaml given to
+  /// `with_pnpm_catalogs` as the root of the workspace. Call it again for a
+  /// second config dependency.
+  pub fn with_config_dependency_catalog(mut self, package: &str, catalog: &str, entries: &[(&str, &str)]) -> Self {
+    self.config_dependencies.push(ConfigDependency {
+      package: package.to_string(),
+      catalog: catalog.to_string(),
+      entries: Some(
+        entries
+          .iter()
+          .map(|(name, specifier)| (name.to_string(), specifier.to_string()))
+          .collect(),
+      ),
+    });
+    self.with_pnpm_package_manager()
+  }
+
+  /// Like `with_config_dependency_catalog` for a config dependency which is
+  /// listed in `configDependencies` but is not installed in `node_modules`.
+  pub fn with_uninstalled_config_dependency_catalog(mut self, package: &str, catalog: &str) -> Self {
+    self.config_dependencies.push(ConfigDependency {
+      package: package.to_string(),
+      catalog: catalog.to_string(),
+      entries: None,
+    });
+    self.with_pnpm_package_manager()
   }
 
   /// Inject the root `.yarnrc.yml`. Implies `with_yarn_package_manager()` so
@@ -408,6 +448,27 @@ impl TestBuilder {
     CommandRun { result, disk }
   }
 
+  /// The root `pnpm-workspace.yaml`: what `with_pnpm_catalogs` was given,
+  /// then the config dependencies which own catalogs.
+  fn pnpm_workspace_yaml(&self) -> Option<String> {
+    if self.config_dependencies.is_empty() {
+      return self.pnpm_yaml.clone();
+    }
+    let mut yaml = self.pnpm_yaml.clone().unwrap_or_default();
+    if !yaml.is_empty() && !yaml.ends_with('\n') {
+      yaml.push('\n');
+    }
+    yaml.push_str("configDependencies:\n");
+    for dependency in &self.config_dependencies {
+      yaml.push_str(&format!("  '{}': 1.0.0\n", dependency.package));
+    }
+    yaml.push_str("include:\n");
+    for dependency in &self.config_dependencies {
+      yaml.push_str(&format!("  '{}': [catalogs.{}]\n", dependency.package, dependency.catalog));
+    }
+    Some(yaml)
+  }
+
   /// The files of the project, as `syncpack` finds them on disk.
   fn mock_disk(&self) -> MockDiskIo {
     let mut disk = MockDiskIo::new();
@@ -441,9 +502,22 @@ impl TestBuilder {
     }
 
     // Synthetic pnpm-workspace.yaml + pnpm-lock.yaml to trigger PM=Pnpm + discovery.
-    if let Some(ref yaml) = self.pnpm_yaml {
-      disk.add_file("pnpm-workspace.yaml", yaml.clone());
+    if let Some(yaml) = self.pnpm_workspace_yaml() {
+      disk.add_file("pnpm-workspace.yaml", yaml);
       disk.add_file("pnpm-lock.yaml", "lockfileVersion: '6.0'\n".to_string());
+    }
+    for dependency in &self.config_dependencies {
+      let Some(entries) = &dependency.entries else { continue };
+      let dir = format!("node_modules/.pnpm-config/{}", dependency.package);
+      disk.add_file(&format!("{dir}/package.json"), r#"{"pnpm":{"config":"./config.yaml"}}"#.to_string());
+      let definitions: String = entries
+        .iter()
+        .map(|(name, specifier)| format!("    {name}: '{specifier}'\n"))
+        .collect();
+      disk.add_file(
+        &format!("{dir}/config.yaml"),
+        format!("catalogs:\n  {}:\n{definitions}", dependency.catalog),
+      );
     }
 
     // Honour `with_*_package_manager(...)` when no catalog artifact already

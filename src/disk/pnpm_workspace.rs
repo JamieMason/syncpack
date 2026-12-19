@@ -1,11 +1,12 @@
 use {
   crate::{
     catalog_name::CatalogName,
+    catalog_strategy::pnpm_or_bun_catalog_name,
     disk::{
       DiskIo, YamlFile,
       pnpm_workspace::{
         config_dependency::{ConfigDependency, read_config_dependencies},
-        index::{Include, check_package_sources, parse_index},
+        index::{Delegation, Include, check_package_sources, parse_index},
         local::{LocalFile, read_local_files},
         ownership::{Claimant, Ownership},
         selector::{INCLUDE_KEY, SettingSlot},
@@ -176,6 +177,43 @@ impl PnpmWorkspace {
     self.owner_of_slot(&SettingSlot::catalog(name)).unwrap_or(PnpmFileId::Root)
   }
 
+  /// The config dependency which owns the catalog called `name`, installed
+  /// or not, whose entries syncpack never writes
+  pub fn read_only_catalog_owner(&self, name: &CatalogName) -> Option<&str> {
+    match self.catalog_owner(name) {
+      PnpmFileId::ConfigDep(i) => self.config_dependencies.get(i).map(|dependency| dependency.name.as_str()),
+      PnpmFileId::Root | PnpmFileId::Local(_) => None,
+    }
+  }
+
+  /// The config dependency which owns the catalog called `name` when it is
+  /// not installed, so what the catalog defines is unknown
+  pub fn catalog_is_unavailable(&self, name: &CatalogName) -> Option<&str> {
+    match self.catalog_owner(name) {
+      PnpmFileId::ConfigDep(i) => self
+        .config_dependencies
+        .get(i)
+        .filter(|dependency| dependency.file.is_none())
+        .map(|dependency| dependency.name.as_str()),
+      PnpmFileId::Root | PnpmFileId::Local(_) => None,
+    }
+  }
+
+  /// The catalogs `include` delegates by name to config dependencies which
+  /// are not installed, where delegating every catalog names the default one
+  pub fn unavailable_catalogs(&self) -> Vec<CatalogName> {
+    self
+      .includes
+      .iter()
+      .filter(|include| matches!(include.id, PnpmFileId::ConfigDep(i) if self.file(PnpmFileId::ConfigDep(i)).is_none()))
+      .filter_map(|include| match &include.delegation {
+        Delegation::Listed(slots) => Some(slots.iter().filter_map(catalog_of_slot)),
+        Delegation::Unrestricted => None,
+      })
+      .flatten()
+      .collect()
+  }
+
   /// The config dependencies `include` names which are not installed, whose
   /// settings are therefore unknown
   pub fn unavailable_packages(&self) -> Vec<&str> {
@@ -185,6 +223,15 @@ impl PnpmWorkspace {
       .filter(|dependency| dependency.file.is_none())
       .map(|dependency| dependency.name.as_str())
       .collect()
+  }
+}
+
+/// The catalog a delegated slot names, if it names one
+fn catalog_of_slot(slot: &SettingSlot) -> Option<CatalogName> {
+  match slot {
+    SettingSlot::Catalog(name) => Some(pnpm_or_bun_catalog_name(name)),
+    SettingSlot::AllCatalogs => Some(CatalogName::Default),
+    SettingSlot::Setting(_) => None,
   }
 }
 

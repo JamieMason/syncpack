@@ -26,6 +26,10 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
         debug!("{L4}refuse to change it");
         debug!("{L5}mark as suspect, user should change their config");
         instance.mark_suspect(SuspectInstance::RefuseToBanLocal);
+      } else if instance.is_read_only {
+        debug!("{L3}it is a read-only entry");
+        debug!("{L4}refuse to remove it, user should change their config");
+        instance.mark_suspect(SuspectInstance::RefuseToBanReadOnly);
       } else {
         debug!("{L3}it should be removed");
         debug!("{L4}mark as error");

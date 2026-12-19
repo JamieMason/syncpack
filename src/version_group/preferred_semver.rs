@@ -1,11 +1,12 @@
 use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9,
-    catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
+    catalog::{Missing, mark_missing_definition, missing_from_catalog_by_name, referenced_catalog},
     highest_eligible_for, indent,
     preferred_range::{
       Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range, mark_unless_its_range_mismatches,
     },
+    read_only::{self, ReadOnlyTarget},
     sort_updates_desc,
   },
   crate::{
@@ -37,6 +38,8 @@ enum DecidedBy {
   /// An instance uses the `catalog:` protocol, which wins over semver when
   /// every such instance references the same catalog and it defines the dependency.
   CatalogProtocol,
+  /// Entries of catalogs owned by config dependencies, which syncpack never changes.
+  ReadOnly(ReadOnlyTarget),
   /// `update` found versions in the registry, here from highest to lowest.
   RegistryUpdates(Vec<Rc<Specifier>>),
   /// The highest or lowest semver version among the instances.
@@ -84,6 +87,7 @@ pub(super) fn visit(dependencies: &Dependencies, prefer_highest: bool, ctx: &Con
       DecidedBy::InvalidLocalPackage => visit_invalid_local_package(dep, &ctx.instances),
       DecidedBy::LocalPackage(local_specifier) => visit_local_package(dep, ctx, &local_specifier),
       DecidedBy::CatalogProtocol => visit_catalog_protocol(dep, ctx, prefer_highest),
+      DecidedBy::ReadOnly(target) => visit_read_only(dep, ctx, &target),
       DecidedBy::RegistryUpdates(highest_first) => visit_registry_updates(dep, ctx, &highest_first),
       DecidedBy::PreferredSemver(preferred_specifier) => visit_preferred_semver(dep, &ctx.instances, &preferred_specifier, is_updating),
       DecidedBy::Nothing => visit_non_semver(dep, &ctx.instances),
@@ -98,6 +102,8 @@ fn what_decides(prefer_highest: bool, dep: &DependencyCore, arena: &[Instance], 
     DecidedBy::LocalPackage(local_specifier)
   } else if dep.uses_catalog_protocol(arena) {
     DecidedBy::CatalogProtocol
+  } else if let Some(target) = read_only::target_of(dep, arena) {
+    DecidedBy::ReadOnly(target)
   } else if let Some(updates) = updates_from_registry(dep, arena, registry_updates) {
     DecidedBy::RegistryUpdates(sort_updates_desc(updates))
   } else if let Some(preferred_specifier) = get_highest_or_lowest_specifier(prefer_highest, dep, arena) {
@@ -120,8 +126,8 @@ fn updates_from_registry<'a>(
     .and_then(|registry_updates| registry_updates.updates_by_internal_name.get(&dep.internal_name))
 }
 
-/// Each of the `peers` of `dep` which is not a catalog definition.
-fn consumers<'a>(dep: &'a DependencyCore, arena: &'a [Instance], level: usize) -> impl Iterator<Item = &'a Instance> {
+/// Each of the `peers` of `dep` which is neither a catalog definition nor a read-only entry.
+pub(super) fn consumers<'a>(dep: &'a DependencyCore, arena: &'a [Instance], level: usize) -> impl Iterator<Item = &'a Instance> {
   dep
     .visit_peers(arena, level)
     .filter(move |instance| is_not_a_catalog_definition(instance, level))
@@ -129,8 +135,12 @@ fn consumers<'a>(dep: &'a DependencyCore, arena: &'a [Instance], level: usize) -
 
 /// A catalog definition is marked on the way past and left out: what
 /// decides the specifier of the instances which use a dependency does not
-/// apply to where it is defined.
+/// apply to where it is defined. A read-only entry is never changed.
 fn is_not_a_catalog_definition(instance: &Instance, level: usize) -> bool {
+  if instance.is_read_only {
+    read_only::mark_entry_valid(instance, level + 1);
+    return false;
+  }
   if instance.is_catalog_instance() {
     debug!("{}it is a catalog definition (defensive short-circuit)", indent(level + 1));
     mark_unless_its_range_mismatches(instance, ValidInstance::IsCatalogDefinition, level + 2);
@@ -159,6 +169,7 @@ fn visit_local_package(dep: &DependencyCore, ctx: &Context, local_specifier: &Rc
   for instance in consumers(dep, &ctx.instances, 3) {
     match_to_local_package(instance, dep, ctx, local_specifier);
   }
+  read_only::mark_entries_which_differ_to_local(dep, &ctx.instances, local_specifier);
 }
 
 fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Context, local_specifier: &Rc<Specifier>) {
@@ -168,6 +179,9 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
     return;
   }
   debug!("{L4}it depends on the local instance");
+  if read_only::marked_as_stale(instance, dep, ctx, local_specifier) {
+    return;
+  }
   if instance.descriptor.specifier.is_link() {
     debug!("{L5}it is using the link specifier");
     let local_instance = *dep.local_instance.borrow();
@@ -241,34 +255,45 @@ fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: b
     dep.set_expected_specifier(reference);
   }
   let undefined_others_should_be = what_undefined_others_should_be(dep, ctx, &referenced_catalogs, prefer_highest);
+  let unwritable = single_reference
+    .as_ref()
+    .and_then(|(catalog_name, _)| read_only::unwritable(ctx, catalog_name));
   for instance in consumers(dep, &ctx.instances, 3) {
     let defining_catalogs = ctx.catalogs_defining(&instance.descriptor.name);
     match referenced_catalog(instance, ctx) {
-      Some(catalog_name) if defining_catalogs.contains(&catalog_name) => {
-        debug!("{L4}it uses the catalog: protocol and catalog '{catalog_name}' defines it");
-        debug!("{L5}mark as valid");
-        instance.mark_valid(ValidInstance::IsCatalog, &instance.descriptor.specifier);
-      }
-      Some(catalog_name) => {
-        debug!("{L4}it uses the catalog: protocol but catalog '{catalog_name}' does not define it");
-        debug!("{L5}mark as suspect");
-        instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
-      }
+      Some(catalog_name) => mark_catalog_user(instance, ctx, &catalog_name),
       None => {
         debug!("{L4}it does not use the catalog: protocol");
         debug!("{L5}mark as error");
         let should_be = undefined_others_should_be
           .as_ref()
           .map(|by_name| &by_name[&instance.descriptor.name]);
-        match (&single_reference, should_be) {
-          (Some((catalog_name, reference)), _) if defining_catalogs.contains(catalog_name) => {
-            instance.mark_fixable(FixableInstance::DiffersToCatalog, reference)
+        match (&single_reference, unwritable, should_be) {
+          (Some((catalog_name, reference)), _, _) if defining_catalogs.contains(catalog_name) => {
+            instance.mark_fixable(FixableInstance::DiffersToCatalog, reference);
           }
-          (_, Ok(Ok((fixable, expected)))) => instance.mark_fixable(fixable.clone(), expected),
-          (_, Ok(Err(unfixable)) | Err(unfixable)) => instance.mark_unfixable(unfixable.clone()),
+          (_, Some(reason), _) => read_only::mark_unwritable(instance, reason, 5),
+          (_, None, Ok(Ok((fixable, expected)))) => {
+            instance.mark_fixable(fixable.clone(), expected);
+          }
+          (_, None, Ok(Err(unfixable)) | Err(unfixable)) => {
+            instance.mark_unfixable(unfixable.clone());
+          }
         };
       }
     }
+  }
+}
+
+/// Mark an instance which uses the `catalog:` protocol to reference `catalog_name`
+pub(super) fn mark_catalog_user(instance: &Instance, ctx: &Context, catalog_name: &CatalogName) {
+  if ctx.catalogs_defining(&instance.descriptor.name).contains(catalog_name) {
+    debug!("{L4}it uses the catalog: protocol and catalog '{catalog_name}' defines it");
+    debug!("{L5}mark as valid");
+    instance.mark_valid(ValidInstance::IsCatalog, &instance.descriptor.specifier);
+  } else {
+    debug!("{L4}it uses the catalog: protocol but catalog '{catalog_name}' does not define it");
+    mark_missing_definition(instance, ctx, catalog_name);
   }
 }
 
@@ -297,7 +322,7 @@ fn what_undefined_others_should_be(
 }
 
 /// The distinct catalogs the `catalog:` instances of `dep` reference.
-fn referenced_catalogs(dep: &DependencyCore, ctx: &Context) -> Vec<CatalogName> {
+pub(super) fn referenced_catalogs(dep: &DependencyCore, ctx: &Context) -> Vec<CatalogName> {
   let mut catalog_names: Vec<CatalogName> = dep
     .peers(&ctx.instances)
     .filter_map(|instance| referenced_catalog(instance, ctx))
@@ -309,7 +334,7 @@ fn referenced_catalogs(dep: &DependencyCore, ctx: &Context) -> Vec<CatalogName> 
 
 /// How to reference `catalog_name`, which every `catalog:` instance of `dep`
 /// resolves to: as they all write it, or else in its canonical form.
-fn reference_to(catalog_name: &CatalogName, dep: &DependencyCore, arena: &[Instance]) -> Rc<Specifier> {
+pub(super) fn reference_to(catalog_name: &CatalogName, dep: &DependencyCore, arena: &[Instance]) -> Rc<Specifier> {
   let references: Vec<&Rc<Specifier>> = dep
     .peers(arena)
     .map(|instance| &instance.descriptor.specifier)
@@ -318,6 +343,21 @@ fn reference_to(catalog_name: &CatalogName, dep: &DependencyCore, arena: &[Insta
   match references.split_first() {
     Some((first, rest)) if rest.iter().all(|other| other.get_raw() == first.get_raw()) => Rc::clone(first),
     _ => catalog_name.target_specifier(),
+  }
+}
+
+/// Entries of catalogs owned by config dependencies decide, as syncpack
+/// cannot change them.
+fn visit_read_only(dep: &DependencyCore, ctx: &Context, target: &ReadOnlyTarget) {
+  debug!("{L2}it has read-only entries");
+  if let ReadOnlyTarget::Specifier(specifier) = target {
+    dep.set_expected_specifier(specifier);
+  }
+  for instance in consumers(dep, &ctx.instances, 3) {
+    match target {
+      ReadOnlyTarget::Specifier(specifier) => read_only::match_to_entry(instance, dep, ctx, specifier, 4),
+      ReadOnlyTarget::Mismatch => read_only::mark_mismatch(instance, 4),
+    }
   }
 }
 

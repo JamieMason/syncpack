@@ -18,7 +18,8 @@ use {
 pub fn run<D: DiskIo>(mut ctx: Context, reporter: &dyn FixReporter, io: &D) -> Result<Context, SyncpackError> {
   let found = find_and_report_fixes(&ctx, reporter);
 
-  let has_unfixable_issues = found.has_unfixable_issues | apply_fix_actions(&mut ctx, &found.fixes);
+  let has_unfixable_issues = found.has_unfixable_issues;
+  apply_fix_actions(&mut ctx, &found.fixes);
 
   if !ctx.config.cli.dry_run {
     ctx.disk.write_dirty(io, ctx.config.rcfile.indent.as_deref())?;
@@ -93,16 +94,16 @@ fn find_and_report_fixes(ctx: &Context, reporter: &dyn FixReporter) -> Found {
 /// Apply the recorded fix actions in the order they were collected. An
 /// instance which should use a catalog its dependency is missing from is
 /// defined there first, so that an empty pnpm-workspace.yaml can be created
-/// on the way through. An instance whose catalog has no file to be defined
-/// in is left as it is, and reported by returning true.
-fn apply_fix_actions(ctx: &mut Context, actions: &[(InstanceIdx, bool)]) -> bool {
-  let mut has_unfixable_catalogs = false;
+/// on the way through. A catalog which cannot be written has already been
+/// given a status which is never fixed.
+fn apply_fix_actions(ctx: &mut Context, actions: &[(InstanceIdx, bool)]) {
   for &(idx, is_banned) in actions {
-    if let Some((catalog_name, winning_specifier)) = missing_catalog_definition(&ctx.instances[idx.0])
-      && !ctx.define_in_catalog(idx, &catalog_name, &winning_specifier)
-    {
-      has_unfixable_catalogs = true;
-      continue;
+    if let Some((catalog_name, winning_specifier)) = missing_catalog_definition(&ctx.instances[idx.0]) {
+      let is_defined = ctx.define_in_catalog(idx, &catalog_name, &winning_specifier);
+      debug_assert!(is_defined, "analysis marks a catalog which cannot be written");
+      if !is_defined {
+        continue;
+      }
     }
     if is_banned {
       ctx.remove_instance(idx);
@@ -110,7 +111,6 @@ fn apply_fix_actions(ctx: &mut Context, actions: &[(InstanceIdx, bool)]) -> bool
       ctx.write_expected_specifier(idx);
     }
   }
-  has_unfixable_catalogs
 }
 
 /// The catalog this instance's dependency should be defined in and is not,

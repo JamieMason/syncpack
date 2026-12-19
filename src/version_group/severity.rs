@@ -86,17 +86,19 @@ pub(super) const PINNED_KEYS: &[&str] = &[
 pub(super) const PREFERRED_SEMVER_KEYS: &[&str] = &[
   "SemverRangeMismatch",
   "DiffersToLocal",
+  "DiffersToReadOnly",
   "DiffersToCatalog",
   "MissingFromCatalog",
   "DiffersToHighestOrLowestSemver",
 ];
-pub(super) const SAME_RANGE_KEYS: &[&str] = &["SemverRangeMismatch"];
+pub(super) const SAME_RANGE_KEYS: &[&str] = &["SemverRangeMismatch", "DiffersToReadOnly"];
 pub(super) const SEMVER_RANGE_ONLY_KEYS: &[&str] = &["SemverRangeMismatch"];
 pub(super) const SAME_MINOR_KEYS: &[&str] = &[
   "DiffersToHighestOrLowestSemverMinor",
   "SemverRangeMismatch",
   "SameMinorOverridesSemverRange",
   "SameMinorOverridesSemverRangeMismatch",
+  "DiffersToReadOnly",
 ];
 pub(super) const SNAPPED_TO_KEYS: &[&str] = &["DiffersToSnapTarget", "SemverRangeMismatch", "RefuseToSnapLocal"];
 pub(super) const CATALOG_KEYS: &[&str] = &["NotUsingCatalog", "MissingFromCatalog"];

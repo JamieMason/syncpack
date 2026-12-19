@@ -1,0 +1,20 @@
+---
+title: MissingFromReadOnlyCatalog
+status: unfixable
+description: Dependency should be defined in a catalog owned by a config dependency, which does not define it
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group
+- ✓ The catalog the dependency should be added to is owned by a config dependency
+- ✘ That catalog does not define the dependency
+- ? Syncpack cannot write to a config dependency, so it cannot add it
+
+The message names the config dependency. Add the entry by publishing a new version of it.
+
+## Severity
+
+<SeverityUnfixable />

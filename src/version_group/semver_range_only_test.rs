@@ -796,3 +796,28 @@ mod severity {
       .await;
   }
 }
+
+/// An entry of a catalog owned by a config dependency cannot be rewritten
+/// to the range of a semver group, so no semver group applies to it
+mod read_only_entries {
+  use {
+    super::*,
+    crate::test::read_only::{POLICY, consumer, entry, local, package},
+  };
+
+  #[tokio::test]
+  async fn the_entry_is_exempt_from_the_semver_group() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "~19.0.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "~19.0.0"}))])
+      .with_semver_group(json!({"dependencies": ["react"], "range": "^"}))
+      .with_version_group(json!({"dependencies": ["react"], "policy": "semverRangeOnly"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(SemverRangeMismatch), "react", "pkg-a", "~19.0.0", "^19.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "~19.0.0"),
+    ]);
+  }
+}

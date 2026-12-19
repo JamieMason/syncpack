@@ -111,3 +111,26 @@ mod severity {
     ]);
   }
 }
+
+/// Ignoring a group leaves the entries of a config dependency alone too
+mod read_only_entries {
+  use {
+    super::*,
+    crate::test::read_only::{POLICY, consumer, entry, local, package},
+  };
+
+  #[tokio::test]
+  async fn the_entry_and_its_consumers_are_ignored() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "^18.0.0"}))])
+      .with_version_group(json!({"dependencies": ["react"], "isIgnored": true}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::valid(IsIgnored), "react", "pkg-a", "^18.0.0", "^18.0.0"),
+      entry(InstanceState::valid(IsIgnored), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+}

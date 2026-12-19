@@ -189,6 +189,17 @@ pub enum ValidInstance {
   /// - ✓ Range preferred by semver group satisfies the matching snapTo instance
   /// - ! Considered a loose match we should highlight
   SatisfiesSnapTarget,
+  /// - ✓ Instance is an entry of a catalog owned by a config dependency
+  /// - ! Syncpack never changes it, so it is valid as it is
+  IsReadOnlyAndValid,
+  /// - ✓ Instance is identical to the read-only entry of its group
+  /// - ✓ Instance matches its semver group
+  IsIdenticalToReadOnly,
+  /// - ✓ Instance has the same version number as the read-only entry of its group
+  /// - ✓ Instance matches its semver group
+  /// - ✓ Range preferred by semver group satisfies the read-only entry
+  /// - ! Considered a loose match we should highlight
+  SatisfiesReadOnly,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -239,6 +250,10 @@ pub enum FixableInstance {
   },
   /// - ✘ Instance mismatches the version of its locally-developed package
   DiffersToLocal,
+  /// - ✓ A catalog owned by a config dependency defines this dependency in its group
+  /// - ✘ Instance mismatches that read-only entry
+  /// - ! Fix: replace the specifier with the read-only entry's
+  DiffersToReadOnly,
   /// - ✘ Instance mismatches highest/lowest semver in its group
   DiffersToHighestOrLowestSemver,
   /// - ✘ Instance is older than highest semver published to the registry
@@ -306,6 +321,19 @@ pub enum UnfixableInstance {
   /// - ? Crossing a major version boundary is unsafe
   /// - ? We cannot know which MAJOR the user wants and have to ask them
   SameMinorHasMajorMismatch,
+  /// - ✓ Catalogs owned by two or more config dependencies define this dependency in its group
+  /// - ✘ Those read-only entries do not match each other
+  /// - ? Syncpack cannot change them and cannot know which one the user wants
+  ReadOnlyMismatch,
+  /// - ✓ Instance is an entry of a catalog owned by a config dependency
+  /// - ✘ It mismatches the version of the locally-developed package of the same name
+  /// - ? Syncpack cannot change it: publish a new version of the config dependency
+  ReadOnlyDiffersToLocal,
+  /// - ✓ Instance is in a catalog version group
+  /// - ✓ The catalog the dependency should be added to is owned by a config dependency
+  /// - ✘ That catalog does not define the dependency
+  /// - ? Syncpack cannot write to a config dependency
+  MissingFromReadOnlyCatalog,
   /// In a catalog version group:
   /// - ✓ Project has 0 or 1 catalogs
   /// - ✓ With 0 catalogs: the package manager can create catalogs
@@ -382,6 +410,16 @@ pub enum SemverGroupAndVersionConflict {
   /// - ✘ Range preferred by semver group will not satisfy the local instance
   /// - ? We can't know whether the incompatible range matters or not and have to ask
   MismatchConflictsWithLocal,
+  /// - ✓ Instance has same semver number as the read-only entry of its group
+  /// - ✓ Instance matches its semver group
+  /// - ✘ Range preferred by semver group will not satisfy the read-only entry
+  /// - ? We can't know whether the incompatible range matters or not and have to ask
+  MatchConflictsWithReadOnly,
+  /// - ✓ Instance has same semver number as the read-only entry of its group
+  /// - ✘ Instance mismatches its semver group
+  /// - ✘ Range preferred by semver group will not satisfy the read-only entry
+  /// - ? We can't know whether the incompatible range matters or not and have to ask
+  MismatchConflictsWithReadOnly,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -412,4 +450,22 @@ pub enum SuspectInstance {
   /// - ✘ Local instances cannot use the catalog: protocol
   /// - ! Reconfigure version groups to exclude local instances from the catalog group
   RefuseToCatalogLocal,
+  /// - ✘ Read-only Instance is in a banned version group
+  /// - ✘ Misconfiguration: Syncpack cannot change an entry of a catalog owned by a config dependency
+  RefuseToBanReadOnly,
+  /// - ✘ Read-only Instance mismatches its pinned version group
+  /// - ✘ Misconfiguration: Syncpack cannot change an entry of a catalog owned by a config dependency
+  RefuseToPinReadOnly,
+  /// - ✘ Read-only Instance mismatches the matching snapTo instance
+  /// - ✘ Misconfiguration: Syncpack cannot change an entry of a catalog owned by a config dependency
+  RefuseToSnapReadOnly,
+  /// - ✓ Instance uses, or should use, a catalog owned by a config dependency
+  /// - ✘ That config dependency is not installed, so its catalog is unknown
+  /// - ! Run pnpm install
+  DependsOnUninstalledCatalog,
+  /// - ✓ Instance uses the catalog: protocol
+  /// - ✓ The catalog is owned by a config dependency
+  /// - ✘ Its entry mismatches the version of the locally-developed package of the same name
+  /// - ! Publish a new version of the config dependency
+  DependsOnStaleReadOnlyEntry,
 }

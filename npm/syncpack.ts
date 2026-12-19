@@ -171,7 +171,7 @@ namespace VersionGroup {
     /** @see https://syncpack.dev/version-groups/same-range/#policy */
     policy: 'sameRange';
     /** @see https://syncpack.dev/version-groups/same-range/#severity */
-    severity?: { SemverRangeMismatch?: Severity };
+    severity?: { SemverRangeMismatch?: Severity; DiffersToReadOnly?: Severity };
   }
   export interface SemverRangeOnly extends GroupSelector {
     /** @see https://syncpack.dev/version-groups/range-only/#policy */
@@ -188,6 +188,7 @@ namespace VersionGroup {
       SemverRangeMismatch?: Severity;
       SameMinorOverridesSemverRange?: Severity;
       SameMinorOverridesSemverRangeMismatch?: Severity;
+      DiffersToReadOnly?: Severity;
     };
   }
   export interface Standard extends GroupSelector {
@@ -197,6 +198,7 @@ namespace VersionGroup {
     severity?: {
       SemverRangeMismatch?: Severity;
       DiffersToLocal?: Severity;
+      DiffersToReadOnly?: Severity;
       DiffersToCatalog?: Severity;
       MissingFromCatalog?: Severity;
       DiffersToHighestOrLowestSemver?: Severity;
@@ -348,6 +350,7 @@ export type StatusCode =
   | 'IsCatalogDefinition'
   | 'IsHighestOrLowestSemver'
   | 'IsIdenticalToLocal'
+  | 'IsIdenticalToReadOnly'
   | 'IsIdenticalToPin'
   | 'IsIdenticalToSnapTarget'
   | 'IsIgnored'
@@ -355,9 +358,11 @@ export type StatusCode =
   | 'IsOverrideRemoval'
   | 'IsOverrideReference'
   | 'IsLocalAndValid'
+  | 'IsReadOnlyAndValid'
   | 'IsNonSemverButIdentical'
   | 'SatisfiesHighestOrLowestSemver'
   | 'SatisfiesLocal'
+  | 'SatisfiesReadOnly'
   | 'SatisfiesSameRangeGroup'
   | 'SatisfiesSameMinorGroup'
   | 'MatchesSemverGroup'
@@ -368,9 +373,11 @@ export type StatusCode =
   | 'DiffersToLocal'
   | 'DiffersToNpmRegistry'
   | 'DiffersToPin'
+  | 'DiffersToReadOnly'
   | 'DiffersToSnapTarget'
   | 'IsBanned'
   | 'MissingFromCatalog'
+  | 'MissingFromReadOnlyCatalog'
   | 'NotUsingCatalog'
   | 'PinOverridesSemverRange'
   | 'PinOverridesSemverRangeMismatch'
@@ -382,20 +389,29 @@ export type StatusCode =
   | 'SameRangeMismatch'
   | 'SameMinorMismatch'
   | 'SameMinorHasMajorMismatch'
+  | 'ReadOnlyMismatch'
+  | 'ReadOnlyDiffersToLocal'
   | 'NotUsingCatalogAndCatalogUnknown'
   | 'DiffersToCatalogAndCatalogsDisagree'
   | 'MissingFromCatalogAndNonSemverMismatch'
   | 'CannotInferCatalogFile'
   | 'DependsOnMissingSnapTarget'
   | 'DependsOnMissingCatalogDefinition'
+  | 'DependsOnUninstalledCatalog'
+  | 'DependsOnStaleReadOnlyEntry'
   | 'RefuseToCatalogLocal'
   | 'InvalidLocalVersion'
   | 'RefuseToBanLocal'
+  | 'RefuseToBanReadOnly'
   | 'RefuseToPinLocal'
+  | 'RefuseToPinReadOnly'
   | 'RefuseToSnapLocal'
+  | 'RefuseToSnapReadOnly'
   | 'MatchConflictsWithHighestOrLowestSemver'
   | 'MatchConflictsWithLocal'
+  | 'MatchConflictsWithReadOnly'
   | 'MatchConflictsWithSnapTarget'
   | 'MismatchConflictsWithHighestOrLowestSemver'
   | 'MismatchConflictsWithLocal'
+  | 'MismatchConflictsWithReadOnly'
   | 'MismatchConflictsWithSnapTarget';

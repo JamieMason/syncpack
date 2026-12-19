@@ -2,6 +2,7 @@ use {
   super::{
     Dependencies, DependencyCore, L1, L2, L4, L5, L6, L7,
     preferred_range::{Wanted, its_own_specifier, mark_by_preferred_range},
+    read_only,
   },
   crate::{
     context::Context,
@@ -65,6 +66,9 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
 fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
   if instance.is_local_instance && !instance.already_equals(snapped_to_specifier) {
     return refuse_to_snap_local(instance, snapped_to_specifier);
+  }
+  if instance.is_read_only {
+    return read_only::valid_only_if_equal(instance, snapped_to_specifier, SuspectInstance::RefuseToSnapReadOnly, 4);
   }
   debug!("{L4}it is not a local instance of a package developed locally in this monorepo");
   debug!("{L5}its version number (without a range):");

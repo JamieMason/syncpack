@@ -1,0 +1,11 @@
+---
+title: IsReadOnlyAndValid
+status: valid
+description: Dependency is an entry of a catalog owned by a config dependency, which syncpack never changes
+---
+
+## When this happens
+
+- ✓ Instance is an entry of a catalog owned by a config dependency
+- ! Syncpack never changes it, so it is valid as it is
+- ✓ Also when its version group is [Pinned](VERSION_GROUP_PINNED) or [Snapped To](VERSION_GROUP_SNAPPED_TO) and the entry already equals the pin or snap target

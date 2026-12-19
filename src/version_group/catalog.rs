@@ -1,5 +1,8 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L3, L4, L5},
+  super::{
+    Dependencies, DependencyCore, L1, L3, L4, L5,
+    read_only::{self, Unwritable},
+  },
   crate::{
     catalog_name::CatalogName,
     context::Context,
@@ -15,32 +18,59 @@ use {
 pub(super) type Missing = Result<(FixableInstance, Rc<Specifier>), UnfixableInstance>;
 
 pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
-  let catalog_count = ctx.distinct_catalog_names().len();
-  let catalog_to_add_missing_to = catalog_to_add_missing_to(ctx, catalog_count);
+  let catalog_names = known_catalog_names(ctx);
+  let catalog_count = catalog_names.len();
+  let add_missing_to = catalog_to_add_missing_to(ctx, &catalog_names);
+  let unwritable = add_missing_to
+    .as_ref()
+    .and_then(|catalog_name| read_only::unwritable(ctx, catalog_name));
   for dep in dependencies.values() {
     debug!("visit catalog version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
-    let missing_by_name = catalog_to_add_missing_to
+    let missing_by_name = add_missing_to
       .as_ref()
       .map(|catalog_name| missing_from_catalog_by_name(catalog_name, dep, &ctx.instances, true));
+    let local_specifier = dep.get_local_specifier(&ctx.instances);
     for instance in dep.visit_peers(&ctx.instances, 2) {
-      visit_instance(instance, ctx, catalog_count, missing_by_name.as_ref());
+      if local_specifier
+        .as_ref()
+        .is_some_and(|local_specifier| read_only::marked_as_stale(instance, dep, ctx, local_specifier))
+      {
+        continue;
+      }
+      visit_instance(instance, ctx, catalog_count, missing_by_name.as_ref(), unwritable);
     }
   }
+}
+
+/// The catalogs which were read, and those of config dependencies which are
+/// not installed, known only by name
+fn known_catalog_names(ctx: &Context) -> Vec<CatalogName> {
+  let mut catalog_names: Vec<CatalogName> = ctx.distinct_catalog_names().into_iter().cloned().collect();
+  catalog_names.extend(read_only::uninstalled_catalogs(ctx));
+  catalog_names.sort_unstable();
+  catalog_names.dedup();
+  catalog_names
 }
 
 /// The catalog a dependency is added to when no catalog defines it: the
 /// default one when there are no catalogs yet and the strategy can create
 /// it, or the only catalog there is. With 2 or more, which one is ambiguous.
-fn catalog_to_add_missing_to(ctx: &Context, catalog_count: usize) -> Option<CatalogName> {
-  match catalog_count {
-    0 if ctx.catalog_strategy.can_create_catalogs() => Some(CatalogName::Default),
-    1 => ctx.distinct_catalog_names().first().map(|name| (*name).clone()),
+fn catalog_to_add_missing_to(ctx: &Context, catalog_names: &[CatalogName]) -> Option<CatalogName> {
+  match catalog_names {
+    [] if ctx.catalog_strategy.can_create_catalogs() => Some(CatalogName::Default),
+    [only_catalog] => Some(only_catalog.clone()),
     _ => None,
   }
 }
 
-fn visit_instance(instance: &Instance, ctx: &Context, catalog_count: usize, missing_by_name: Option<&HashMap<Name, Missing>>) {
+fn visit_instance(
+  instance: &Instance,
+  ctx: &Context,
+  catalog_count: usize,
+  missing_by_name: Option<&HashMap<Name, Missing>>,
+  unwritable: Option<Unwritable>,
+) {
   let defining_catalogs = ctx.catalogs_defining(&instance.descriptor.name);
   if instance.is_catalog_instance() {
     return mark_catalog_definition(instance);
@@ -49,13 +79,16 @@ fn visit_instance(instance: &Instance, ctx: &Context, catalog_count: usize, miss
     return refuse_to_catalog_local(instance);
   }
   if let Some(referenced_name) = referenced_catalog(instance, ctx) {
-    return visit_catalog_reference(instance, &referenced_name, defining_catalogs);
+    return visit_catalog_reference(instance, ctx, &referenced_name, defining_catalogs);
   }
   if let [only_catalog] = defining_catalogs {
     return point_at_only_catalog(instance, only_catalog);
   }
   if let Some(missing) = missing_by_name.and_then(|by_name| by_name.get(&instance.descriptor.name)) {
-    return mark_missing_from_catalog(instance, missing);
+    return match unwritable {
+      Some(reason) => read_only::mark_unwritable(instance, reason, 3),
+      None => mark_missing_from_catalog(instance, missing),
+    };
   }
   if catalog_count >= 2 {
     return mark_catalog_unknown(instance, catalog_count);
@@ -86,7 +119,7 @@ fn refuse_to_catalog_local(instance: &Instance) {
 /// references defines it. Otherwise it is suspect, which covers "no such
 /// catalog", "dep absent from referenced catalog" and "dep lives in a
 /// different catalog".
-fn visit_catalog_reference(instance: &Instance, referenced_name: &CatalogName, defining_catalogs: &[CatalogName]) {
+fn visit_catalog_reference(instance: &Instance, ctx: &Context, referenced_name: &CatalogName, defining_catalogs: &[CatalogName]) {
   if defining_catalogs.contains(referenced_name) {
     debug!("{L3}it uses the catalog: protocol referencing existing def '{referenced_name}'");
     let target = referenced_name.target_specifier();
@@ -94,6 +127,17 @@ fn visit_catalog_reference(instance: &Instance, referenced_name: &CatalogName, d
     instance.mark_valid(ValidInstance::IsCatalog, &target);
   } else {
     debug!("{L3}it references catalog '{referenced_name}' which has no matching def");
+    mark_missing_definition(instance, ctx, referenced_name);
+  }
+}
+
+/// A `catalog:` instance whose catalog does not define its dependency, or
+/// whose catalog is unknown as its config dependency is not installed
+pub(super) fn mark_missing_definition(instance: &Instance, ctx: &Context, catalog_name: &CatalogName) {
+  if read_only::is_uninstalled(ctx, catalog_name) {
+    debug!("{L4}mark as DependsOnUninstalledCatalog");
+    instance.mark_suspect(SuspectInstance::DependsOnUninstalledCatalog);
+  } else {
     debug!("{L4}mark as DependsOnMissingCatalogDefinition");
     instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
   }

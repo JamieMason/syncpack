@@ -1,0 +1,13 @@
+---
+title: SatisfiesReadOnly
+status: valid
+description: Dependency version is valid and satisfies the entry of a catalog owned by a config dependency
+---
+
+## When this happens
+
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Same Range](VERSION_GROUP_SAME_RANGE) or [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ Instance has the same [Semver Number](REF_GLOSSARY#semver-number) as the read-only entry of its group
+- ✓ Instance matches its [With Range](SEMVER_GROUP_WITH_RANGE) semver group
+- ✓ The range preferred by its [With Range](SEMVER_GROUP_WITH_RANGE) semver group satisfies the read-only entry
+- ! Considered a loose match we should highlight

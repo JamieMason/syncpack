@@ -134,6 +134,18 @@ impl Source {
     }
   }
 
+  /// Is this a file syncpack reads but never writes: a config dependency,
+  /// which pnpm installs from a registry
+  pub fn is_read_only(&self) -> bool {
+    matches!(
+      self,
+      Source::PnpmYaml {
+        file: PnpmFileId::ConfigDep(_),
+        ..
+      }
+    )
+  }
+
   #[cfg(test)]
   pub fn kind(&self) -> SourceKind {
     match self {

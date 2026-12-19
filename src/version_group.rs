@@ -47,6 +47,7 @@ mod ignored;
 mod pinned;
 mod preferred_range;
 mod preferred_semver;
+mod read_only;
 mod registry_updates;
 mod rule;
 mod same_minor;
@@ -233,9 +234,23 @@ impl VersionGroup {
   }
 
   /// The group for the catalog definitions which no other group claims,
-  /// which are the instances of these dependency types.
-  pub fn for_catalog_definitions(catalog_dependency_types: Vec<String>) -> Self {
-    let selector = GroupSelector::new(vec![], catalog_dependency_types, "Catalog Definitions".into(), vec![], vec![]);
+  /// which are the instances of these dependency types. The entries of a
+  /// read-only source are left to the default group, where they are the
+  /// target of the other instances of their dependency.
+  pub fn for_catalog_definitions(catalog_dependency_types: Vec<String>, sources: &Sources) -> Self {
+    let read_only_sources = sources
+      .all
+      .iter()
+      .filter(|source| source.is_read_only())
+      .map(|source| format!("!{}", source.name()))
+      .collect();
+    let selector = GroupSelector::new(
+      vec![],
+      catalog_dependency_types,
+      "Catalog Definitions".into(),
+      read_only_sources,
+      vec![],
+    );
     Self::new(selector, Rule::CatalogDefs)
   }
 

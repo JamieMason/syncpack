@@ -1,6 +1,6 @@
 use {
   crate::{
-    instance::{FixableInstance::*, InstanceState, UnfixableInstance::*, ValidInstance::*},
+    instance::{FixableInstance::*, InstanceState, SuspectInstance::*, UnfixableInstance::*, ValidInstance::*},
     test::{
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
@@ -951,5 +951,292 @@ mod severity {
       }))
       .run()
       .await;
+  }
+}
+
+/// An entry of a catalog owned by a config dependency is the only range the
+/// other instances can be fixed to
+mod read_only_entries {
+  use {
+    super::*,
+    crate::test::read_only::{POLICY, consumer, consumer_left_as_is, entry, local, local_at, package},
+  };
+
+  fn project(consumer_specifier: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+  }
+
+  #[tokio::test]
+  async fn a_range_which_does_not_overlap_the_entry_is_fixed_to_it() {
+    let ctx = project("^18.0.0").run().await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(DiffersToReadOnly), "react", "pkg-a", "^18.0.0", "^19.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn the_same_range_as_the_entry_is_valid() {
+    let ctx = project("^19.0.0").run().await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::valid(IsIdenticalToReadOnly), "react", "pkg-a", "^19.0.0", "^19.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn read_only_entries_which_mismatch_leave_the_other_instances_unfixable() {
+    let ctx = project("^18.0.0")
+      .with_config_dependency_catalog("@acme/other", "extra", &[("react", "^20.0.0")])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(ReadOnlyMismatch), "react", "pkg-a", "^18.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "extra", "^20.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_catalog_user_of_the_entry_keeps_its_reference() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "react19", &[("react", "^19.1.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "catalog:react19"}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "pkg-a",
+        "catalog:react19",
+        "catalog:react19",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "react19", "^19.1.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_editable_catalog_entry_and_its_user_are_not_rewritten_to_match_the_entry() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_pnpm_catalogs("catalogs:\n  react18:\n    react: ^18.0.0\n")
+      .with_packages(vec![package("pkg-a", json!({"react": "catalog:react18"}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "pkg-a",
+        "catalog:react18",
+        "catalog:react18",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
+      entry(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "pnpm-workspace.yaml",
+        "react18",
+        "^18.0.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn the_version_of_a_local_package_is_not_fixed_to_the_entry() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "x", &[("ui", "^1.0.0")])
+      .with_packages(vec![
+        json!({"name": "ui", "version": "2.0.0"}),
+        package("pkg-a", json!({"ui": "^1.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["ui"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::unfixable(SameRangeMismatch),
+        ..local_at("ui", "2.0.0")
+      },
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameRangeMismatch), "ui", "pkg-a", "^1.0.0"),
+      entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "^1.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_catalog_user_of_an_entry_which_differs_to_a_local_package_is_stale() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "x", &[("ui", "^1.0.0")])
+      .with_packages(vec![
+        json!({"name": "ui", "version": "2.0.0"}),
+        package("pkg-b", json!({"ui": "catalog:x"})),
+      ])
+      .with_version_group(json!({"dependencies": ["ui"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::unfixable(SameRangeMismatch),
+        ..local_at("ui", "2.0.0")
+      },
+      local("pkg-b"),
+      consumer_left_as_is(InstanceState::suspect(DependsOnStaleReadOnlyEntry), "ui", "pkg-b", "catalog:x"),
+      entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "^1.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_catalog_user_of_a_current_entry_is_compared_by_the_entry_specifier() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "19.1.0")])
+      .with_packages(vec![
+        json!({"name": "react", "version": "19.1.0"}),
+        package("pkg-a", json!({"react": "catalog:pol"})),
+        package("pkg-b", json!({"react": "19.1.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(SatisfiesSameRangeGroup),
+        ..local_at("react", "19.1.0")
+      },
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-a", "catalog:pol", "catalog:pol"),
+      consumer(InstanceState::valid(SatisfiesSameRangeGroup), "react", "pkg-b", "19.1.0", "19.1.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "19.1.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_range_beside_catalog_users_of_the_entry_is_pointed_at_the_catalog() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "^19.0.0")])
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:pol"})),
+        package("pkg-b", json!({"react": "^18.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-a", "catalog:pol", "catalog:pol"),
+      consumer(InstanceState::fixable(DiffersToCatalog), "react", "pkg-b", "^18.0.0", "catalog:pol"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_exact_semver_group_and_the_entry_are_fixed_in_one_pass() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "18.3.1")])
+      .with_packages(vec![package("pkg-a", json!({"react": "^18.0.0"}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .with_semver_group(json!({"packages": ["pkg-a"], "range": ""}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(DiffersToReadOnly), "react", "pkg-a", "^18.0.0", "18.3.1"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "18.3.1"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_instance_identical_to_the_entry_is_fixed_when_a_semver_group_requires_another_range() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "~19.1.2")])
+      .with_packages(vec![package("pkg-a", json!({"react": "~19.1.2"}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .with_semver_group(json!({"packages": ["pkg-a"], "range": ""}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(SemverRangeMismatch), "react", "pkg-a", "~19.1.2", "19.1.2"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "~19.1.2"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_range_beside_users_of_several_catalogs_is_not_pointed_at_either() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "~19.1.2")])
+      .with_config_dependency_catalog("@acme/other", "pol2", &[("react", "~19.1.2")])
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:pol"})),
+        package("pkg-b", json!({"react": "catalog:pol2"})),
+        package("pkg-c", json!({"react": "^18.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      local("pkg-c"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-a", "catalog:pol", "catalog:pol"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-b", "catalog:pol2", "catalog:pol2"),
+      consumer_left_as_is(
+        InstanceState::unfixable(DiffersToCatalogAndCatalogsDisagree),
+        "react",
+        "pkg-c",
+        "^18.0.0",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "~19.1.2"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "pol2", "~19.1.2"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_range_beside_users_of_a_read_only_and_an_editable_catalog_is_not_pointed_at_either() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "~19.1.2")])
+      .with_pnpm_catalogs("catalogs:\n  mine:\n    react: ~19.1.2\n")
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:pol"})),
+        package("pkg-b", json!({"react": "catalog:mine"})),
+        package("pkg-c", json!({"react": "^18.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      local("pkg-c"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-a", "catalog:pol", "catalog:pol"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-b", "catalog:mine", "catalog:mine"),
+      consumer_left_as_is(
+        InstanceState::unfixable(DiffersToCatalogAndCatalogsDisagree),
+        "react",
+        "pkg-c",
+        "^18.0.0",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "~19.1.2"),
+      entry(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "pnpm-workspace.yaml",
+        "mine",
+        "~19.1.2",
+      ),
+    ]);
   }
 }

@@ -1,0 +1,20 @@
+---
+title: DependsOnStaleReadOnlyEntry
+status: suspect
+description: Instance uses a catalog entry owned by a config dependency which differs from the local workspace package version
+---
+
+import SeveritySuspect from "@partials/severity/suspect-default.mdx";
+
+## When this happens
+
+- ✓ Instance uses the `catalog:` protocol
+- ✓ The catalog is owned by a config dependency
+- ✘ Its entry mismatches the version of the [Local Instance](REF_GLOSSARY#local-instance) of the same name
+- ! Syncpack does not rewrite the instance off the catalog. Publish a new version of the config dependency.
+
+The entry itself is [ReadOnlyDiffersToLocal](STATUS_READ_ONLY_DIFFERS_TO_LOCAL).
+
+## Severity
+
+<SeveritySuspect />

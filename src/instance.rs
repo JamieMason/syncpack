@@ -104,6 +104,8 @@ pub struct Instance {
   pub expected_specifier: RefCell<Option<Rc<Specifier>>>,
   pub id: InstanceId,
   pub is_local_instance: bool,
+  /// Read from a file syncpack never writes, see `Source::is_read_only`
+  pub is_read_only: bool,
   /// If this instance belongs to a `WithRange` semver group, the range used
   /// by Version Groups when determining the preferred version, so it tries
   /// to also satisfy any applicable semver group ranges.
@@ -131,7 +133,7 @@ impl Instance {
     preferred_update_policy: Option<UpdatePolicy>,
   ) -> Instance {
     let id = Self::format_id(&descriptor.key, &descriptor.dependency_type.path, package_name);
-    Self::with_id(descriptor, id, preferred_semver_range, preferred_update_policy)
+    Self::with_id(descriptor, id, false, preferred_semver_range, preferred_update_policy)
   }
 
   /// The `InstanceId` of the dependency called `name`, found at
@@ -144,6 +146,7 @@ impl Instance {
   pub fn with_id(
     descriptor: InstanceDescriptor,
     id: InstanceId,
+    is_read_only: bool,
     preferred_semver_range: Option<SemverRange>,
     preferred_update_policy: Option<UpdatePolicy>,
   ) -> Instance {
@@ -153,6 +156,7 @@ impl Instance {
       expected_specifier: RefCell::new(None),
       id,
       is_local_instance,
+      is_read_only,
       preferred_semver_range,
       preferred_update_policy,
       severity: RefCell::new(None),

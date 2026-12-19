@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, L1, L2, L3, L4, L5, L6, L7, L8},
+  super::{Dependencies, L1, L2, L3, L4, L5, L6, L7, L8, read_only},
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, SuspectInstance, ValidInstance},
@@ -29,6 +29,9 @@ fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
   debug!("{L2}visit instance '{}' ({:?})", instance.id, instance.descriptor.specifier);
   if instance.is_local_instance {
     return refuse_to_pin_local(instance, pinned_specifier);
+  }
+  if instance.is_read_only {
+    return read_only::valid_only_if_equal(instance, pinned_specifier, SuspectInstance::RefuseToPinReadOnly, 3);
   }
   if instance.already_equals(pinned_specifier) {
     debug!("{L3}it is identical to the pinned version");

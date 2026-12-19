@@ -1,0 +1,17 @@
+---
+title: DependsOnUninstalledCatalog
+status: suspect
+description: Instance uses a catalog owned by a config dependency which is not installed
+---
+
+import SeveritySuspect from "@partials/severity/suspect-default.mdx";
+
+## When this happens
+
+- ✓ Instance uses, or should use, a catalog owned by a config dependency
+- ✘ That config dependency is not installed, so its catalog is unknown
+- ! Run `pnpm install`
+
+## Severity
+
+<SeveritySuspect />

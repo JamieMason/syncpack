@@ -18,6 +18,7 @@ export const KEYS = {
   highestSemver: [
     { name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' },
     { name: 'DiffersToLocal', slug: 'differs-to-local' },
+    { name: 'DiffersToReadOnly', slug: 'differs-to-read-only' },
     { name: 'DiffersToCatalog', slug: 'differs-to-catalog' },
     { name: 'MissingFromCatalog', slug: 'missing-from-catalog' },
     {
@@ -28,6 +29,7 @@ export const KEYS = {
   lowestSemver: [
     { name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' },
     { name: 'DiffersToLocal', slug: 'differs-to-local' },
+    { name: 'DiffersToReadOnly', slug: 'differs-to-read-only' },
     { name: 'DiffersToCatalog', slug: 'differs-to-catalog' },
     { name: 'MissingFromCatalog', slug: 'missing-from-catalog' },
     {
@@ -35,7 +37,10 @@ export const KEYS = {
       slug: 'differs-to-highest-or-lowest-semver',
     },
   ],
-  sameRange: [{ name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' }],
+  sameRange: [
+    { name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' },
+    { name: 'DiffersToReadOnly', slug: 'differs-to-read-only' },
+  ],
   semverRangeOnly: [{ name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' }],
   sameMinor: [
     {
@@ -51,6 +56,7 @@ export const KEYS = {
       name: 'SameMinorOverridesSemverRangeMismatch',
       slug: 'same-minor-overrides-semver-range-mismatch',
     },
+    { name: 'DiffersToReadOnly', slug: 'differs-to-read-only' },
   ],
   snappedTo: [
     { name: 'DiffersToSnapTarget', slug: 'differs-to-snap-target' },

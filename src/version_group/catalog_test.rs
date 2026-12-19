@@ -3689,3 +3689,135 @@ mod catalogs_owned_by_included_files {
     ]);
   }
 }
+
+/// Where the catalog which should hold a dependency belongs to a config
+/// dependency, which cannot be written
+mod read_only_catalogs {
+  use {
+    super::*,
+    crate::test::read_only::{POLICY, consumer_left_as_is, entry, local, package},
+  };
+
+  #[tokio::test]
+  async fn a_dependency_which_the_read_only_catalog_lacks_cannot_be_moved_into_it() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("lodash", "^4.0.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "^19.0.0"}))])
+      .with_version_group(json!({"dependencies": ["react", "lodash"], "policy": "catalog"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(MissingFromReadOnlyCatalog), "react", "pkg-a", "^19.0.0"),
+      entry(InstanceState::valid(IsCatalogDefinition), "lodash", POLICY, "shared", "^4.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_dependency_which_the_read_only_catalog_defines_is_still_moved_into_it_by_reference() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "^19.0.0"}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      ExpectedInstance {
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Named("shared".to_string()))),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^19.0.0",
+        expected: Some("catalog:shared"),
+        overridden: None,
+        severity: None,
+      },
+      entry(InstanceState::valid(IsCatalogDefinition), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_catalog_user_whose_catalog_belongs_to_an_uninstalled_config_dependency_is_suspect() {
+    let ctx = TestBuilder::new()
+      .with_uninstalled_config_dependency_catalog(POLICY, "shared")
+      .with_packages(vec![package("pkg-a", json!({"react": "catalog:shared"}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(
+        InstanceState::suspect(DependsOnUninstalledCatalog),
+        "react",
+        "pkg-a",
+        "catalog:shared",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_dependency_whose_only_possible_catalog_belongs_to_an_uninstalled_config_dependency_is_suspect() {
+    let ctx = TestBuilder::new()
+      .with_uninstalled_config_dependency_catalog(POLICY, "shared")
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "^19.0.0"})),
+        package("pkg-b", json!({"react": "catalog:shared"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer_left_as_is(InstanceState::suspect(DependsOnUninstalledCatalog), "react", "pkg-a", "^19.0.0"),
+      consumer_left_as_is(
+        InstanceState::suspect(DependsOnUninstalledCatalog),
+        "react",
+        "pkg-b",
+        "catalog:shared",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_catalog_user_of_an_entry_which_differs_to_a_local_version_depends_on_a_stale_entry() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_packages(vec![
+        json!({"name": "react", "version": "18.3.1"}),
+        package("pkg-b", json!({"react": "catalog:shared"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::suspect(RefuseToCatalogLocal),
+        dependency_name: "react",
+        id: "react in /version of react",
+        actual: "18.3.1",
+        expected: Some("18.3.1"),
+        overridden: None,
+        severity: None,
+      },
+      local("pkg-b"),
+      consumer_left_as_is(
+        InstanceState::suspect(DependsOnStaleReadOnlyEntry),
+        "react",
+        "pkg-b",
+        "catalog:shared",
+      ),
+      entry(InstanceState::valid(IsCatalogDefinition), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  #[should_panic(expected = "InvalidSeverityKey")]
+  async fn depends_on_uninstalled_catalog_cannot_be_configured() {
+    let _ctx = TestBuilder::new()
+      .with_package(json!({"name": "package-a", "version": "1.0.0"}))
+      .with_version_group(json!({"dependencies": ["foo"], "policy": "catalog", "severity": {"DependsOnUninstalledCatalog": "fix"}}))
+      .run()
+      .await;
+  }
+}

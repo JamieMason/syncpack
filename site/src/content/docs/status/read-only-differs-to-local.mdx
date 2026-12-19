@@ -1,0 +1,19 @@
+---
+title: ReadOnlyDiffersToLocal
+status: unfixable
+description: Entry of a catalog owned by a config dependency differs from the version of a local workspace package
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is an entry of a catalog owned by a config dependency
+- ✘ It mismatches the version of the [Local Instance](REF_GLOSSARY#local-instance) of the same name
+- ? Syncpack cannot change it: publish a new version of the config dependency
+
+The local package's version is the target for the other instances in the group.
+
+## Severity
+
+<SeverityUnfixable />

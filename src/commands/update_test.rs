@@ -3629,3 +3629,62 @@ mod yarn_catalog_update {
     );
   }
 }
+
+/// `update` never changes an entry of a catalog owned by a config
+/// dependency, and leaves the dependencies which have one to it
+mod read_only_entries {
+  use {
+    super::*,
+    crate::{
+      instance::{FixableInstance::DiffersToReadOnly, InstanceState, ValidInstance::IsReadOnlyAndValid},
+      test::{
+        expect::expect,
+        read_only::{POLICY, consumer, entry, local, package},
+      },
+    },
+  };
+
+  fn project() -> TestBuilder {
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "^18.0.0", "lodash": "^4.0.0"}))])
+      .with_registry_updates(json!({
+        "react": ["^18.0.0", "^19.0.0", "^19.5.0"],
+        "lodash": ["^4.0.0", "^4.1.0"],
+      }))
+  }
+
+  #[tokio::test]
+  async fn the_entry_beats_a_newer_version_in_the_registry() {
+    let (ctx, _) = project().run_with_updates().await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(DiffersToReadOnly), "react", "pkg-a", "^18.0.0", "^19.0.0"),
+      consumer(
+        InstanceState::fixable(crate::instance::FixableInstance::DiffersToNpmRegistry),
+        "lodash",
+        "pkg-a",
+        "^4.0.0",
+        "^4.1.0",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_dependency_with_an_entry_has_no_row_and_no_registry_request() {
+    let (ctx, updates) = project().run_with_updates().await;
+    let rows = build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW);
+    let names: Vec<_> = rows.iter().map(|row| row.dependency_name.as_str()).collect();
+    assert_eq!(names, vec!["lodash"]);
+    let mut requested: Vec<String> = ctx
+      .version_groups
+      .iter()
+      .filter_map(|group| group.get_update_urls(&ctx.instances, ctx.config.cli.filters.as_ref()))
+      .flatten()
+      .map(|update_name| update_name.package_name)
+      .collect();
+    requested.sort();
+    assert_eq!(requested, vec!["lodash"]);
+  }
+}

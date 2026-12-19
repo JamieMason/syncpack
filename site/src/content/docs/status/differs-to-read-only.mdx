@@ -1,0 +1,26 @@
+---
+title: DiffersToReadOnly
+status: fixable
+description: Dependency version differs from the entry of a catalog owned by a config dependency
+---
+
+import SeverityTable from "@partials/severity/table-fixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Same Range](VERSION_GROUP_SAME_RANGE) or [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ A catalog owned by a config dependency defines this dependency in its group
+- ✘ Instance mismatches that read-only entry
+- ! Fix: replace the specifier with the read-only entry's
+
+A read-only entry wins, like a local package's version. Syncpack never changes the entry itself.
+
+When the `catalog:` instances in the group use exactly one read-only catalog which defines the dependency, the instance is [DiffersToCatalog](STATUS_DIFFERS_TO_CATALOG) instead and is rewritten to `catalog:`. When they use several catalogs it is [DiffersToCatalogAndCatalogsDisagree](STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE).
+
+## Severity
+
+<SeverityTable fixEffect="Rewrite the instance to match the read-only entry's specifier.">
+
+Configurable via [`severity`](REF_SEVERITY) on a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER), [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Same Range](VERSION_GROUP_SAME_RANGE) or [Same Minor](VERSION_GROUP_SAME_MINOR) version group.
+
+</SeverityTable>

@@ -443,3 +443,36 @@ mod severity {
       .await;
   }
 }
+
+/// An entry of a catalog owned by a config dependency cannot be removed
+mod read_only_entries {
+  use {
+    super::*,
+    crate::test::read_only::{POLICY, consumer, entry, local, package},
+  };
+
+  #[tokio::test]
+  async fn the_consumer_is_still_banned_and_the_entry_is_suspect() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "^19.0.0"}))])
+      .with_version_group(json!({"dependencies": ["react"], "isBanned": true}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(IsBanned), "react", "pkg-a", "^19.0.0", ""),
+      entry(InstanceState::suspect(RefuseToBanReadOnly), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  #[should_panic(expected = "InvalidSeverityKey")]
+  async fn refuse_to_ban_read_only_cannot_be_configured() {
+    let _ctx = TestBuilder::new()
+      .with_package(json!({"name": "package-a", "version": "1.0.0"}))
+      .with_version_group(json!({"dependencies": ["foo"], "isBanned": true, "severity": {"RefuseToBanReadOnly": "fix"}}))
+      .run()
+      .await;
+  }
+}

@@ -1,0 +1,19 @@
+---
+title: RefuseToBanReadOnly
+status: suspect
+description: Entry of a catalog owned by a config dependency cannot be banned and must be handled differently
+---
+
+import SeveritySuspect from "@partials/severity/suspect-default.mdx";
+
+## When this happens
+
+- ✓ Instance is an entry of a catalog owned by a config dependency
+- ✘ Instance is in a [Banned](VERSION_GROUP_BANNED) version group
+- ✘ Misconfiguration: Syncpack cannot change it, so it refuses
+
+The other instances in the group are still removed. To remove the entry, publish a new version of the config dependency.
+
+## Severity
+
+<SeveritySuspect reason="syncpack cannot change an entry of a catalog owned by a config dependency" />

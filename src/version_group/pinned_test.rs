@@ -797,3 +797,49 @@ mod severity {
     );
   }
 }
+
+/// An entry of a catalog owned by a config dependency is never changed, so
+/// the pin cannot be applied to it
+mod read_only_entries {
+  use {
+    super::*,
+    crate::test::read_only::{POLICY, consumer, entry, local, package},
+  };
+
+  fn project(entry_specifier: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+      .with_packages(vec![package("pkg-a", json!({"react": "^17.0.0"}))])
+      .with_version_group(json!({"dependencies": ["react"], "pinVersion": "18.0.0"}))
+  }
+
+  #[tokio::test]
+  async fn the_pin_wins_and_the_entry_is_suspect() {
+    let ctx = project("^19.0.0").run().await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(DiffersToPin), "react", "pkg-a", "^17.0.0", "18.0.0"),
+      entry(InstanceState::suspect(RefuseToPinReadOnly), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_is_the_pin_is_valid() {
+    let ctx = project("18.0.0").run().await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(DiffersToPin), "react", "pkg-a", "^17.0.0", "18.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "18.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  #[should_panic(expected = "InvalidSeverityKey")]
+  async fn refuse_to_pin_read_only_cannot_be_configured() {
+    let _ctx = TestBuilder::new()
+      .with_package(json!({"name": "package-a", "version": "1.0.0"}))
+      .with_version_group(json!({"dependencies": ["foo"], "pinVersion": "1.0.0", "severity": {"RefuseToPinReadOnly": "fix"}}))
+      .run()
+      .await;
+  }
+}

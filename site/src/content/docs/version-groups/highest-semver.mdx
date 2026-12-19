@@ -76,7 +76,10 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 - [SatisfiesHighestOrLowestSemver](STATUS_SATISFIES_HIGHEST_OR_LOWEST_SEMVER)
 - [IsIdenticalToLocal](STATUS_IS_IDENTICAL_TO_LOCAL)
 - [SatisfiesLocal](STATUS_SATISFIES_LOCAL)
+- [IsIdenticalToReadOnly](STATUS_IS_IDENTICAL_TO_READ_ONLY)
+- [SatisfiesReadOnly](STATUS_SATISFIES_READ_ONLY)
 - [IsLocalAndValid](STATUS_IS_LOCAL_AND_VALID)
+- [IsReadOnlyAndValid](STATUS_IS_READ_ONLY_AND_VALID)
 - [IsNonSemverButIdentical](STATUS_IS_NON_SEMVER_BUT_IDENTICAL)
 - [IsCatalog](STATUS_IS_CATALOG)
 - [IsCatalogDefinition](STATUS_IS_CATALOG_DEFINITION)
@@ -89,6 +92,7 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 
 - [DiffersToHighestOrLowestSemver](STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER)
 - [DiffersToLocal](STATUS_DIFFERS_TO_LOCAL)
+- [DiffersToReadOnly](STATUS_DIFFERS_TO_READ_ONLY)
 - [DiffersToCatalog](STATUS_DIFFERS_TO_CATALOG)
 - [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG)
 - [DiffersToNpmRegistry](STATUS_DIFFERS_TO_NPM_REGISTRY)
@@ -101,11 +105,16 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 - [DiffersToCatalogAndCatalogsDisagree](STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE)
 - [MissingFromCatalogAndNonSemverMismatch](STATUS_MISSING_FROM_CATALOG_AND_NON_SEMVER_MISMATCH)
 - [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE)
+- [ReadOnlyMismatch](STATUS_READ_ONLY_MISMATCH)
+- [ReadOnlyDiffersToLocal](STATUS_READ_ONLY_DIFFERS_TO_LOCAL)
+- [MissingFromReadOnlyCatalog](STATUS_MISSING_FROM_READ_ONLY_CATALOG)
 
 ### Suspect
 
 - [InvalidLocalVersion](STATUS_INVALID_LOCAL_VERSION)
 - [DependsOnMissingCatalogDefinition](STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION)
+- [DependsOnUninstalledCatalog](STATUS_DEPENDS_ON_UNINSTALLED_CATALOG)
+- [DependsOnStaleReadOnlyEntry](STATUS_DEPENDS_ON_STALE_READ_ONLY_ENTRY)
 
 ### Conflict
 
@@ -113,3 +122,5 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 - [MismatchConflictsWithHighestOrLowestSemver](STATUS_MISMATCH_CONFLICTS_WITH_HIGHEST_OR_LOWEST_SEMVER)
 - [MatchConflictsWithLocal](STATUS_MATCH_CONFLICTS_WITH_LOCAL)
 - [MismatchConflictsWithLocal](STATUS_MISMATCH_CONFLICTS_WITH_LOCAL)
+- [MatchConflictsWithReadOnly](STATUS_MATCH_CONFLICTS_WITH_READ_ONLY)
+- [MismatchConflictsWithReadOnly](STATUS_MISMATCH_CONFLICTS_WITH_READ_ONLY)

@@ -1410,3 +1410,84 @@ mod severity {
       .await;
   }
 }
+
+/// An entry of a catalog owned by a config dependency is never changed, so
+/// it cannot be snapped
+mod read_only_entries {
+  use {
+    super::*,
+    crate::test::read_only::{POLICY, consumer, entry, local, package},
+  };
+
+  fn project(entry_specifier: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+      .with_packages(vec![
+        package("leader", json!({"react": "^18.0.0"})),
+        package("follower", json!({"react": "^17.0.0"})),
+      ])
+      .with_version_group(json!({
+        "dependencies": ["react"],
+        "packages": ["follower", POLICY],
+        "snapTo": ["leader"]
+      }))
+  }
+
+  #[tokio::test]
+  async fn the_consumer_is_still_snapped_and_an_entry_which_differs_is_suspect() {
+    let ctx = project("^19.0.0").run().await;
+    expect(&ctx).to_have_instances(vec![
+      local("leader"),
+      local("follower"),
+      consumer(
+        InstanceState::valid(IsHighestOrLowestSemver),
+        "react",
+        "leader",
+        "^18.0.0",
+        "^18.0.0",
+      ),
+      consumer(
+        InstanceState::fixable(DiffersToSnapTarget),
+        "react",
+        "follower",
+        "^17.0.0",
+        "^18.0.0",
+      ),
+      entry(InstanceState::suspect(RefuseToSnapReadOnly), "react", POLICY, "shared", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_is_the_snap_target_is_valid() {
+    let ctx = project("^18.0.0").run().await;
+    expect(&ctx).to_have_instances(vec![
+      local("leader"),
+      local("follower"),
+      consumer(
+        InstanceState::valid(IsHighestOrLowestSemver),
+        "react",
+        "leader",
+        "^18.0.0",
+        "^18.0.0",
+      ),
+      consumer(
+        InstanceState::fixable(DiffersToSnapTarget),
+        "react",
+        "follower",
+        "^17.0.0",
+        "^18.0.0",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^18.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  #[should_panic(expected = "InvalidSeverityKey")]
+  async fn refuse_to_snap_read_only_cannot_be_configured() {
+    let _ctx = TestBuilder::new()
+      .with_package(json!({"name": "package-a", "version": "1.0.0"}))
+      .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["package-a"], "severity": {"RefuseToSnapReadOnly": "fix"}}))
+      .run()
+      .await;
+  }
+}

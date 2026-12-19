@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, L1, L2, L3, L4, highest_eligible_for, sort_updates_desc},
+  super::{Dependencies, L1, L2, L3, L4, highest_eligible_for, read_only, sort_updates_desc},
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, ValidInstance},
@@ -34,6 +34,9 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
 
 fn visit_instance(instance: &Instance, ctx: &Context, is_updating: bool, sorted_desc: Option<&[Rc<Specifier>]>) {
   debug!("{L2}visit instance '{}' ({:?})", instance.id, instance.descriptor.specifier);
+  if instance.is_read_only {
+    return read_only::mark_entry_valid(instance, 3);
+  }
   let can_update = is_updating && !instance.is_local_instance && !instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref());
   if can_update && marked_by_update_policy(instance, ctx, sorted_desc) {
     return;

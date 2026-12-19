@@ -11,7 +11,6 @@ use {
     specifier::Specifier,
   },
   log::debug,
-  node_semver::Version,
   std::{cell::RefCell, cmp::Ordering, rc::Rc},
 };
 
@@ -50,10 +49,19 @@ impl DependencyCore {
     self.instances.iter().any(|idx| arena[idx.0].descriptor.is_local_dependency)
   }
 
+  /// Does a catalog owned by a config dependency define this dependency?
+  fn has_read_only_entry(&self, arena: &[Instance]) -> bool {
+    self.instances.iter().any(|idx| arena[idx.0].is_read_only)
+  }
+
   pub fn get_update_url(&self, arena: &[Instance], filters: Option<&GroupSelector>) -> Option<UpdateName> {
     if self.has_local_dependency(arena) {
       let internal_name = &self.internal_name;
       debug!("'{internal_name}' includes a local package, skipping registry request");
+      None
+    } else if self.has_read_only_entry(arena) {
+      let internal_name = &self.internal_name;
+      debug!("'{internal_name}' has a read-only entry, skipping registry request");
       None
     } else if self.internal_name_is_supported() {
       self
@@ -102,45 +110,16 @@ impl DependencyCore {
   }
 
   pub fn every_specifier_is_already_identical(&self, arena: &[Instance]) -> bool {
-    if let Some(first_actual) = self.peers(arena).next().map(|instance| &instance.descriptor.specifier) {
-      self.peers(arena).all(|instance| {
-        Rc::ptr_eq(&instance.descriptor.specifier, first_actual) || instance.descriptor.specifier.get_raw() == first_actual.get_raw()
-      })
-    } else {
-      false
-    }
+    let specifiers: Vec<Rc<Specifier>> = self
+      .peers(arena)
+      .map(|instance| Rc::clone(&instance.descriptor.specifier))
+      .collect();
+    all_identical(&specifiers)
   }
 
   /// Does any instance use the `catalog:` protocol?
   pub fn uses_catalog_protocol(&self, arena: &[Instance]) -> bool {
     self.peers(arena).any(|instance| instance.descriptor.specifier.is_catalog())
-  }
-
-  /// Does any instance have a specifier with a semver version in it?
-  pub fn any_has_semver(&self, arena: &[Instance]) -> bool {
-    self.peers(arena).any(|instance| semver_of(instance).is_some())
-  }
-
-  /// Does every instance have a semver version, all with the same major
-  /// number? Semver ranges are not taken into account.
-  pub fn all_share_major(&self, arena: &[Instance]) -> bool {
-    self.all_versions_agree(arena, |a, b| a.major == b.major)
-  }
-
-  /// Does every instance have a semver version, all with the same major and
-  /// minor numbers? Semver ranges are not taken into account.
-  pub fn all_share_minor(&self, arena: &[Instance]) -> bool {
-    self.all_versions_agree(arena, |a, b| a.major == b.major && a.minor == b.minor)
-  }
-
-  /// Does every instance have a semver version which `agrees` with that of
-  /// the first? Not so for a dependency with no instances.
-  fn all_versions_agree(&self, arena: &[Instance], agrees: impl Fn(&Version, &Version) -> bool) -> bool {
-    let mut versions = self.peers(arena).map(semver_of);
-    match versions.next() {
-      Some(Some(first)) => versions.all(|version| version.is_some_and(|version| agrees(&first, &version))),
-      _ => false,
-    }
   }
 
   /// The instances whose versions are kept the same as each other's: all
@@ -262,9 +241,11 @@ impl DependencyCore {
   }
 }
 
-/// The semver version in the specifier of an instance, if it has one.
-fn semver_of(instance: &Instance) -> Option<Rc<Version>> {
-  instance.descriptor.specifier.get_node_version()
+/// Are there specifiers, all with the same raw value?
+pub(super) fn all_identical(specifiers: &[Rc<Specifier>]) -> bool {
+  specifiers
+    .split_first()
+    .is_some_and(|(first, others)| others.iter().all(|other| other.get_raw() == first.get_raw()))
 }
 
 #[cfg(test)]
