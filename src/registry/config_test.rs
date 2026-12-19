@@ -1,8 +1,9 @@
 use {
   crate::{
+    config_warning::ConfigWarning,
     disk::{DiskIo, DiskIoError, File, NodeJsError, PackageManager, YamlFile, YarnFlavour},
     env::Env,
-    registry::config::{Auth, AuthEntry, ConfigWarning, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
+    registry::config::{Auth, AuthEntry, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
     test::mock_disk::MockDiskIo,
   },
   base64::{Engine, engine::general_purpose::STANDARD},
@@ -3133,6 +3134,14 @@ impl DiskIo for ProjectCwdDisk<'_> {
 
   fn read_bytes(&self, filepath: &Path) -> Option<Result<Vec<u8>, DiskIoError>> {
     self.0.read_bytes(&self.resolve(filepath))
+  }
+
+  fn is_file(&self, _: &Path) -> bool {
+    unimplemented!()
+  }
+
+  fn canonicalize(&self, _: &Path) -> std::io::Result<PathBuf> {
+    unimplemented!()
   }
 
   fn exec_node_command(&self, _: &Path, _: &[&str]) -> Result<String, NodeJsError> {

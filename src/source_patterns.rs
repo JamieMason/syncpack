@@ -94,6 +94,7 @@ fn get_pnpm_patterns(disk: &Disk) -> Option<Vec<String>> {
   disk
     .pnpm_workspace
     .as_ref()?
+    .root()
     .contents
     .get("packages")
     .and_then(|v| v.as_sequence())

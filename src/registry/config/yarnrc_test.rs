@@ -1,7 +1,8 @@
 use crate::{
+  config_warning::ConfigWarning,
   env::Env,
   registry::config::{
-    ConfigWarning, RegistryConfig, RequestError,
+    RegistryConfig, RequestError,
     config_test::{BERRY_MARKER, env, sent, withheld_warning},
     yarnrc::{derive as derive_with_trust, expand},
   },

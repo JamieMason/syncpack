@@ -1,0 +1,965 @@
+use {
+  crate::{
+    disk::{Disk, DiskIoError, DiskLoadError, PnpmFileId, PnpmWorkspace, PnpmWorkspaceError},
+    errors::SyncpackError,
+    test::{builder::TestBuilder, log_capture::capture, mock_disk::MockDiskIo, mock_tui::MockTui},
+  },
+  log::Level,
+  serde_json::json,
+  std::path::PathBuf,
+};
+
+const INVALID_INCLUDE: &str = "ERR_PNPM_INVALID_WORKSPACE_INCLUDE";
+const INVALID_ENTRY: &str = "ERR_PNPM_INVALID_CONFIG_DEPENDENCY_ENTRY";
+const DUPLICATE: &str = "ERR_PNPM_DUPLICATE_SETTING";
+const NOT_DELEGATED: &str = "ERR_PNPM_SETTING_NOT_DELEGATED";
+
+const POLICY_ROOT: &str =
+  "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [minimumReleaseAge, trustPolicy, catalogs.shared]\n";
+const POLICY_DIR: &str = "node_modules/.pnpm-config/@acme/policy";
+const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
+const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
+
+fn mock(files: &[(&str, &str)]) -> MockDiskIo {
+  let mut io = MockDiskIo::new();
+  for (path, contents) in files {
+    io.add_file(path, contents.to_string());
+  }
+  io
+}
+
+fn load(io: &MockDiskIo) -> Result<Disk, DiskLoadError> {
+  Disk::from_workspace(io, io.root())
+}
+
+fn load_ok(files: &[(&str, &str)]) -> Disk {
+  load(&mock(files)).unwrap_or_else(|error| panic!("expected the workspace to load: {error:?}"))
+}
+
+fn error_of(result: Result<Disk, DiskLoadError>) -> PnpmWorkspaceError {
+  match result {
+    Err(DiskLoadError::PnpmWorkspace(error)) => error,
+    other => panic!("expected a PnpmWorkspaceError, got {other:?}"),
+  }
+}
+
+fn load_error(files: &[(&str, &str)]) -> PnpmWorkspaceError {
+  error_of(load(&mock(files)))
+}
+
+fn workspace(disk: &Disk) -> &PnpmWorkspace {
+  disk.pnpm_workspace.as_ref().expect("pnpm-workspace.yaml is loaded")
+}
+
+fn path(relative: &str) -> PathBuf {
+  MockDiskIo::new().root().join(relative)
+}
+
+fn owner(disk: &Disk, slot: &str) -> Option<PnpmFileId> {
+  workspace(disk).owner(slot)
+}
+
+/// The path of the file which owns `slot`, whichever id it has
+fn owner_path(disk: &Disk, slot: &str) -> Option<PathBuf> {
+  let id = owner(disk, slot)?;
+  workspace(disk).file(id).map(|file| file.filepath.clone())
+}
+
+fn is_empty_mapping(file: &crate::disk::YamlFile) -> bool {
+  file.contents.as_mapping().is_some_and(|mapping| mapping.is_empty())
+}
+
+// -- loading ----------------------------------------------------------------
+
+#[test]
+fn a_root_without_include_has_no_included_files_and_is_unchanged() {
+  let text = "packages:\n  - 'pkgs/*'\n# a comment\ncatalog:\n  react: ^19.0.0\n";
+  let disk = load_ok(&[("pnpm-workspace.yaml", text)]);
+  let workspace = workspace(&disk);
+  assert!(workspace.file(PnpmFileId::Local(0)).is_none());
+  assert!(workspace.file(PnpmFileId::ConfigDep(0)).is_none());
+  assert!(workspace.unavailable_packages().is_empty());
+  let root = workspace.root();
+  assert_eq!(root.raw, text);
+  assert!(!root.dirty);
+}
+
+#[test]
+fn an_included_local_file_is_loaded_and_owns_what_it_is_delegated() {
+  let disk = load_ok(&[
+    (
+      "pnpm-workspace.yaml",
+      "include:\n  ./config/catalog.yaml: [catalog]\nnodeLinker: hoisted\n",
+    ),
+    ("config/catalog.yaml", "catalog:\n  react: ^19.0.0\n"),
+  ]);
+  let includes = workspace(&disk);
+  let file = includes.file(PnpmFileId::Local(0)).expect("the first local file is loaded");
+  assert_eq!(file.filepath, path("config/catalog.yaml"));
+  assert_eq!(file.contents["catalog"]["react"].as_str(), Some("^19.0.0"));
+  assert_eq!(includes.owner("catalog"), Some(PnpmFileId::Local(0)));
+  assert_eq!(includes.owner("catalogs.default"), Some(PnpmFileId::Local(0)));
+  assert_eq!(includes.owner("nodeLinker"), Some(PnpmFileId::Root));
+  assert_eq!(includes.file(PnpmFileId::Root).unwrap().filepath, includes.root().filepath);
+}
+
+#[test]
+fn local_files_are_numbered_in_the_order_include_lists_them() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./b.yaml: [nodeLinker]\n  ./a.yaml: [catalog]\n"),
+    ("a.yaml", "catalog:\n  a: 1.0.0\n"),
+    ("b.yaml", "nodeLinker: hoisted\n"),
+  ]);
+  assert_eq!(workspace(&disk).file(PnpmFileId::Local(0)).unwrap().filepath, path("b.yaml"));
+  assert_eq!(workspace(&disk).file(PnpmFileId::Local(1)).unwrap().filepath, path("a.yaml"));
+  assert!(workspace(&disk).file(PnpmFileId::Local(2)).is_none());
+}
+
+#[test]
+fn empty_and_comment_only_included_files_are_empty_settings() {
+  for (label, text) in [("empty", ""), ("comment only", "# no catalog settings yet\n")] {
+    let disk = load_ok(&[
+      ("pnpm-workspace.yaml", "include:\n  ./catalog.yaml: [catalog]\n"),
+      ("catalog.yaml", text),
+    ]);
+    let file = workspace(&disk)
+      .file(PnpmFileId::Local(0))
+      .unwrap_or_else(|| panic!("{label}: not loaded"));
+    assert!(is_empty_mapping(file), "{label}");
+    assert_eq!(owner(&disk, "catalog"), Some(PnpmFileId::Local(0)), "{label}");
+  }
+}
+
+#[test]
+fn files_which_include_does_not_list_are_not_read() {
+  let mut io = mock(&[
+    ("pnpm-workspace.yaml", "include:\n  ./config/catalog.yaml: [catalog]\n"),
+    ("config/catalog.yaml", ""),
+    ("config/security.yaml", "minimumReleaseAge: 0\n"),
+  ]);
+  io.fail_read_at("config/security.yaml");
+  assert!(load(&io).is_ok());
+}
+
+#[test]
+fn a_delegated_setting_is_owned_even_when_the_file_omits_it() {
+  let disk = load_ok(&[
+    (
+      "pnpm-workspace.yaml",
+      "include:\n  ./deploy.yaml: [nodeLinker, injectWorkspacePackages]\n",
+    ),
+    ("deploy.yaml", ""),
+  ]);
+  assert_eq!(owner(&disk, "nodeLinker"), Some(PnpmFileId::Local(0)));
+  assert_eq!(owner(&disk, "injectWorkspacePackages"), Some(PnpmFileId::Local(0)));
+  assert_eq!(owner(&disk, "minimumReleaseAge"), None);
+}
+
+#[test]
+fn an_unrestricted_file_owns_only_what_it_defines() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./security.yaml: '*'\nnodeLinker: hoisted\n"),
+    ("security.yaml", "minimumReleaseAge: null\n"),
+  ]);
+  assert_eq!(owner(&disk, "minimumReleaseAge"), Some(PnpmFileId::Local(0)));
+  assert_eq!(owner(&disk, "nodeLinker"), Some(PnpmFileId::Root));
+  assert_eq!(owner(&disk, "trustPolicy"), None);
+}
+
+#[test]
+fn delegating_catalogs_owns_catalogs_which_are_defined_later() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./catalogs.yaml: [catalogs]\n"),
+    ("catalogs.yaml", "catalogs:\n  brand-new:\n    a: 1.0.0\n"),
+  ]);
+  assert_eq!(owner(&disk, "catalogs.brand-new"), Some(PnpmFileId::Local(0)));
+  assert_eq!(owner(&disk, "catalogs.another"), Some(PnpmFileId::Local(0)));
+}
+
+#[test]
+fn named_catalogs_can_be_split_across_files() {
+  let disk = load_ok(&[
+    (
+      "pnpm-workspace.yaml",
+      "include:\n  ./catalog.yaml: [catalog]\n  ./legacy.yaml: [catalogs.react18]\ncatalogs:\n  tools:\n    tsx: ^4.0.0\n",
+    ),
+    ("catalog.yaml", "catalog:\n  react: ^19.0.0\n"),
+    ("legacy.yaml", "catalogs:\n  react18:\n    react: ^18.3.1\n"),
+  ]);
+  assert_eq!(owner(&disk, "catalog"), Some(PnpmFileId::Local(0)));
+  assert_eq!(owner(&disk, "catalogs.react18"), Some(PnpmFileId::Local(1)));
+  assert_eq!(owner(&disk, "catalogs.tools"), Some(PnpmFileId::Root));
+}
+
+#[test]
+fn aliases_of_a_setting_share_an_owner() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./net.yaml: [httpsProxy]\n"),
+    ("net.yaml", "proxy: http://proxy.test\n"),
+  ]);
+  assert_eq!(owner(&disk, "httpsProxy"), Some(PnpmFileId::Local(0)));
+  assert_eq!(owner(&disk, "proxy"), Some(PnpmFileId::Local(0)));
+}
+
+#[test]
+fn include_order_does_not_change_who_owns_what() {
+  let files = [("a.yaml", "nodeLinker: hoisted\n"), ("b.yaml", "minimumReleaseAge: 10\n")];
+  let forward = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [nodeLinker]\n  ./b.yaml: '*'\n"),
+    files[0],
+    files[1],
+  ]);
+  let backward = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./b.yaml: '*'\n  ./a.yaml: [nodeLinker]\n"),
+    files[0],
+    files[1],
+  ]);
+  for slot in ["nodeLinker", "minimumReleaseAge"] {
+    assert_eq!(owner_path(&forward, slot), owner_path(&backward, slot), "{slot}");
+    assert!(owner_path(&forward, slot).is_some(), "{slot}");
+  }
+}
+
+#[test]
+fn a_byte_order_mark_in_an_included_file_is_kept() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./catalog.yaml: [catalog]\n"),
+    ("catalog.yaml", "\u{feff}catalog:\n  react: ^19.0.0\n"),
+  ]);
+  let file = workspace(&disk).file(PnpmFileId::Local(0)).unwrap();
+  assert!(file.raw.starts_with('\u{feff}'));
+  assert_eq!(file.contents["catalog"]["react"].as_str(), Some("^19.0.0"));
+}
+
+#[test]
+fn an_included_file_may_use_merge_keys_and_non_string_keys() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"),
+    (
+      "a.yaml",
+      "defaults: &defaults\n  nodeLinker: hoisted\ncatalogs:\n  2024:\n    react: '1'\n",
+    ),
+  ]);
+  assert_eq!(owner(&disk, "catalogs.2024"), Some(PnpmFileId::Local(0)));
+}
+
+#[test]
+fn an_included_file_which_defines_a_setting_through_a_merge_key_owns_it() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"),
+    ("a.yaml", "defaults: &defaults\n  minimumReleaseAge: 0\n<<: *defaults\n"),
+  ]);
+  assert_eq!(owner(&disk, "minimumReleaseAge"), Some(PnpmFileId::Local(0)));
+}
+
+#[test]
+fn include_is_not_read_for_a_project_which_is_not_a_pnpm_project() {
+  let mut io = mock(&[("pnpm-workspace.yaml", "include:\n  ./missing.yaml: '*'\n")]);
+  io.add_file("package.json", json!({ "packageManager": "yarn@4.0.0" }).to_string());
+  let disk = load(&io).expect("an unread workspace file cannot fail the load");
+  assert!(disk.pnpm_workspace.is_none());
+}
+
+// -- config dependencies ----------------------------------------------------
+
+#[test]
+fn an_installed_config_dependency_is_loaded_and_owns_what_it_is_delegated() {
+  let disk = load_ok(&[
+    (
+      "pnpm-workspace.yaml",
+      "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog, minimumReleaseAge]\n",
+    ),
+    (POLICY_MANIFEST, r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#),
+    (POLICY_CONFIG, "minimumReleaseAge: 1440\ncatalog:\n  react: ^19.0.0\n"),
+  ]);
+  let includes = workspace(&disk);
+  let file = includes.file(PnpmFileId::ConfigDep(0)).expect("the config entry is loaded");
+  assert_eq!(file.filepath, path(POLICY_CONFIG));
+  assert_eq!(file.contents["catalog"]["react"].as_str(), Some("^19.0.0"));
+  assert_eq!(includes.owner("catalog"), Some(PnpmFileId::ConfigDep(0)));
+  assert_eq!(includes.owner("minimumReleaseAge"), Some(PnpmFileId::ConfigDep(0)));
+  assert!(includes.unavailable_packages().is_empty());
+}
+
+#[test]
+fn a_config_dependency_which_is_not_installed_is_recorded_and_keeps_its_settings() {
+  let disk = load_ok(&[("pnpm-workspace.yaml", POLICY_ROOT)]);
+  let includes = workspace(&disk);
+  assert_eq!(includes.unavailable_packages(), ["@acme/policy"]);
+  assert!(includes.file(PnpmFileId::ConfigDep(0)).is_none());
+  assert_eq!(includes.owner("trustPolicy"), Some(PnpmFileId::ConfigDep(0)));
+  assert_eq!(includes.owner("catalogs.shared"), Some(PnpmFileId::ConfigDep(0)));
+}
+
+#[test]
+fn a_config_dependency_may_be_declared_by_an_included_file() {
+  let disk = load_ok(&[
+    (
+      "pnpm-workspace.yaml",
+      "include:\n  ./trusted.yaml: '*'\n  policy: [minimumReleaseAge]\n",
+    ),
+    ("trusted.yaml", "configDependencies:\n  policy: 1.0.0\n"),
+  ]);
+  assert_eq!(workspace(&disk).unavailable_packages(), ["policy"]);
+}
+
+#[test]
+fn a_config_dependency_entry_which_is_a_symlink_inside_the_package_is_followed() {
+  let mut io = mock(&[
+    ("pnpm-workspace.yaml", POLICY_ROOT),
+    (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+    (
+      "node_modules/.pnpm-config/@acme/policy/real/settings.yaml",
+      "minimumReleaseAge: 5\n",
+    ),
+  ]);
+  io.add_symlink(POLICY_CONFIG, "node_modules/.pnpm-config/@acme/policy/real/settings.yaml");
+  let disk = load(&io).expect("a link which stays inside the package is fine");
+  assert_eq!(owner(&disk, "minimumReleaseAge"), Some(PnpmFileId::ConfigDep(0)));
+}
+
+// -- failures: the include index, sources and delegations -------------------
+
+type Check = fn(&PnpmWorkspaceError) -> bool;
+
+/// Label, files, which variant, its code, and what the message must name
+type Case = (
+  &'static str,
+  &'static [(&'static str, &'static str)],
+  Check,
+  &'static str,
+  &'static [&'static str],
+);
+
+fn assert_fails(cases: &[Case]) {
+  for (label, files, is_variant, code, mentions) in cases {
+    let error = load_error(files);
+    assert!(is_variant(&error), "{label}: wrong variant {error:?}");
+    assert_eq!(error.code(), *code, "{label}");
+    let message = error.to_string();
+    assert!(message.contains(code), "{label}: the message names no code: {message}");
+    for mention in *mentions {
+      assert!(
+        message.contains(mention),
+        "{label}: the message does not name {mention:?}: {message}"
+      );
+    }
+  }
+}
+
+#[test]
+fn an_include_which_cannot_be_read_as_sources_is_rejected() {
+  #[rustfmt::skip]
+  let cases: &[Case] = &[
+    ("a list", &[("pnpm-workspace.yaml", "include: ['./a.yaml']\n")],
+      |e| matches!(e, PnpmWorkspaceError::IndexNotAMapping), INVALID_INCLUDE, &["include"]),
+    ("a null", &[("pnpm-workspace.yaml", "include:\n")],
+      |e| matches!(e, PnpmWorkspaceError::IndexNotAMapping), INVALID_INCLUDE, &["include"]),
+    ("a scalar", &[("pnpm-workspace.yaml", "include: ./a.yaml\n")],
+      |e| matches!(e, PnpmWorkspaceError::IndexNotAMapping), INVALID_INCLUDE, &["include"]),
+    ("a glob", &[("pnpm-workspace.yaml", "include:\n  ./config/*.yaml: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidLocalPath { .. }), INVALID_INCLUDE, &["./config/*.yaml"]),
+    ("a brace glob", &[("pnpm-workspace.yaml", "include:\n  ./config/{a,b}.yaml: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidLocalPath { .. }), INVALID_INCLUDE, &["./config/{a,b}.yaml"]),
+    ("a file which is not yaml", &[("pnpm-workspace.yaml", "include:\n  ./config.json: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidLocalPath { .. }), INVALID_INCLUDE, &["./config.json"]),
+    ("an absolute path", &[("pnpm-workspace.yaml", "include:\n  /etc/config.yaml: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidSource { .. }), INVALID_INCLUDE, &["/etc/config.yaml"]),
+    ("a url", &[("pnpm-workspace.yaml", "include:\n  https://example.test/a.yaml: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidSource { .. }), INVALID_INCLUDE, &["https://example.test/a.yaml"]),
+    ("a path without ./ which is not a package name", &[("pnpm-workspace.yaml", "include:\n  config/a.yaml: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidSource { .. }), INVALID_INCLUDE, &["config/a.yaml"]),
+    ("a backslash path", &[("pnpm-workspace.yaml", "include:\n  '.\\x.yaml': '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidSource { .. }), INVALID_INCLUDE, &["x.yaml"]),
+    ("a delegation which is not a list or a star", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: catalog\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidDelegation { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a delegation which is null", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml:\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidDelegation { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a delegated item which is not a string", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: [1]\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidDelegation { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a repeated selector", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalog, catalogs.default]\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::RepeatedSelector { .. }), INVALID_INCLUDE, &["./a.yaml", "catalogs.default"]),
+    ("a repeated alias", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: [proxy, httpsProxy]\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::RepeatedSelector { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a dotted selector", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: [auditConfig.ignoreGhsas]\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidSelector { .. }), INVALID_INCLUDE, &["./a.yaml", "auditConfig.ignoreGhsas"]),
+    ("an empty selector", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: ['']\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidSelector { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("the include selector", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: [include]\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidSelector { .. }), INVALID_INCLUDE, &["./a.yaml", "include"]),
+    ("a catalogs selector with no name", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: ['catalogs.']\n"), ("a.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidSelector { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a star for a package", &[("pnpm-workspace.yaml", "configDependencies:\n  policy: 1.0.0\ninclude:\n  policy: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::UnrestrictedPackage { .. }), INVALID_INCLUDE, &["policy"]),
+    ("an undeclared package", &[("pnpm-workspace.yaml", "include:\n  policy: [minimumReleaseAge]\n")],
+      |e| matches!(e, PnpmWorkspaceError::UndeclaredConfigDependency { .. }), INVALID_INCLUDE, &["policy", "configDependencies"]),
+    ("a forbidden package setting", &[("pnpm-workspace.yaml", "configDependencies:\n  policy: 1.0.0\ninclude:\n  policy: [pnpmfile]\n")],
+      |e| matches!(e, PnpmWorkspaceError::ForbiddenPackageSetting { .. }), INVALID_INCLUDE, &["policy", "pnpmfile"]),
+    ("a forbidden package setting by its alias", &[("pnpm-workspace.yaml", "configDependencies:\n  policy: 1.0.0\ninclude:\n  policy: [packages]\n")],
+      |e| matches!(e, PnpmWorkspaceError::ForbiddenPackageSetting { .. }), INVALID_INCLUDE, &["policy", "packages"]),
+  ];
+  assert_fails(cases);
+}
+
+// -- failures: reading and parsing an included file -------------------------
+
+#[test]
+fn an_included_file_which_cannot_be_read_or_parsed_is_rejected() {
+  #[rustfmt::skip]
+  let cases: &[Case] = &[
+    ("a missing file", &[("pnpm-workspace.yaml", "include:\n  ./missing.yaml: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::ReadFragment { .. }), INVALID_INCLUDE, &["./missing.yaml"]),
+    ("a directory", &[("pnpm-workspace.yaml", "include:\n  ./dir.yaml: '*'\n"), ("dir.yaml/file", "")],
+      |e| matches!(e, PnpmWorkspaceError::NotAFile { .. }), INVALID_INCLUDE, &["./dir.yaml"]),
+    ("invalid yaml", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"), ("a.yaml", "a: [\n")],
+      |e| matches!(e, PnpmWorkspaceError::ParseFragment { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a duplicate key", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"), ("a.yaml", "a: 1\na: 2\n")],
+      |e| matches!(e, PnpmWorkspaceError::ParseFragment { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a catalogs value which is not a mapping", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"), ("a.yaml", "catalogs: [react]\n")],
+      |e| matches!(e, PnpmWorkspaceError::ParseFragment { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a list", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"), ("a.yaml", "- a\n- b\n")],
+      |e| matches!(e, PnpmWorkspaceError::FragmentNotAMapping { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a scalar", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"), ("a.yaml", "just text\n")],
+      |e| matches!(e, PnpmWorkspaceError::FragmentNotAMapping { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("a nested include", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"), ("a.yaml", "include: {}\n")],
+      |e| matches!(e, PnpmWorkspaceError::NestedInclude { .. }), INVALID_INCLUDE, &["./a.yaml"]),
+    ("the root itself", &[("pnpm-workspace.yaml", "include:\n  ./pnpm-workspace.yaml: '*'\n")],
+      |e| matches!(e, PnpmWorkspaceError::IncludesRoot { .. }), INVALID_INCLUDE, &["./pnpm-workspace.yaml"]),
+    ("the root by another path", &[("pnpm-workspace.yaml", "include:\n  ./config/../pnpm-workspace.yaml: '*'\n"), ("config/.keep", "")],
+      |e| matches!(e, PnpmWorkspaceError::IncludesRoot { .. }), INVALID_INCLUDE, &["pnpm-workspace.yaml"]),
+    ("the same file under two paths", &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n  ./b/../a.yaml: [catalog]\n"), ("a.yaml", ""), ("b/.keep", "")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSource { .. }), INVALID_INCLUDE, &["./a.yaml", "./b/../a.yaml"]),
+  ];
+  assert_fails(cases);
+}
+
+#[test]
+fn an_included_file_which_is_not_utf8_is_rejected() {
+  let mut io = mock(&[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n")]);
+  io.add_bytes("a.yaml", &[0xff, 0xfe, 0x00, 0x80]);
+  let error = error_of(load(&io));
+  assert!(matches!(error, PnpmWorkspaceError::ReadFragment { .. }), "{error:?}");
+  assert!(error.to_string().contains("./a.yaml"));
+}
+
+#[test]
+fn an_included_file_which_cannot_be_read_is_rejected() {
+  let mut io = mock(&[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"), ("a.yaml", "")]);
+  io.fail_read_at("a.yaml");
+  let error = error_of(load(&io));
+  assert!(matches!(error, PnpmWorkspaceError::ReadFragment { .. }), "{error:?}");
+}
+
+#[test]
+fn the_root_included_through_a_symlink_is_rejected() {
+  let mut io = mock(&[("pnpm-workspace.yaml", "include:\n  ./link.yaml: '*'\n")]);
+  io.add_symlink("link.yaml", "pnpm-workspace.yaml");
+  let error = error_of(load(&io));
+  assert!(matches!(error, PnpmWorkspaceError::IncludesRoot { .. }), "{error:?}");
+}
+
+#[test]
+fn one_file_included_under_a_symlink_and_its_target_is_rejected() {
+  let mut io = mock(&[
+    ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n  ./b.yaml: [catalog]\n"),
+    ("a.yaml", ""),
+  ]);
+  io.add_symlink("b.yaml", "a.yaml");
+  let error = error_of(load(&io));
+  assert!(matches!(error, PnpmWorkspaceError::DuplicateSource { .. }), "{error:?}");
+}
+
+#[test]
+fn the_error_for_a_bad_included_file_does_not_quote_its_content() {
+  for (label, text) in [
+    ("unparseable", "token: \"secret-token-4c8e\n  - ["),
+    ("not a mapping", "secret-token-4c8e\n"),
+    ("a nested include", "include: secret-token-4c8e\n"),
+  ] {
+    let error = load_error(&[("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"), ("a.yaml", text)]);
+    assert!(!error.to_string().contains("secret-token-4c8e"), "{label}: {error}");
+    assert!(!format!("{error:?}").contains("secret-token-4c8e"), "{label}: {error:?}");
+  }
+}
+
+// -- failures: config dependencies ------------------------------------------
+
+#[test]
+fn a_config_dependency_which_cannot_be_read_is_rejected() {
+  #[rustfmt::skip]
+  let cases: &[Case] = &[
+    ("a package.json which is not json", &[("pnpm-workspace.yaml", POLICY_ROOT), (POLICY_MANIFEST, "{ nope")],
+      |e| matches!(e, PnpmWorkspaceError::ReadPackage { .. }), INVALID_ENTRY, &["@acme/policy"]),
+    ("no pnpm.config", &[("pnpm-workspace.yaml", POLICY_ROOT), (POLICY_MANIFEST, r#"{"name":"@acme/policy"}"#)],
+      |e| matches!(e, PnpmWorkspaceError::MissingPackageEntry { .. }), INVALID_ENTRY, &["@acme/policy", "pnpm.config"]),
+    ("a pnpm.config which is not a string", &[("pnpm-workspace.yaml", POLICY_ROOT), (POLICY_MANIFEST, r#"{"pnpm":{"config":7}}"#)],
+      |e| matches!(e, PnpmWorkspaceError::MissingPackageEntry { .. }), INVALID_ENTRY, &["@acme/policy"]),
+    ("an entry which is not yaml", &[("pnpm-workspace.yaml", POLICY_ROOT), (POLICY_MANIFEST, r#"{"pnpm":{"config":"./pnpmfile.mjs"}}"#)],
+      |e| matches!(e, PnpmWorkspaceError::InvalidPackageEntry { .. }), INVALID_ENTRY, &["@acme/policy", "./pnpmfile.mjs"]),
+    ("an absolute entry", &[("pnpm-workspace.yaml", POLICY_ROOT), (POLICY_MANIFEST, r#"{"pnpm":{"config":"/etc/config.yaml"}}"#)],
+      |e| matches!(e, PnpmWorkspaceError::InvalidPackageEntry { .. }), INVALID_ENTRY, &["@acme/policy", "/etc/config.yaml"]),
+    ("an entry with a colon", &[("pnpm-workspace.yaml", POLICY_ROOT), (POLICY_MANIFEST, r#"{"pnpm":{"config":"C:\\x.yaml"}}"#)],
+      |e| matches!(e, PnpmWorkspaceError::InvalidPackageEntry { .. }), INVALID_ENTRY, &["@acme/policy"]),
+    ("an entry which escapes the package", &[
+        ("pnpm-workspace.yaml", POLICY_ROOT),
+        (POLICY_MANIFEST, r#"{"pnpm":{"config":"../../x.yaml"}}"#),
+        ("node_modules/.pnpm-config/x.yaml", "minimumReleaseAge: 0\n")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidPackageEntry { .. }), INVALID_ENTRY, &["@acme/policy", "../../x.yaml"]),
+    ("an entry which is a directory", &[
+        ("pnpm-workspace.yaml", POLICY_ROOT),
+        (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+        ("node_modules/.pnpm-config/@acme/policy/config.yaml/file", "")],
+      |e| matches!(e, PnpmWorkspaceError::InvalidPackageEntry { .. }), INVALID_ENTRY, &["@acme/policy", "./config.yaml"]),
+    ("an entry file which is missing", &[("pnpm-workspace.yaml", POLICY_ROOT), (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#)],
+      |e| matches!(e, PnpmWorkspaceError::ReadPackage { .. }), INVALID_ENTRY, &["@acme/policy"]),
+    ("a nested include", &[
+        ("pnpm-workspace.yaml", POLICY_ROOT),
+        (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+        (POLICY_CONFIG, "include: {}\n")],
+      |e| matches!(e, PnpmWorkspaceError::NestedInclude { .. }), INVALID_INCLUDE, &["@acme/policy"]),
+    ("an entry which is not a mapping", &[
+        ("pnpm-workspace.yaml", POLICY_ROOT),
+        (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+        (POLICY_CONFIG, "- a\n")],
+      |e| matches!(e, PnpmWorkspaceError::FragmentNotAMapping { .. }), INVALID_INCLUDE, &["@acme/policy"]),
+    ("an entry which defines a setting it is not delegated", &[
+        ("pnpm-workspace.yaml", POLICY_ROOT),
+        (POLICY_MANIFEST, r#"{"pnpm":{"config":"config.yaml"}}"#),
+        (POLICY_CONFIG, "minimumReleaseAgeExclude: ['*']\n")],
+      |e| matches!(e, PnpmWorkspaceError::SettingNotDelegated { .. }), NOT_DELEGATED, &["@acme/policy", "minimumReleaseAgeExclude"]),
+  ];
+  assert_fails(cases);
+}
+
+#[test]
+fn text_a_config_dependency_chose_is_escaped_in_errors() {
+  let invalid_entry = load_error(&[
+    ("pnpm-workspace.yaml", POLICY_ROOT),
+    (POLICY_MANIFEST, r#"{"pnpm":{"config":"\n::error::x\u001b[2K"}}"#),
+  ]);
+  let undelegated_setting = load_error(&[
+    ("pnpm-workspace.yaml", POLICY_ROOT),
+    (POLICY_MANIFEST, r#"{"pnpm":{"config":"config.yaml"}}"#),
+    (POLICY_CONFIG, "\"a\\n::error::x\\e[2K\": 1\n"),
+  ]);
+  assert!(
+    matches!(invalid_entry, PnpmWorkspaceError::InvalidPackageEntry { .. }),
+    "{invalid_entry:?}"
+  );
+  assert!(
+    matches!(undelegated_setting, PnpmWorkspaceError::SettingNotDelegated { .. }),
+    "{undelegated_setting:?}"
+  );
+  for error in [invalid_entry, undelegated_setting] {
+    let message = error.to_string();
+    assert!(!message.chars().any(char::is_control), "{message:?}");
+    assert!(message.contains(r"\n::error::x\u{1b}[2K"), "{message:?}");
+  }
+}
+
+#[test]
+fn a_config_dependency_entry_symlinked_outside_the_package_is_rejected() {
+  let mut io = mock(&[
+    ("pnpm-workspace.yaml", POLICY_ROOT),
+    (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+    ("outside.yaml", "minimumReleaseAge: 0\n"),
+  ]);
+  io.add_symlink(POLICY_CONFIG, "outside.yaml");
+  let error = error_of(load(&io));
+  assert!(matches!(error, PnpmWorkspaceError::InvalidPackageEntry { .. }), "{error:?}");
+  assert_eq!(error.code(), INVALID_ENTRY);
+  assert!(error.to_string().contains("@acme/policy"));
+}
+
+#[test]
+fn a_config_dependency_directory_symlinked_outside_the_package_is_rejected() {
+  let mut io = mock(&[
+    ("pnpm-workspace.yaml", POLICY_ROOT),
+    (POLICY_MANIFEST, r#"{"pnpm":{"config":"./linked/config.yaml"}}"#),
+    ("elsewhere/config.yaml", "minimumReleaseAge: 0\n"),
+  ]);
+  io.add_symlink(&format!("{POLICY_DIR}/linked"), "elsewhere");
+  let error = error_of(load(&io));
+  assert!(matches!(error, PnpmWorkspaceError::InvalidPackageEntry { .. }), "{error:?}");
+}
+
+#[test]
+fn a_config_dependency_package_json_which_cannot_be_read_is_rejected() {
+  let mut io = mock(&[
+    ("pnpm-workspace.yaml", POLICY_ROOT),
+    (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+  ]);
+  io.fail_read_at(POLICY_MANIFEST);
+  let error = error_of(load(&io));
+  assert!(matches!(error, PnpmWorkspaceError::ReadPackage { .. }), "{error:?}");
+  assert_eq!(error.code(), INVALID_ENTRY);
+}
+
+// -- failures: ownership ----------------------------------------------------
+
+#[test]
+fn a_setting_with_more_than_one_owner_is_rejected() {
+  #[rustfmt::skip]
+  let cases: &[Case] = &[
+    ("the root defines a delegated setting", &[
+        ("pnpm-workspace.yaml", "include:\n  ./deploy.yaml: [nodeLinker]\nnodeLinker: hoisted\n"), ("deploy.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["nodeLinker"]),
+    ("an alias defined outside its owner", &[
+        ("pnpm-workspace.yaml", "include:\n  ./store.yaml: [virtualStoreType]\nenableGlobalVirtualStore: true\n"), ("store.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["virtualStoreType"]),
+    ("a star file defines a delegated setting", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [nodeLinker]\n  ./b.yaml: '*'\n"), ("a.yaml", ""), ("b.yaml", "nodeLinker: hoisted\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["nodeLinker"]),
+    ("a star file defines a setting a package owns", &[
+        ("pnpm-workspace.yaml", "configDependencies:\n  policy: 1.0.0\ninclude:\n  policy: [minimumReleaseAge]\n  ./security.yaml: '*'\n"),
+        ("security.yaml", "minimumReleaseAge: 0\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["minimumReleaseAge"]),
+    ("a setting in two star files", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n  ./b.yaml: '*'\n"), ("a.yaml", "nodeLinker: hoisted\n"), ("b.yaml", "nodeLinker: isolated\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["nodeLinker"]),
+    ("two lists which overlap", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [nodeLinker]\n  ./b.yaml: [nodeLinker]\n"), ("a.yaml", ""), ("b.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["nodeLinker"]),
+    ("catalogs overlapping a named catalog", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalogs]\n  ./b.yaml: [catalogs.foo]\n"), ("a.yaml", ""), ("b.yaml", "")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["catalogs.foo"]),
+    ("a named catalog in the root and a star file", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\ncatalogs:\n  foo:\n    a: 1.0.0\n"), ("a.yaml", "catalogs:\n  foo:\n    b: 1.0.0\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["catalogs.foo"]),
+    ("the default catalog in the root and a star file", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\ncatalog:\n  a: 1.0.0\n"), ("a.yaml", "catalog:\n  b: 1.0.0\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["catalog"]),
+    ("the default catalog under both spellings across files", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\ncatalog:\n  a: 1.0.0\n"), ("a.yaml", "catalogs:\n  default:\n    b: 1.0.0\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["catalog"]),
+    ("the default catalog under both spellings in two star files", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n  ./b.yaml: '*'\n"),
+        ("a.yaml", "catalog:\n  a: 1.0.0\n"), ("b.yaml", "catalogs:\n  default:\n    b: 1.0.0\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["catalog"]),
+    ("a package defines a setting a file owns", &[
+        ("pnpm-workspace.yaml", "configDependencies:\n  policy: 1.0.0\ninclude:\n  ./a.yaml: [minimumReleaseAge]\n  policy: [minimumReleaseAge, trustPolicy]\n"),
+        ("a.yaml", ""),
+        ("node_modules/.pnpm-config/policy/package.json", r#"{"pnpm":{"config":"config.yaml"}}"#),
+        ("node_modules/.pnpm-config/policy/config.yaml", "trustPolicy: strict\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["minimumReleaseAge"]),
+    ("a merge key defines a reserved setting", &[
+        ("pnpm-workspace.yaml", "include:\n  ./security.yaml: [minimumReleaseAge]\n  ./a.yaml: '*'\n"),
+        ("security.yaml", ""), ("a.yaml", "defaults: &defaults\n  minimumReleaseAge: 0\n<<: *defaults\n")],
+      |e| matches!(e, PnpmWorkspaceError::DuplicateSetting { .. }), DUPLICATE, &["minimumReleaseAge"]),
+  ];
+  assert_fails(cases);
+}
+
+#[test]
+fn a_setting_defined_outside_what_the_file_is_delegated_is_rejected() {
+  #[rustfmt::skip]
+  let cases: &[Case] = &[
+    ("a definition outside the list", &[
+        ("pnpm-workspace.yaml", "include:\n  ./catalog.yaml: [catalog]\n"), ("catalog.yaml", "minimumReleaseAgeExclude: ['*']\n")],
+      |e| matches!(e, PnpmWorkspaceError::SettingNotDelegated { .. }), NOT_DELEGATED, &["./catalog.yaml", "minimumReleaseAgeExclude"]),
+    ("an empty list", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: []\n"), ("a.yaml", "nodeLinker: hoisted\n")],
+      |e| matches!(e, PnpmWorkspaceError::SettingNotDelegated { .. }), NOT_DELEGATED, &["./a.yaml", "nodeLinker"]),
+    ("a named catalog outside the list", &[
+        ("pnpm-workspace.yaml", "include:\n  ./legacy.yaml: [catalogs.react18]\n"), ("legacy.yaml", "catalogs:\n  react17: {}\n")],
+      |e| matches!(e, PnpmWorkspaceError::SettingNotDelegated { .. }), NOT_DELEGATED, &["./legacy.yaml", "react17"]),
+    ("catalogs when only catalog is listed", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalog]\n"), ("a.yaml", "catalogs:\n  react18:\n    react: ^18.0.0\n")],
+      |e| matches!(e, PnpmWorkspaceError::SettingNotDelegated { .. }), NOT_DELEGATED, &["./a.yaml", "react18"]),
+    ("a numeric catalog name beside another listed catalog", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalogs.foo]\ncatalogs:\n  2024:\n    react: '1'\n"),
+        ("a.yaml", "catalogs:\n  2024:\n    react: '666'\n")],
+      |e| matches!(e, PnpmWorkspaceError::SettingNotDelegated { .. }), NOT_DELEGATED, &["./a.yaml", "2024"]),
+    ("a tagged catalogs value", &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: []\n"), ("a.yaml", "catalogs: !x\n  evil:\n    react: '666'\n")],
+      |e| matches!(e, PnpmWorkspaceError::SettingNotDelegated { .. }), NOT_DELEGATED, &["./a.yaml", "evil"]),
+  ];
+  assert_fails(cases);
+}
+
+#[test]
+fn a_nested_catalog_option_needs_its_own_delegation() {
+  for (option, slot, value) in [
+    ("unused", "catalogPrune", "prune"),
+    ("mode", "catalogMode", "strict"),
+    ("defaultSaveTarget", "saveCatalogName", "tools"),
+  ] {
+    let fragment = format!("catalog:\n  entries:\n    example: '1'\n  {option}: {value}\n");
+    let narrow = mock(&[
+      ("pnpm-workspace.yaml", "include:\n  ./catalog.yaml: [catalog]\n"),
+      ("catalog.yaml", &fragment),
+    ]);
+    match error_of(load(&narrow)) {
+      PnpmWorkspaceError::SettingNotDelegated { setting, spec } => {
+        assert_eq!(setting, slot);
+        assert!(spec.contains("./catalog.yaml"), "{spec}");
+      }
+      other => panic!("{option}: expected SettingNotDelegated, got {other:?}"),
+    }
+
+    let wide = mock(&[
+      (
+        "pnpm-workspace.yaml",
+        &format!("include:\n  ./catalog.yaml: [catalog, catalog.{option}]\n"),
+      ),
+      ("catalog.yaml", &fragment),
+    ]);
+    let disk = load(&wide).unwrap_or_else(|error| panic!("{option}: {error:?}"));
+    assert_eq!(owner(&disk, slot), Some(PnpmFileId::Local(0)), "{option}");
+    assert_eq!(owner(&disk, "catalog"), Some(PnpmFileId::Local(0)), "{option}");
+  }
+}
+
+#[test]
+fn a_delegated_rule_map_permits_its_own_unused_policy() {
+  for map in ["overrides", "permissions"] {
+    let fragment = format!("{map}:\n  rules: {{}}\n  unused: ignore\n");
+    let disk = load_ok(&[
+      ("pnpm-workspace.yaml", &format!("include:\n  ./policy.yaml: [{map}]\n")),
+      ("policy.yaml", &fragment),
+    ]);
+    assert_eq!(owner(&disk, map), Some(PnpmFileId::Local(0)), "{map}");
+    assert_eq!(owner(&disk, &format!("{map}.unused")), Some(PnpmFileId::Local(0)), "{map}");
+  }
+}
+
+#[test]
+fn a_legacy_policy_spelling_needs_its_own_delegation() {
+  let files = |delegation: &str| {
+    mock(&[
+      ("pnpm-workspace.yaml", &format!("include:\n  ./policy.yaml: [{delegation}]\n")),
+      ("policy.yaml", "overrides:\n  example: '1'\nwarnUnusedOverrides: false\n"),
+    ])
+  };
+  match error_of(load(&files("overrides"))) {
+    PnpmWorkspaceError::SettingNotDelegated { setting, .. } => assert_eq!(setting, "overrides.unused"),
+    other => panic!("expected SettingNotDelegated, got {other:?}"),
+  }
+  for delegation in ["overrides, overrides.unused", "overrides, warnUnusedOverrides"] {
+    let disk = load(&files(delegation)).unwrap_or_else(|error| panic!("{delegation}: {error:?}"));
+    assert_eq!(owner(&disk, "overrides.unused"), Some(PnpmFileId::Local(0)), "{delegation}");
+  }
+}
+
+#[test]
+fn a_nested_unused_policy_which_the_root_also_sets_is_a_duplicate() {
+  for (label, files) in [
+    (
+      "nested in the file",
+      [
+        (
+          "pnpm-workspace.yaml",
+          "include:\n  ./policy.yaml: [overrides]\nwarnUnusedOverrides: false\n",
+        ),
+        ("policy.yaml", "overrides:\n  rules:\n    example: '1'\n  unused: ignore\n"),
+      ],
+    ),
+    (
+      "delegated by its legacy spelling",
+      [
+        (
+          "pnpm-workspace.yaml",
+          "include:\n  ./policy.yaml: [overrides.unused]\nwarnUnusedOverrides: false\n",
+        ),
+        ("policy.yaml", ""),
+      ],
+    ),
+  ] {
+    match load_error(&files) {
+      PnpmWorkspaceError::DuplicateSetting { setting, .. } => assert_eq!(setting, "overrides.unused", "{label}"),
+      other => panic!("{label}: expected DuplicateSetting, got {other:?}"),
+    }
+  }
+}
+
+// -- the default catalog defined twice --------------------------------------
+
+#[test]
+fn the_default_catalog_defined_twice_in_the_root_is_rejected() {
+  let error = load_error(&[(
+    "pnpm-workspace.yaml",
+    "catalog:\n  react: ^18.0.0\ncatalogs:\n  default:\n    react: ^18.0.0\n",
+  )]);
+  assert!(matches!(error, PnpmWorkspaceError::DefaultCatalogDefinedTwice { .. }), "{error:?}");
+  let message = error.to_string();
+  for mention in ["pnpm-workspace.yaml", "catalog", "catalogs.default"] {
+    assert!(message.contains(mention), "{mention}: {message}");
+  }
+}
+
+#[test]
+fn the_default_catalog_defined_twice_in_one_included_file_is_rejected() {
+  let error = load_error(&[
+    ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"),
+    ("a.yaml", "catalog:\n  a: 1.0.0\ncatalogs:\n  default:\n    b: 1.0.0\n"),
+  ]);
+  assert!(matches!(error, PnpmWorkspaceError::DefaultCatalogDefinedTwice { .. }), "{error:?}");
+  assert!(
+    error.to_string().contains("./a.yaml") || error.to_string().contains("a.yaml"),
+    "{error}"
+  );
+}
+
+#[test]
+fn an_empty_default_catalog_does_not_count_as_defined_twice() {
+  load_ok(&[("pnpm-workspace.yaml", "catalog: {}\ncatalogs:\n  default:\n    react: ^18.0.0\n")]);
+}
+
+// -- no change for what loads today -----------------------------------------
+
+#[test]
+fn an_invalid_root_with_an_include_is_still_a_yaml_error_from_the_disk() {
+  let io = mock(&[
+    ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\nnodeLinker: [\n"),
+    ("a.yaml", ""),
+  ]);
+  let error = load(&io).unwrap_err();
+  assert!(matches!(error, DiskLoadError::Io(DiskIoError::YamlParse(_))), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_bun_project_which_defines_the_default_catalog_twice_fails_as_before() {
+  let error = TestBuilder::new()
+    .with_bun_catalogs(json!({
+      "name": "root",
+      "catalog": { "react": "^18.0.0" },
+      "catalogs": { "default": { "react": "^18.0.0" } }
+    }))
+    .try_run_with_updates()
+    .await
+    .err()
+    .expect("bun may not define the default catalog twice");
+  assert!(matches!(error, SyncpackError::DefaultCatalogDefinedTwice(_)), "{error:?}");
+}
+
+// -- through the whole command ----------------------------------------------
+
+#[tokio::test]
+async fn a_broken_include_stops_the_command_with_pnpms_code() {
+  let error = TestBuilder::new()
+    .with_pnpm_catalogs("include:\n  ./missing.yaml: '*'\n")
+    .try_run_with_updates()
+    .await
+    .err()
+    .expect("the include is broken");
+  let message = error.to_string();
+  assert!(message.contains(INVALID_INCLUDE), "{message}");
+  assert!(message.contains("./missing.yaml"), "{message}");
+}
+
+const UNINSTALLED_POLICY: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\n";
+
+fn project_with(root_yaml: &str, subcommand: &str) -> TestBuilder {
+  TestBuilder::new()
+    .with_pnpm_catalogs(root_yaml)
+    .with_package(json!({ "name": "pkg-a", "version": "1.0.0", "dependencies": { "react": "^18.0.0" } }))
+    .with_subcommand(subcommand)
+}
+
+#[tokio::test]
+async fn every_command_prints_the_warning_for_an_uninstalled_config_dependency_once_before_its_report() {
+  for subcommand in ["lint", "fix", "list", "format"] {
+    let project = project_with(UNINSTALLED_POLICY, subcommand);
+    // Only the commands which write accept --dry-run
+    let project = if matches!(subcommand, "fix" | "format") {
+      project.with_flag("--dry-run")
+    } else {
+      project
+    };
+    let (ctx, _) = project
+      .try_run_with_updates()
+      .await
+      .unwrap_or_else(|error| panic!("{subcommand}: {error}"));
+    assert_eq!(ctx.config_warnings.len(), 1, "{subcommand}: {:?}", ctx.config_warnings);
+    assert!(format!("{:?}", ctx.config_warnings[0]).contains("@acme/policy"), "{subcommand}");
+
+    let (_, log) = capture(|| crate::syncpack::run(ctx, None, &MockDiskIo::new(), &MockTui::select_all()));
+
+    let warned: Vec<_> = log.iter().filter(|(level, _)| *level == Level::Warn).collect();
+    assert_eq!(warned.len(), 1, "{subcommand}: {log:?}");
+    assert!(warned[0].1.contains("@acme/policy"), "{subcommand}: {log:?}");
+    assert_eq!(log[0], *warned[0], "{subcommand}: the warning comes before the report: {log:?}");
+  }
+}
+
+#[tokio::test]
+async fn no_warning_is_raised_for_an_installed_config_dependency_or_a_project_without_include() {
+  let installed = project_with(
+    "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [minimumReleaseAge]\n",
+    "lint",
+  )
+  .with_text_file(POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#)
+  .with_text_file(POLICY_CONFIG, "minimumReleaseAge: 1440\n");
+  let (ctx, _) = installed.try_run_with_updates().await.expect("an installed policy loads");
+  assert!(ctx.config_warnings.is_empty(), "{:?}", ctx.config_warnings);
+
+  let (ctx, _) = project_with("packages:\n  - 'packages/*'\n", "lint")
+    .try_run_with_updates()
+    .await
+    .unwrap();
+  assert!(ctx.config_warnings.is_empty(), "{:?}", ctx.config_warnings);
+}
+
+// -- flow-style placeholders, merge keys and root parse errors --------------
+
+#[test]
+fn an_included_local_file_in_flow_style_may_contain_placeholders() {
+  let disk = load_ok(&[
+    (
+      "pnpm-workspace.yaml",
+      "include: {./config/shared.yaml: [shamefullyHoist, modulesDir]}\n",
+    ),
+    ("config/shared.yaml", "{shamefullyHoist: true, modulesDir: ${NM}/node_modules}\n"),
+  ]);
+  assert_eq!(owner(&disk, "shamefullyHoist"), Some(PnpmFileId::Local(0)));
+  assert_eq!(owner(&disk, "modulesDir"), Some(PnpmFileId::Local(0)));
+}
+
+#[test]
+fn a_flow_style_root_with_placeholders_and_include_loads() {
+  let disk = load_ok(&[
+    (
+      "pnpm-workspace.yaml",
+      "{include: {./config/shared.yaml: [shamefullyHoist, modulesDir]}, userAgent: agent/${MISSING}}\n",
+    ),
+    ("config/shared.yaml", "{shamefullyHoist: true, modulesDir: ${NM}/node_modules}\n"),
+  ]);
+  assert_eq!(owner(&disk, "shamefullyHoist"), Some(PnpmFileId::Local(0)));
+}
+
+#[test]
+fn a_config_dependency_entry_in_flow_style_may_contain_placeholders() {
+  let disk = load_ok(&[
+    (
+      "pnpm-workspace.yaml",
+      "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\n",
+    ),
+    (POLICY_MANIFEST, r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#),
+    (POLICY_CONFIG, "{catalog: {react: ${REACT_VERSION}}}\n"),
+  ]);
+  assert_eq!(owner(&disk, "catalog"), Some(PnpmFileId::ConfigDep(0)));
+}
+
+#[test]
+fn an_include_reached_through_a_merge_key_in_the_root_is_applied() {
+  let error = load_error(&[
+    (
+      "pnpm-workspace.yaml",
+      "base: &b\n  include:\n    ./l.yaml: [nodeLinker]\n<<: *b\nnodeLinker: hoisted\n",
+    ),
+    ("l.yaml", "nodeLinker: isolated\n"),
+  ]);
+  assert!(matches!(error, PnpmWorkspaceError::DuplicateSetting { .. }), "{error:?}");
+  assert_eq!(error.code(), DUPLICATE);
+  assert!(error.to_string().contains("nodeLinker"));
+}
+
+#[test]
+fn a_root_which_cannot_be_parsed_is_not_called_an_included_file() {
+  let error = load_error(&[("pnpm-workspace.yaml", "include: {}\ncatalogs: [react]\n")]);
+  assert!(matches!(error, PnpmWorkspaceError::ParseRoot { .. }), "{error:?}");
+  assert_eq!(error.code(), INVALID_INCLUDE);
+  let message = error.to_string();
+  assert!(message.contains("pnpm-workspace.yaml"), "{message}");
+  assert!(!message.contains("included file"), "{message}");
+}

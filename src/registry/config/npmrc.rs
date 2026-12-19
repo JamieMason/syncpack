@@ -4,8 +4,9 @@ mod npmrc_test;
 
 use {
   crate::{
+    config_warning::ConfigWarning,
     env::Env,
-    registry::config::{Auth, AuthEntry, ConfigWarning, MatchRule, RegistryConfig, Route, ScopeRoute},
+    registry::config::{Auth, AuthEntry, MatchRule, RegistryConfig, Route, ScopeRoute},
   },
   base64::{
     Engine, alphabet,

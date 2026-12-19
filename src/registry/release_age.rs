@@ -6,7 +6,7 @@ pub mod exclude;
 
 use {
   crate::{
-    disk::{Disk, PackageManager, YamlFile},
+    disk::{Disk, PackageManager, PnpmWorkspace, YamlFile},
     rcfile::Rcfile,
     registry::{
       config::{LoadError, RawReleaseAge, RawSetting, RegistryConfig},
@@ -42,7 +42,7 @@ impl ReleaseAgePolicy {
       rcfile.minimum_release_age,
       rcfile.minimum_release_age_exclude.as_deref(),
       package_manager,
-      disk.pnpm_workspace.as_ref(),
+      disk.pnpm_workspace.as_ref().map(PnpmWorkspace::root),
       &registry_config.raw_release_age,
     )
   }

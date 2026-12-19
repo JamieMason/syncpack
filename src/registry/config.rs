@@ -9,6 +9,7 @@ mod yarnrc;
 
 use {
   crate::{
+    config_warning::ConfigWarning,
     disk::{DiskIo, DiskIoError, PackageManager, YarnFlavour},
     env::Env,
   },
@@ -108,15 +109,6 @@ pub enum Auth {
 
 /// The auth to send and where it came from
 pub type SourcedAuth<'a> = (&'a Auth, &'a str);
-
-/// A config line that is read but never acted on; never holds a value
-#[derive(Debug)]
-pub struct ConfigWarning {
-  /// Path of the file, or name of the env var, the key came from
-  pub source: String,
-  pub key: String,
-  pub message: String,
-}
 
 /// An rc file exists but cannot be read or parsed
 #[derive(Debug, Error)]
