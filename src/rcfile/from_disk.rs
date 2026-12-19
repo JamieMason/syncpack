@@ -66,163 +66,206 @@ pub enum RcfileError {
 /// Where a config was found, and what was read from there.
 type Loaded = (String, Result<File<RawRcfile>, RcfileError>);
 
+/// The files a config is looked for in when none is named on the CLI, in the
+/// order they are tried.
+const CANDIDATE_FILES: [&str; 12] = [
+  ".syncpackrc",
+  ".syncpackrc.json",
+  ".syncpackrc.yaml",
+  ".syncpackrc.yml",
+  ".syncpackrc.js",
+  ".syncpackrc.ts",
+  ".syncpackrc.mjs",
+  ".syncpackrc.cjs",
+  "syncpack.config.js",
+  "syncpack.config.ts",
+  "syncpack.config.mjs",
+  "syncpack.config.cjs",
+];
+
 impl Rcfile {
   pub fn from_disk<T: DiskIo>(disk: &Disk, io: &T, cli: &Cli) -> Result<File<Rcfile>, RcfileError> {
     let start = Instant::now();
-
-    let name_of = |filepath: &Path| filepath.strip_prefix(&disk.cwd).unwrap_or(filepath).to_string_lossy().to_string();
-
-    let from_json_path = |filepath: &Path| -> Option<Loaded> {
-      io.read_json_file::<RawRcfile>(filepath)
-        .map(|res| (name_of(filepath), res.map_err(RcfileError::DiskIoError)))
-    };
-
-    let from_yaml_path = |filepath: &Path| -> Option<Loaded> {
-      io.read_yaml_typed::<RawRcfile>(filepath)
-        .map(|res| (name_of(filepath), res.map_err(RcfileError::DiskIoError)))
-    };
-
-    let from_javascript_path = |filepath: &Path| -> Option<Loaded> {
-      Some(filepath).filter(|filepath| io.path_exists(filepath)).map(|filepath| {
-        let nodejs_script = get_javascript_contents(filepath);
-        let is_typescript = filepath.to_string_lossy().ends_with("ts");
-        let mut args = vec![];
-
-        if is_typescript {
-          args.push("--experimental-strip-types");
-        }
-
-        args.push("--eval");
-        args.push(&nodejs_script);
-
-        let result = io
-          .exec_node_command(&disk.cwd, &args)
-          .map_err(JsRcfileError::NodeJsError)
-          .inspect(|stdout| {
-            debug!("Raw output from {:?}: {}", filepath, stdout.trim());
-          })
-          .and_then(|stdout| {
-            serde_json::from_str::<JsResult>(&stdout)
-              .map_err(DiskIoError::JsonParse)
-              .map_err(JsRcfileError::DiskIoError)
-          })
-          .and_then(|js_result| match js_result {
-            JsResult::Success { value } => serde_json::from_str::<RawRcfile>(&value)
-              .map_err(DiskIoError::JsonParse)
-              .map_err(JsRcfileError::DiskIoError)
-              .map(|contents| File {
-                filepath: filepath.to_path_buf(),
-                formatting: detect_formatting(&value),
-                contents,
-                dirty: false,
-              }),
-            JsResult::Error {
-              import_error,
-              require_error,
-            } => Err(JsRcfileError::ImportError {
-              import_error,
-              require_error,
-            }),
-          })
-          .map_err(RcfileError::JsRcfileError);
-        (name_of(filepath), result)
-      })
-    };
-
-    let from_any_path = |filepath: &Path| -> Option<Loaded> {
-      if filepath.file_name().is_some_and(|name| name == ".syncpackrc") {
-        return from_json_path(filepath);
+    let finder = Finder { disk, io, cli };
+    let rcfile = match finder.find() {
+      Some((config, result)) => result.and_then(validate).map_err(|error| in_config(&config, error)),
+      None => {
+        debug!("No config file found, using defaults");
+        Ok(default_rcfile(disk))
       }
-      filepath.extension().and_then(|ext| ext.to_str()).and_then(|ext| match ext {
-        "syncpackrc" | "json" => from_json_path(filepath),
-        "yaml" | "yml" => from_yaml_path(filepath),
-        "js" | "cjs" | "mjs" | "ts" | "cts" | "mts" => from_javascript_path(filepath),
-        _ => from_json_path(filepath),
-      })
     };
-
-    let from_cli_option = || -> Option<Loaded> {
-      cli.config_path.as_ref().and_then(|config_path| {
-        debug!("Using config file from CLI option: {config_path:?}");
-        if !io.path_exists(config_path) {
-          return Some((name_of(config_path), Err(RcfileError::ConfigFileNotFound)));
-        }
-        from_any_path(config_path).or_else(|| Some((name_of(config_path), Err(RcfileError::NotAConfigFile))))
-      })
-    };
-
-    let from_package_json_config_property = || -> Option<Loaded> {
-      disk.package_json_root().and_then(|file| {
-        let found = |property: &str, pointer: &str| {
-          file.contents.pointer(pointer).map(|value| {
-            debug!("Found .{property} property in package.json");
-            (format!("the {property} property of {}", name_of(&file.filepath)), value.clone())
-          })
-        };
-        found("syncpack", "/syncpack")
-          .or_else(|| found("config.syncpack", "/config/syncpack"))
-          .map(|(name, value)| {
-            let result = serde_json::from_value::<RawRcfile>(value)
-              .map_err(DiskIoError::JsonParse)
-              .map_err(RcfileError::DiskIoError)
-              .map(|contents| File {
-                filepath: file.filepath.clone(),
-                formatting: file.formatting.clone(),
-                contents,
-                dirty: false,
-              });
-            (name, result)
-          })
-      })
-    };
-
-    let raw_rcfile = from_cli_option()
-      .or_else(|| from_json_path(&disk.cwd.join(".syncpackrc")))
-      .or_else(|| from_json_path(&disk.cwd.join(".syncpackrc.json")))
-      .or_else(|| from_yaml_path(&disk.cwd.join(".syncpackrc.yaml")))
-      .or_else(|| from_yaml_path(&disk.cwd.join(".syncpackrc.yml")))
-      .or_else(|| from_javascript_path(&disk.cwd.join(".syncpackrc.js")))
-      .or_else(|| from_javascript_path(&disk.cwd.join(".syncpackrc.ts")))
-      .or_else(|| from_javascript_path(&disk.cwd.join(".syncpackrc.mjs")))
-      .or_else(|| from_javascript_path(&disk.cwd.join(".syncpackrc.cjs")))
-      .or_else(|| from_javascript_path(&disk.cwd.join("syncpack.config.js")))
-      .or_else(|| from_javascript_path(&disk.cwd.join("syncpack.config.ts")))
-      .or_else(|| from_javascript_path(&disk.cwd.join("syncpack.config.mjs")))
-      .or_else(|| from_javascript_path(&disk.cwd.join("syncpack.config.cjs")))
-      .or_else(from_package_json_config_property);
-
-    if let Some((config, result)) = raw_rcfile {
-      let in_config = |error: RcfileError| RcfileError::InConfig {
-        config: config.clone(),
-        error: Box::new(error),
-      };
-      let rcfile = result.map_err(in_config).and_then(|file| {
-        // @TODO: See if this can be done whenever serde deserializes a RawRcfile
-        let raw_rcfile = file.contents;
-        raw_rcfile
-          .validate_unknown_fields()
-          .map_err(|config_errors| in_config(RcfileError::UnsupportedConfig(UnsupportedConfigErrors(config_errors))))?;
-        let rcfile = Rcfile::try_from(raw_rcfile)
-          .map_err(|config_error| in_config(RcfileError::UnsupportedConfig(UnsupportedConfigErrors(vec![config_error]))))?;
-        Ok(File {
-          filepath: file.filepath,
-          formatting: file.formatting,
-          contents: rcfile,
-          dirty: false,
-        })
-      });
-      debug!("Config discovery completed in {:?}", start.elapsed());
-      return rcfile;
-    }
-
-    debug!("No config file found, using defaults");
-    let rcfile = Rcfile::default();
     debug!("Config discovery completed in {:?}", start.elapsed());
-    Ok(File {
-      filepath: disk.cwd.join(".syncpackrc"),
-      formatting: DetectedFormatting::default(),
-      contents: rcfile,
-      dirty: false,
+    rcfile
+  }
+}
+
+/// Looks for the config in each place it can be, and reads the first found.
+struct Finder<'a, T: DiskIo> {
+  disk: &'a Disk,
+  io: &'a T,
+  cli: &'a Cli,
+}
+
+impl<T: DiskIo> Finder<'_, T> {
+  fn find(&self) -> Option<Loaded> {
+    self
+      .named_on_cli()
+      .or_else(|| self.in_candidate_files())
+      .or_else(|| self.in_package_json())
+  }
+
+  fn named_on_cli(&self) -> Option<Loaded> {
+    let config_path = self.cli.config_path.as_ref()?;
+    debug!("Using config file from CLI option: {config_path:?}");
+    if !self.io.path_exists(config_path) {
+      return Some((self.name_of(config_path), Err(RcfileError::ConfigFileNotFound)));
+    }
+    self
+      .read_any(config_path)
+      .or_else(|| Some((self.name_of(config_path), Err(RcfileError::NotAConfigFile))))
+  }
+
+  fn in_candidate_files(&self) -> Option<Loaded> {
+    CANDIDATE_FILES
+      .iter()
+      .find_map(|file_name| self.read_any(&self.disk.cwd.join(file_name)))
+  }
+
+  fn read_any(&self, filepath: &Path) -> Option<Loaded> {
+    if filepath.file_name().is_some_and(|name| name == ".syncpackrc") {
+      return self.read_json(filepath);
+    }
+    filepath.extension().and_then(|ext| ext.to_str()).and_then(|ext| match ext {
+      "syncpackrc" | "json" => self.read_json(filepath),
+      "yaml" | "yml" => self.read_yaml(filepath),
+      "js" | "cjs" | "mjs" | "ts" | "cts" | "mts" => self.read_javascript(filepath),
+      _ => self.read_json(filepath),
     })
+  }
+
+  fn read_json(&self, filepath: &Path) -> Option<Loaded> {
+    self
+      .io
+      .read_json_file::<RawRcfile>(filepath)
+      .map(|res| (self.name_of(filepath), res.map_err(RcfileError::DiskIoError)))
+  }
+
+  fn read_yaml(&self, filepath: &Path) -> Option<Loaded> {
+    self
+      .io
+      .read_yaml_typed::<RawRcfile>(filepath)
+      .map(|res| (self.name_of(filepath), res.map_err(RcfileError::DiskIoError)))
+  }
+
+  fn read_javascript(&self, filepath: &Path) -> Option<Loaded> {
+    if !self.io.path_exists(filepath) {
+      return None;
+    }
+    let result = run_javascript_config(self.io, &self.disk.cwd, filepath).map_err(RcfileError::JsRcfileError);
+    Some((self.name_of(filepath), result))
+  }
+
+  fn in_package_json(&self) -> Option<Loaded> {
+    let file = self.disk.package_json_root()?;
+    let found = |property: &str, pointer: &str| {
+      file.contents.pointer(pointer).map(|value| {
+        debug!("Found .{property} property in package.json");
+        (
+          format!("the {property} property of {}", self.name_of(&file.filepath)),
+          value.clone(),
+        )
+      })
+    };
+    let (name, value) = found("syncpack", "/syncpack").or_else(|| found("config.syncpack", "/config/syncpack"))?;
+    let result = serde_json::from_value::<RawRcfile>(value)
+      .map_err(DiskIoError::JsonParse)
+      .map_err(RcfileError::DiskIoError)
+      .map(|contents| File {
+        filepath: file.filepath.clone(),
+        formatting: file.formatting.clone(),
+        contents,
+        dirty: false,
+      });
+    Some((name, result))
+  }
+
+  /// How a config file is named in errors: relative to the project.
+  fn name_of(&self, filepath: &Path) -> String {
+    filepath
+      .strip_prefix(&self.disk.cwd)
+      .unwrap_or(filepath)
+      .to_string_lossy()
+      .to_string()
+  }
+}
+
+/// Load a JavaScript or TypeScript config by running it in Node.js and
+/// reading back the JSON it prints.
+fn run_javascript_config<T: DiskIo>(io: &T, cwd: &Path, filepath: &Path) -> Result<File<RawRcfile>, JsRcfileError> {
+  let nodejs_script = get_javascript_contents(filepath);
+  let is_typescript = filepath.to_string_lossy().ends_with("ts");
+  let mut args = vec![];
+  if is_typescript {
+    args.push("--experimental-strip-types");
+  }
+  args.push("--eval");
+  args.push(&nodejs_script);
+  let stdout = io.exec_node_command(cwd, &args).map_err(JsRcfileError::NodeJsError)?;
+  debug!("Raw output from {:?}: {}", filepath, stdout.trim());
+  match parse_json::<JsResult>(&stdout)? {
+    JsResult::Success { value } => parse_json::<RawRcfile>(&value).map(|contents| File {
+      filepath: filepath.to_path_buf(),
+      formatting: detect_formatting(&value),
+      contents,
+      dirty: false,
+    }),
+    JsResult::Error {
+      import_error,
+      require_error,
+    } => Err(JsRcfileError::ImportError {
+      import_error,
+      require_error,
+    }),
+  }
+}
+
+fn parse_json<V: serde::de::DeserializeOwned>(text: &str) -> Result<V, JsRcfileError> {
+  serde_json::from_str::<V>(text)
+    .map_err(DiskIoError::JsonParse)
+    .map_err(JsRcfileError::DiskIoError)
+}
+
+/// Reject unsupported config, then turn what was read into an `Rcfile`.
+fn validate(file: File<RawRcfile>) -> Result<File<Rcfile>, RcfileError> {
+  // @TODO: See if this can be done whenever serde deserializes a RawRcfile
+  let raw_rcfile = file.contents;
+  raw_rcfile
+    .validate_unknown_fields()
+    .map_err(|config_errors| RcfileError::UnsupportedConfig(UnsupportedConfigErrors(config_errors)))?;
+  let rcfile =
+    Rcfile::try_from(raw_rcfile).map_err(|config_error| RcfileError::UnsupportedConfig(UnsupportedConfigErrors(vec![config_error])))?;
+  Ok(File {
+    filepath: file.filepath,
+    formatting: file.formatting,
+    contents: rcfile,
+    dirty: false,
+  })
+}
+
+/// Name the config an error came from.
+fn in_config(config: &str, error: RcfileError) -> RcfileError {
+  RcfileError::InConfig {
+    config: config.to_string(),
+    error: Box::new(error),
+  }
+}
+
+/// The config used when the project has none.
+fn default_rcfile(disk: &Disk) -> File<Rcfile> {
+  File {
+    filepath: disk.cwd.join(".syncpackrc"),
+    formatting: DetectedFormatting::default(),
+    contents: Rcfile::default(),
+    dirty: false,
   }
 }
