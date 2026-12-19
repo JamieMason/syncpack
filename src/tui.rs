@@ -278,20 +278,30 @@ fn redraw(state: &mut PickerState) -> std::io::Result<()> {
     Some(state.cursor_idx),
     Some(state.terminal_width as usize),
   );
+  let cursor_line = line_of_row(&lines, state.rows.len(), state.cursor_idx);
+  state.viewport_top = clamp_after_resize(state.viewport_top, lines.len(), visible);
+  state.viewport_top = clamp_viewport(cursor_line, state.viewport_top, visible);
 
-  // row_to_line[row_idx] = the line index of the selectable line for that row.
-  let mut row_to_line = vec![0usize; state.rows.len()];
+  execute!(out, cursor::MoveTo(0, 0), terminal::Clear(ClearType::All))?;
+  write_key_hints(&mut out)?;
+  write_viewport(&mut out, &lines, state.viewport_top, visible)?;
+  write_status(&mut out, state)?;
+  out.flush()?;
+  Ok(())
+}
+
+/// The index of the line which shows the row at `row_idx`.
+fn line_of_row(lines: &[update_row::RenderedLine], row_count: usize, row_idx: usize) -> usize {
+  let mut row_to_line = vec![0usize; row_count];
   for (line_idx, line) in lines.iter().enumerate() {
     if let Some(row_idx) = line.row_idx {
       row_to_line[row_idx] = line_idx;
     }
   }
-  let cursor_line = row_to_line[state.cursor_idx];
-  state.viewport_top = clamp_after_resize(state.viewport_top, lines.len(), visible);
-  state.viewport_top = clamp_viewport(cursor_line, state.viewport_top, visible);
+  row_to_line[row_idx]
+}
 
-  execute!(out, cursor::MoveTo(0, 0), terminal::Clear(ClearType::All))?;
-
+fn write_key_hints(out: &mut impl Write) -> std::io::Result<()> {
   let hints = [
     format!(
       "{} {} {} {}",
@@ -313,23 +323,26 @@ fn redraw(state: &mut PickerState) -> std::io::Result<()> {
   for hint in &hints {
     writeln!(out, "{hint}\r")?;
   }
+  Ok(())
+}
 
-  for r in 0..visible {
-    let line_idx = state.viewport_top + r;
-    if line_idx < lines.len() {
-      writeln!(out, "{}\r", lines[line_idx].text)?;
-    } else {
-      writeln!(out, "\r")?;
+/// The `visible` lines from `viewport_top`, padded with blank lines past the end.
+fn write_viewport(out: &mut impl Write, lines: &[update_row::RenderedLine], viewport_top: usize, visible: usize) -> std::io::Result<()> {
+  for line_idx in viewport_top..viewport_top + visible {
+    match lines.get(line_idx) {
+      Some(line) => writeln!(out, "{}\r", line.text)?,
+      None => writeln!(out, "\r")?,
     }
   }
+  Ok(())
+}
 
+fn write_status(out: &mut impl Write, state: &PickerState) -> std::io::Result<()> {
   let selected_count = state.selection.iter().filter(|s| **s).count();
-  let status = format!("[{}/{}] • {} selected", state.cursor_idx + 1, state.rows.len(), selected_count,)
+  let status = format!("[{}/{}] • {} selected", state.cursor_idx + 1, state.rows.len(), selected_count)
     .dimmed()
     .to_string();
-  write!(out, "{status}\r")?;
-  out.flush()?;
-  Ok(())
+  write!(out, "{status}\r")
 }
 
 /// RAII guard that toggles raw mode + alt-screen + cursor visibility.
