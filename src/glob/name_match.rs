@@ -5,12 +5,14 @@ use {
   std::{cell::RefCell, collections::HashMap},
 };
 
-/// Do `tokens` match the whole of `name`?
-pub(super) fn tokens_match(tokens: &[Token], name: &str, nocase: bool) -> bool {
+/// Do `tokens` match the whole of `name`? With `double_star_crosses`, `**`
+/// next to other characters matches a `/`.
+pub(super) fn tokens_match(tokens: &[Token], name: &str, nocase: bool, double_star_crosses: bool) -> bool {
   let chars: Vec<char> = name.chars().collect();
   NameMatch {
     name: &chars,
     nocase,
+    double_star_crosses,
     memo: RefCell::new(HashMap::new()),
   }
   .tokens(tokens, 0, chars.len())
@@ -25,6 +27,8 @@ type MemoKey = (usize, usize, bool, usize, usize);
 struct NameMatch<'a> {
   name: &'a [char],
   nocase: bool,
+  /// Whether `**` next to other characters matches a `/`
+  double_star_crosses: bool,
   memo: RefCell<HashMap<MemoKey, bool>>,
 }
 
@@ -52,7 +56,11 @@ impl NameMatch<'_> {
       }
       let rest = &tokens[1..];
       match token {
-        Token::Star => (start..=end).any(|middle| self.tokens(rest, middle, end)),
+        Token::DoubleStar if self.double_star_crosses => (start..=end).any(|middle| self.tokens(rest, middle, end)),
+        // Never past a `/`
+        Token::Star | Token::DoubleStar => (start..=end)
+          .take_while(|middle| *middle == start || self.name[middle - 1] != '/')
+          .any(|middle| self.tokens(rest, middle, end)),
         Token::Ext(kind, alternatives) => {
           (start..=end).any(|middle| self.ext(*kind, alternatives, start, middle) && self.tokens(rest, middle, end))
         }
@@ -64,9 +72,10 @@ impl NameMatch<'_> {
   fn char(&self, token: &Token, c: char) -> bool {
     match token {
       Token::Char(expected) => *expected == c || (self.nocase && same_ignoring_case(*expected, c)),
-      Token::One => true,
+      Token::One => c != '/',
+      Token::Class { .. } if c == '/' => false,
       Token::Class { negated, items } => self.in_class(items, c) != *negated,
-      Token::Star | Token::Ext(..) => false,
+      Token::Star | Token::DoubleStar | Token::Ext(..) => false,
     }
   }
 

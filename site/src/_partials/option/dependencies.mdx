@@ -4,6 +4,13 @@ Include dependencies whose name or [key](TERM_KEY) matches the given glob patter
 
 To exclude, put a `!` at the start of your query.
 
+Patterns are read as [minimatch](HREF_MINIMATCH) reads them, as npm and Node.js tools do, with one addition:
+
+- `*` and `?` do not match a `/`, so `*-loader` matches `css-loader` but not `@x/foo-loader`, and `*` matches no scoped name.
+- `**` between slashes matches any number of parts, so `@aws-sdk/**` matches every name in that scope.
+- `**` next to other characters matches anything, `/` included, so `**react**` matches `react-dom` and `@types/react`. minimatch reads that as `*`.
+- Braces such as `{react,webpack}` and extglobs such as `@types/!(node)` are supported.
+
 A [scoped override](TERM_SCOPED_OVERRIDE) is only included by a pattern that matches its key, such as `qar@1>zoo` or `**>zoo`, so `--dependencies zoo` leaves out `qar@1>zoo`, and a query which only excludes, such as `--dependencies '!zoo'`, leaves out every scoped override. Without `--dependencies`, every instance is included. See [`dependencies`](CONFIG_DEPENDENCY_GROUPS#dependencies) for patterns which match every scoped override of a dependency.
 
 <Code
@@ -12,14 +19,14 @@ code={`
 syncpack ${props.command} --dependencies 'react'
 # Every pnpm or npm override of "react" under a parent
 syncpack ${props.command} --dependencies '**>react'
-# Substring match for "react"
+# Every name containing "react", scoped names included
 syncpack ${props.command} --dependencies '**react**'
 # All dependencies under the AWS SDK scope
 syncpack ${props.command} --dependencies '@aws-sdk/\*\*'
 # Exact match for "react" or "webpack" (2 approaches)
 syncpack ${props.command} --dependencies 'react' --dependencies 'webpack'
 syncpack ${props.command} --dependencies '{react,webpack}'
-# Substring match for "react" or "webpack" (2 approaches)
+# Every name containing "react" or "webpack" (2 approaches)
 syncpack ${props.command} --dependencies '**react**' --dependencies '**webpack**'
 syncpack ${props.command} --dependencies '**{react,webpack}**'
 `.trim()}

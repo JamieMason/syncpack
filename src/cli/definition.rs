@@ -206,17 +206,22 @@ fn dependencies_option(command: &str) -> Arg {
 You <underline>must</> add quotes around your filter so your shell doesn't
 interpret it.
 
+<bold><underline>Patterns:</underline></bold>
+Patterns are read as minimatch reads them. <bold>*</> and <bold>?</> do not match a
+"/", so <bold>*-loader</> does not match "@x/foo-loader". <bold>**</> next to other
+characters matches anything, "/" included.
+
 <bold><underline>Examples:</underline></bold>
 <dim>Exact match for "react"</>
 <dim>$</dim> <blue><bold>syncpack {command}</bold> --dependencies 'react'</>
-<dim>Substring match for "react"</>
+<dim>Every name containing "react", scoped names such as "@types/react" included</>
 <dim>$</dim> <blue><bold>syncpack {command}</bold> --dependencies '**react**'</>
 <dim>All dependencies under the AWS SDK scope</>
 <dim>$</dim> <blue><bold>syncpack {command}</bold> --dependencies '@aws-sdk/**'</>
 <dim>Exact match for "react" or "webpack" (2 approaches)</>
 <dim>$</dim> <blue><bold>syncpack {command}</bold> --dependencies 'react' --dependencies 'webpack'</>
 <dim>$</dim> <blue><bold>syncpack {command}</bold> --dependencies '{has_braces}'</>
-<dim>Substring match for "react" or "webpack"  (2 approaches)</>
+<dim>Every name containing "react" or "webpack" (2 approaches)</>
 <dim>$</dim> <blue><bold>syncpack {command}</bold> --dependencies '**react**' --dependencies '**webpack**'</>
 <dim>$</dim> <blue><bold>syncpack {command}</bold> --dependencies '**{has_braces}**'</>"#,
       has_braces = "{react,webpack}"

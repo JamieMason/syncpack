@@ -14,7 +14,7 @@
 use {
   braces::expand_braces,
   name_match::tokens_match,
-  parse::{Part, parse_path},
+  parse::{Part, Token, parse_path, parse_whole},
 };
 
 mod braces;
@@ -30,6 +30,9 @@ mod glob_test;
 pub struct Glob {
   /// One per pattern the braces expand to
   expanded: Vec<Vec<Part>>,
+  /// Patterns the braces expand to which are matched against a whole name
+  /// at once, see `for_names`
+  whole: Vec<Vec<Token>>,
   nocase: bool,
 }
 
@@ -43,7 +46,38 @@ impl Glob {
   /// A pattern compared exactly, as minimatch does by default.
   pub fn new(pattern: &str, nocase: bool) -> Self {
     let expanded = expand_braces(pattern).iter().flat_map(|pattern| parse_path(pattern)).collect();
-    Self { expanded, nocase }
+    Self {
+      expanded,
+      whole: Vec::new(),
+      nocase,
+    }
+  }
+
+  /// A pattern for dependency and package names, such as `@types/*`, read
+  /// as minimatch reads them but for one addition: `**` next to other
+  /// characters, as in `**react**`, matches anything, `/` included. In
+  /// minimatch that is the same as `*`, which never matches a `/`.
+  pub fn for_names(pattern: &str) -> Self {
+    let mut expanded = Vec::new();
+    let mut whole = Vec::new();
+    for pattern in expand_braces(pattern) {
+      if has_double_star_beside_text(&pattern) {
+        whole.push(parse_whole(&pattern));
+      } else {
+        expanded.extend(parse_path(&pattern));
+      }
+    }
+    Self {
+      expanded,
+      whole,
+      nocase: false,
+    }
+  }
+
+  /// Does this name, which may hold a `/`, match?
+  pub fn is_match_name(&self, name: &str) -> bool {
+    let names: Vec<&str> = name.split('/').collect();
+    self.is_match(&names) || self.whole.iter().any(|tokens| tokens_match(tokens, name, self.nocase, true))
   }
 
   /// Does the path made of these names match?
@@ -115,7 +149,7 @@ impl Glob {
       Part::GlobStar => !name.starts_with('.'),
       Part::Literal(literal) if self.nocase => literal.to_lowercase() == name.to_lowercase(),
       Part::Literal(literal) => literal == name,
-      Part::Magic { tokens, .. } => tokens_match(tokens, name, self.nocase),
+      Part::Magic { tokens, .. } => tokens_match(tokens, name, self.nocase, false),
     }
   }
 }
@@ -153,6 +187,11 @@ impl GlobSet {
 /// name is not valid UTF-8.
 pub fn names_below<'a>(root: &std::path::Path, path: &'a std::path::Path) -> Option<Vec<&'a str>> {
   path.strip_prefix(root).ok()?.iter().map(|name| name.to_str()).collect()
+}
+
+/// Is `**` next to other characters in some part, as in `**react**`?
+fn has_double_star_beside_text(pattern: &str) -> bool {
+  pattern.split('/').any(|part| part != "**" && part.contains("**"))
 }
 
 /// Does `pattern` hold any glob syntax, braces included?

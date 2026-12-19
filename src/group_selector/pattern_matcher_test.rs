@@ -115,3 +115,87 @@ fn is_match_handles_empty_strings() {
   let suffix = PatternMatcher::from_pattern("**-loader");
   assert!(!suffix.is_match(""));
 }
+
+/// What `from_pattern` must select, beyond the shapes above
+mod names {
+  use crate::group_selector::pattern_matcher::PatternMatcher;
+
+  fn selects(pattern: &str, name: &str) -> bool {
+    PatternMatcher::from_pattern(pattern).is_match(name)
+  }
+
+  #[test]
+  fn braces_extglobs_and_escapes_are_glob_syntax_not_part_of_an_exact_name() {
+    assert!(selects("{react,lodash}", "react"));
+    assert!(selects("@(react|lodash)", "lodash"));
+    assert!(selects("@types/!(node)", "@types/react"));
+    assert!(!selects("@types/!(node)", "@types/node"));
+    assert!(selects("react\\-dom", "react-dom"));
+  }
+
+  #[test]
+  fn a_single_star_or_question_mark_does_not_match_a_slash() {
+    assert!(!selects("*", "@types/react"));
+    assert!(!selects("*-loader", "@x/foo-loader"));
+    assert!(!selects("react*", "react/jsx"));
+    assert!(!selects("@types?react", "@types/react"));
+    assert!(selects("*/react", "@types/react"));
+  }
+
+  #[test]
+  fn double_star_next_to_other_characters_matches_anything_including_a_slash() {
+    assert!(selects("**react**", "@types/react"));
+    assert!(selects("**react**", "@react-aria/button"));
+    assert!(selects("**react**", "react"));
+    assert!(selects("**-loader", "@x/foo-loader"));
+    assert!(selects("@aws**", "@aws-sdk/client/s3"));
+    assert!(selects("**{react,vue}**", "@vue/runtime"));
+    assert!(!selects("**react**", "@vue/runtime"), "still needs the letters in order");
+  }
+
+  #[test]
+  fn double_star_between_slashes_matches_any_number_of_parts() {
+    assert!(selects("@aws-sdk/**", "@aws-sdk/a/b"));
+    assert!(selects("**/node", "@types/node"));
+    assert!(selects("**/node", "node"));
+    assert!(selects("@aws-sdk/**/b", "@aws-sdk/a/b"));
+    assert!(!selects("@aws-sdk/**", "@aws-sdk"));
+  }
+
+  /// The patterns the `dependencies` docs give for every scoped override
+  /// of `zoo`, against keys with plain and scoped parents
+  #[test]
+  fn the_documented_patterns_select_every_scoped_override_key() {
+    for (pattern, key) in [
+      ("**>zoo", "qar>zoo"),
+      ("**>zoo", "@s/qar@1>zoo"),
+      ("**>zoo", "a>@s/b>zoo"),
+      ("zoo@*", "zoo@^1.0.0"),
+      ("**>zoo@*", "qar>zoo@1"),
+      ("**>zoo@*", "@s/qar@1>zoo@<2"),
+      ("zoo:*", "zoo:1"),
+      ("**/zoo", "qar/zoo"),
+      ("**/zoo", "@s/qar/zoo"),
+      ("**/zoo", "a/b/zoo"),
+    ] {
+      assert!(selects(pattern, key), "{pattern} {key}");
+    }
+    // A single `*` stops at a `/`
+    assert!(!selects("*>zoo@*", "@s/qar>zoo@1"));
+    assert!(!selects("*/zoo", "@s/qar/zoo"));
+  }
+
+  #[test]
+  fn case_matters() {
+    assert!(!selects("React", "react"));
+  }
+
+  /// `minimumReleaseAgeExclude` copies pnpm's and Bun's settings, which
+  /// read globs their own way, so it keeps its own matching
+  #[test]
+  fn release_age_patterns_keep_their_matching() {
+    let matcher = PatternMatcher::try_from_pattern("*").expect("a valid glob");
+    assert!(matcher.is_match("@types/react"));
+    assert!(matches!(PatternMatcher::try_from_pattern("{a,b}"), Ok(PatternMatcher::Exact(_))));
+  }
+}

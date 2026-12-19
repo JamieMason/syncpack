@@ -15,6 +15,9 @@ pub(super) enum Token {
   Char(char),
   /// `*`
   Star,
+  /// `**` next to other characters in a part: `*` in a path, anything
+  /// including `/` in a dependency or package name
+  DoubleStar,
   /// `?`
   One,
   Class {
@@ -71,8 +74,8 @@ pub(super) fn parse_path(pattern: &str) -> Vec<Vec<Part>> {
     .collect()
 }
 
-/// The tokens of the whole of `pattern`
-fn parse_whole(pattern: &str) -> Vec<Token> {
+/// The tokens of the whole of `pattern`, `/` included.
+pub(super) fn parse_whole(pattern: &str) -> Vec<Token> {
   let chars: Vec<char> = pattern.chars().collect();
   parse_tokens(&chars, 0, false).0
 }
@@ -147,8 +150,10 @@ fn parse_tokens(chars: &[char], start: usize, in_ext: bool) -> (Vec<Token>, usiz
         i += 2;
       }
       '*' => {
-        if !matches!(tokens.last(), Some(Token::Star)) {
-          tokens.push(Token::Star);
+        match tokens.last_mut() {
+          Some(last @ Token::Star) => *last = Token::DoubleStar,
+          Some(Token::DoubleStar) => {}
+          _ => tokens.push(Token::Star),
         }
         i += 1;
       }

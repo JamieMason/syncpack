@@ -346,10 +346,8 @@ fn create_patterns(is_include: bool, patterns: &[String]) -> Vec<PatternMatcher>
   patterns
     .iter()
     .filter(|pattern| *pattern != "**" && pattern.starts_with('!') != is_include)
-    .map(|pattern| {
-      let pattern = pattern.replace('!', "");
-      PatternMatcher::from_pattern(&pattern)
-    })
+    // Only the leading `!`, a later one may be an extglob such as `!(a)`
+    .map(|pattern| PatternMatcher::from_pattern(pattern.strip_prefix('!').unwrap_or(pattern)))
     .collect()
 }
 
