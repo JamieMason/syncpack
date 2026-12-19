@@ -1,5 +1,5 @@
 use {
-  crate::{catalog_name::CatalogName, errors::UnsupportedConfigError, rcfile::CustomType, source::SourceKind},
+  crate::{catalog_name::CatalogName, disk::section_pointer, errors::UnsupportedConfigError, rcfile::CustomType, source::SourceKind},
   serde::Serialize,
 };
 
@@ -50,7 +50,8 @@ impl DependencyType {
   /// that catalog's definitions, like any other.
   pub fn mark_those_which_read_a_catalog(dep_types: &mut [DependencyType], catalog_types: &[DependencyType]) {
     for dep_type in dep_types {
-      let reads_the_same_block = |catalog: &&DependencyType| catalog.source == dep_type.source && catalog.path == dep_type.path;
+      let block = section_pointer(&dep_type.path);
+      let reads_the_same_block = |catalog: &&DependencyType| catalog.source == dep_type.source && catalog.path == block;
       if let Some(catalog_type) = catalog_types.iter().find(reads_the_same_block) {
         dep_type.catalog = catalog_type.catalog.clone();
       }
@@ -86,7 +87,7 @@ impl DependencyType {
   pub fn parses_pnpm_override_keys(&self) -> bool {
     matches!(self.strategy, Strategy::VersionsByName)
       && match self.source {
-        SourceKind::PnpmWorkspace => self.path == "/overrides",
+        SourceKind::PnpmWorkspace => self.path == "/overrides" || self.path == "/overrides/rules",
         SourceKind::PackageJson => self.path == "/pnpm/overrides",
         SourceKind::YarnRc => false,
       }

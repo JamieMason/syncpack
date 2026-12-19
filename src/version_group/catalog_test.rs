@@ -3675,6 +3675,18 @@ mod custom_types_which_read_a_catalog {
     leaves_the_catalog_alone(new, "pnpm-workspace.yaml").await;
   }
 
+  /// pnpm 12 also keeps a catalog's packages under `catalog.entries`.
+  #[tokio::test]
+  async fn in_the_nested_form_of_the_pnpm_default_catalog() {
+    let new = || {
+      members(
+        TestBuilder::new().with_pnpm_catalogs("catalog:\n  entries:\n    foo: 1.0.0\n"),
+        json!({"strategy": "versionsByName", "path": "catalog.entries", "source": "PnpmWorkspace"}),
+      )
+    };
+    leaves_the_catalog_alone(new, "pnpm-workspace.yaml").await;
+  }
+
   /// It is one catalog, however many types read it.
   #[tokio::test]
   async fn counts_once_among_the_catalogs_which_define_a_dependency() {

@@ -1,6 +1,6 @@
 use {
   crate::disk::{
-    DiskIo, DiskIoError, File, YamlFile, location, parse_pnpm_yaml_file,
+    DiskIo, DiskIoError, File, YamlFile, location, package_map, parse_pnpm_yaml_file,
     pnpm_workspace::{PnpmWorkspaceError, selector::INCLUDE_KEY},
   },
   std::{
@@ -66,8 +66,8 @@ fn included_settings(spec: &str, contents: &YamlValue) -> Result<Mapping, PnpmWo
 pub fn reject_default_catalog_defined_twice(file: &str, contents: &YamlValue) -> Result<(), PnpmWorkspaceError> {
   let defines_catalog = contents
     .get("catalog")
-    .and_then(YamlValue::as_mapping)
-    .is_some_and(|catalog| !catalog.is_empty());
+    .and_then(|catalog| package_map("catalog", catalog))
+    .is_some_and(|packages| !packages.is_empty());
   let defines_catalogs_default = contents
     .get("catalogs")
     .and_then(YamlValue::as_mapping)

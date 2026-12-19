@@ -135,24 +135,50 @@ fn replace_value(
   route: yamlpath::Route<'static>,
   value: &YamlValue,
 ) -> Result<yamlpath::Document, yamlpatch::Error> {
-  // A mapping or list cannot be written into a scalar's span, such as filling in `catalog: ~`.
-  if matches!(value, YamlValue::Mapping(_) | YamlValue::Sequence(_)) {
-    return apply_patch(&document, route, yamlpatch::Op::Replace(value.clone()));
-  }
   // yamlpatch's `Op::Replace` splits the entry at its first `:`, which corrupts keys such as `zoo:prod`.
   match document.query_exact(&route)? {
-    Some(feature) => {
-      let value_span = alias_span_at(&document, &route).unwrap_or(feature.location.byte_span.0..feature.location.byte_span.1);
-      yaml_serde::to_string(value)
+    Some(feature) => match span_to_overwrite(&document, &route, &feature, value) {
+      Some(value_span) => yaml_serde::to_string(value)
         .map_err(yamlpatch::Error::from)
         .and_then(|replacement| {
           let mut source = document.source().to_string();
           source.replace_range(value_span, replacement.trim_end());
           yamlpath::Document::new(source).map_err(yamlpatch::Error::from)
-        })
-    }
+        }),
+      None => apply_patch(&document, route, yamlpatch::Op::Replace(value.clone())),
+    },
     None => apply_patch(&document, route, yamlpatch::Op::Replace(value.clone())),
   }
+}
+
+/// A block mapping or list cannot fill a scalar's span, and yamlpatch's mapping output does not read back inside a flow mapping.
+fn span_to_overwrite(
+  document: &yamlpath::Document,
+  route: &yamlpath::Route<'static>,
+  feature: &yamlpath::Feature,
+  value: &YamlValue,
+) -> Option<std::ops::Range<usize>> {
+  let alias_span = alias_span_at(document, route);
+  match value {
+    YamlValue::Mapping(mapping) if mapping.is_empty() && alias_span.is_none() => flow_mapping_span(document, feature),
+    YamlValue::Mapping(_) | YamlValue::Sequence(_) => None,
+    _ => Some(alias_span.unwrap_or(feature.location.byte_span.0..feature.location.byte_span.1)),
+  }
+}
+
+/// The span from the `{` of a flow mapping feature, keeping any tag or anchor written before it.
+fn flow_mapping_span(document: &yamlpath::Document, feature: &yamlpath::Feature) -> Option<std::ops::Range<usize>> {
+  // Read from the source text because yamlpath's `Feature::kind` panics on a tagged node.
+  let (start, end) = feature.location.byte_span;
+  let text = &document.source()[start..end];
+  let value = std::iter::successors(Some(text.trim_start()), |rest| {
+    rest
+      .starts_with(['!', '&'])
+      .then(|| rest.find(char::is_whitespace).map_or("", |at| rest[at..].trim_start()))
+  })
+  .last()
+  .unwrap_or(text);
+  value.starts_with('{').then(|| end - value.len()..end)
 }
 
 /// The span of the `*alias` token written as the value at `route`, which `query_exact` would follow to its anchor.

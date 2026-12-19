@@ -14,10 +14,11 @@ use {
 };
 
 mod edit;
+mod map_section;
 mod placeholders;
 mod write;
 
-pub use {edit::*, write::*};
+pub use {edit::*, map_section::*, write::*};
 
 /// A YAML file held in memory alongside its raw text and a queue of
 /// pending edit operations. The dual model lets reads (`json_view`,
