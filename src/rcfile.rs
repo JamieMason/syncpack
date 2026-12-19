@@ -26,83 +26,55 @@ pub mod update_group;
 pub mod value_group;
 
 pub fn compute_all_dependency_types(custom_types: &BTreeMap<String, CustomType>) -> Result<Vec<DependencyType>, UnsupportedConfigError> {
-  let default_types = BTreeMap::from([
-    (
-      String::from("dev"),
-      CustomType {
-        strategy: String::from("versionsByName"),
-        name_path: None,
-        path: String::from("devDependencies"),
-        source: None,
-        unknown_fields: HashMap::new(),
-      },
-    ),
-    (
-      String::from("local"),
-      CustomType {
-        strategy: String::from("name~version"),
-        name_path: Some(String::from("name")),
-        path: String::from("version"),
-        source: None,
-        unknown_fields: HashMap::new(),
-      },
-    ),
-    (
-      String::from("overrides"),
-      CustomType {
-        strategy: String::from("versionsByName"),
-        name_path: None,
-        path: String::from("overrides"),
-        source: None,
-        unknown_fields: HashMap::new(),
-      },
-    ),
-    (
-      String::from("peer"),
-      CustomType {
-        strategy: String::from("versionsByName"),
-        name_path: None,
-        path: String::from("peerDependencies"),
-        source: None,
-        unknown_fields: HashMap::new(),
-      },
-    ),
-    (
-      String::from("pnpmOverrides"),
-      CustomType {
-        strategy: String::from("versionsByName"),
-        name_path: None,
-        path: String::from("overrides"),
-        source: Some(String::from("PnpmWorkspace")),
-        unknown_fields: HashMap::new(),
-      },
-    ),
-    (
-      String::from("prod"),
-      CustomType {
-        strategy: String::from("versionsByName"),
-        name_path: None,
-        path: String::from("dependencies"),
-        source: None,
-        unknown_fields: HashMap::new(),
-      },
-    ),
-    (
-      String::from("resolutions"),
-      CustomType {
-        strategy: String::from("versionsByName"),
-        name_path: None,
-        path: String::from("resolutions"),
-        source: None,
-        unknown_fields: HashMap::new(),
-      },
-    ),
-  ]);
-  default_types
+  default_dependency_types()
     .iter()
     .chain(custom_types.iter())
     .map(|(name, custom_type)| DependencyType::new(name, custom_type))
     .collect()
+}
+
+/// The dependency types syncpack knows without any `customTypes` config.
+fn default_dependency_types() -> BTreeMap<String, CustomType> {
+  [
+    ("dev", versions_by_name("devDependencies")),
+    (
+      "local",
+      CustomType {
+        name_path: Some(String::from("name")),
+        ..built_in_type("name~version", "version")
+      },
+    ),
+    ("overrides", versions_by_name("overrides")),
+    ("peer", versions_by_name("peerDependencies")),
+    (
+      "pnpmOverrides",
+      CustomType {
+        source: Some(String::from("PnpmWorkspace")),
+        ..versions_by_name("overrides")
+      },
+    ),
+    ("prod", versions_by_name("dependencies")),
+    ("resolutions", versions_by_name("resolutions")),
+  ]
+  .into_iter()
+  .map(|(name, custom_type)| (String::from(name), custom_type))
+  .collect()
+}
+
+/// A dependency type whose versions are in an object of names to versions at `path`.
+fn versions_by_name(path: &str) -> CustomType {
+  built_in_type("versionsByName", path)
+}
+
+/// A dependency type read with `strategy` from `path` in each package.json.
+fn built_in_type(strategy: &str, path: &str) -> CustomType {
+  CustomType {
+    strategy: String::from(strategy),
+    name_path: None,
+    path: String::from(path),
+    source: None,
+    unknown_fields: HashMap::new(),
+  }
 }
 
 fn default_max_concurrent_requests() -> usize {
