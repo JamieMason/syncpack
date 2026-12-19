@@ -95,65 +95,80 @@ impl Sources {
   fn dependency_reads<'a>(&'a self, disk: &'a Disk, dep_types: &'a [DependencyType], yaml_json: &'a YamlJson) -> Vec<DependencyRead<'a>> {
     // A set, so that checking every source for membership is not quadratic
     let user_source_indices: HashSet<usize> = self.user_source_indices.iter().copied().collect();
-    let read_of_yaml = |dep_type_idx: usize, dep_type: &'a DependencyType| {
-      let (yaml, yaml_idx) = match dep_type.source {
-        SourceKind::YarnRc => (yaml_json.yarnrc.as_ref()?, self.yarnrc_source_idx?),
-        SourceKind::PnpmWorkspace | SourceKind::PackageJson => (yaml_json.pnpm_workspace.as_ref()?, self.pnpm_yaml_source_idx?),
-      };
-      Some(DependencyRead {
-        dep_type_idx,
-        dep_type,
-        contents: yaml,
-        source_idx: SourceIdx(yaml_idx),
-      })
-    };
+    let indexed_dep_types = || dep_types.iter().enumerate();
     let mut reads: Vec<DependencyRead> = Vec::new();
-
-    // Pass 1: catalog dep types iterate the canonical source.
-    for (dep_type_idx, dep_type) in dep_types.iter().enumerate().filter(|(_, d)| d.catalog.is_some()) {
-      match dep_type.source {
-        SourceKind::PackageJson => {
-          // Bun catalogs always live in the root pkg.json.
-          if let Some(root_idx) = disk.package_json_root_idx
-            && let Some(source_idx) = self
-              .all
-              .iter()
-              .position(|s| matches!(s, Source::Package { file_idx, .. } if *file_idx == root_idx))
-          {
-            reads.push(DependencyRead {
-              dep_type_idx,
-              dep_type,
-              contents: &disk.package_json_files[root_idx].contents,
-              source_idx: SourceIdx(source_idx),
-            });
-          }
-        }
-        SourceKind::PnpmWorkspace | SourceKind::YarnRc => reads.extend(read_of_yaml(dep_type_idx, dep_type)),
-      }
+    for (dep_type_idx, dep_type) in indexed_dep_types().filter(|(_, d)| d.catalog.is_some()) {
+      reads.extend(self.catalog_read(disk, dep_type_idx, dep_type, yaml_json));
     }
-
-    // Pass 2: non-catalog dep types iterate user_source_indices (or yaml
-    // when source is PnpmWorkspace).
-    for (dep_type_idx, dep_type) in dep_types.iter().enumerate().filter(|(_, d)| d.catalog.is_none()) {
+    for (dep_type_idx, dep_type) in indexed_dep_types().filter(|(_, d)| d.catalog.is_none()) {
       match dep_type.source {
-        SourceKind::PackageJson => {
-          for (source_idx, source) in self.all.iter().enumerate() {
-            let Source::Package { file_idx, .. } = source else { continue };
-            if !user_source_indices.contains(file_idx) {
-              continue;
-            }
-            reads.push(DependencyRead {
-              dep_type_idx,
-              dep_type,
-              contents: &disk.package_json_files[*file_idx].contents,
-              source_idx: SourceIdx(source_idx),
-            });
-          }
-        }
-        SourceKind::PnpmWorkspace | SourceKind::YarnRc => reads.extend(read_of_yaml(dep_type_idx, dep_type)),
+        SourceKind::PackageJson => reads.extend(self.user_package_reads(disk, dep_type_idx, dep_type, &user_source_indices)),
+        SourceKind::PnpmWorkspace | SourceKind::YarnRc => reads.extend(self.yaml_read(dep_type_idx, dep_type, yaml_json)),
       }
     }
     reads
+  }
+
+  /// Where a catalog dependency type is read: Bun catalogs always live in
+  /// the root package.json, the others in their yaml file.
+  fn catalog_read<'a>(
+    &'a self,
+    disk: &'a Disk,
+    dep_type_idx: usize,
+    dep_type: &'a DependencyType,
+    yaml_json: &'a YamlJson,
+  ) -> Option<DependencyRead<'a>> {
+    match dep_type.source {
+      SourceKind::PackageJson => self.root_package_read(disk, dep_type_idx, dep_type),
+      SourceKind::PnpmWorkspace | SourceKind::YarnRc => self.yaml_read(dep_type_idx, dep_type, yaml_json),
+    }
+  }
+
+  fn root_package_read<'a>(&'a self, disk: &'a Disk, dep_type_idx: usize, dep_type: &'a DependencyType) -> Option<DependencyRead<'a>> {
+    let root_idx = disk.package_json_root_idx?;
+    let source_idx = self
+      .all
+      .iter()
+      .position(|s| matches!(s, Source::Package { file_idx, .. } if *file_idx == root_idx))?;
+    Some(DependencyRead {
+      dep_type_idx,
+      dep_type,
+      contents: &disk.package_json_files[root_idx].contents,
+      source_idx: SourceIdx(source_idx),
+    })
+  }
+
+  /// A read of each package.json the user's source patterns match.
+  fn user_package_reads<'a, 's>(
+    &'a self,
+    disk: &'a Disk,
+    dep_type_idx: usize,
+    dep_type: &'a DependencyType,
+    user_source_indices: &'s HashSet<usize>,
+  ) -> impl Iterator<Item = DependencyRead<'a>> + use<'a, 's> {
+    self.all.iter().enumerate().filter_map(move |(source_idx, source)| {
+      let Source::Package { file_idx, .. } = source else { return None };
+      user_source_indices.contains(file_idx).then(|| DependencyRead {
+        dep_type_idx,
+        dep_type,
+        contents: &disk.package_json_files[*file_idx].contents,
+        source_idx: SourceIdx(source_idx),
+      })
+    })
+  }
+
+  /// The read of the yaml file a dependency type lives in, if the project has it.
+  fn yaml_read<'a>(&self, dep_type_idx: usize, dep_type: &'a DependencyType, yaml_json: &'a YamlJson) -> Option<DependencyRead<'a>> {
+    let (yaml, yaml_idx) = match dep_type.source {
+      SourceKind::YarnRc => (yaml_json.yarnrc.as_ref()?, self.yarnrc_source_idx?),
+      SourceKind::PnpmWorkspace | SourceKind::PackageJson => (yaml_json.pnpm_workspace.as_ref()?, self.pnpm_yaml_source_idx?),
+    };
+    Some(DependencyRead {
+      dep_type_idx,
+      dep_type,
+      contents: yaml,
+      source_idx: SourceIdx(yaml_idx),
+    })
   }
 }
 
