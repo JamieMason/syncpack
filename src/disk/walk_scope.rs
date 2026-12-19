@@ -146,6 +146,18 @@ impl WalkScope {
 }
 
 impl ScopePattern {
+  /// An exclude which is not understood can only make this scope enter more
+  /// directories than it needs to, so it is kept as one which rules out
+  /// nothing in particular.
+  fn unparsed_exclude() -> Self {
+    Self {
+      is_exclude: true,
+      segments: vec![ScopeSegment::AnyDepth],
+      file_name: String::new(),
+      excludes_all_inside: None,
+    }
+  }
+
   /// `None` for a pattern of a kind which is not reasoned about.
   fn new(pattern: &str) -> Option<Self> {
     let (is_exclude, pattern) = match pattern.strip_prefix('!') {
@@ -158,14 +170,7 @@ impl ScopePattern {
     let is_anchored = pattern.contains('/');
     let pattern = pattern.strip_prefix('/').unwrap_or(pattern);
     if !is_anchored || pattern.ends_with('/') || pattern.contains(['{', '}', '\\']) {
-      // An exclude which is not understood can only make this scope enter
-      // more directories than it needs to
-      return is_exclude.then(|| Self {
-        is_exclude,
-        segments: vec![ScopeSegment::AnyDepth],
-        file_name: String::new(),
-        excludes_all_inside: None,
-      });
+      return is_exclude.then(Self::unparsed_exclude);
     }
     let glob = |text: &str| {
       GlobBuilder::new(text)
@@ -189,12 +194,7 @@ impl ScopePattern {
       })
       .collect::<Option<Vec<ScopeSegment>>>();
     let Some(segments) = segments else {
-      return is_exclude.then(|| Self {
-        is_exclude,
-        segments: vec![ScopeSegment::AnyDepth],
-        file_name: String::new(),
-        excludes_all_inside: None,
-      });
+      return is_exclude.then(Self::unparsed_exclude);
     };
     let file_name = parts.last().copied().unwrap_or_default().to_string();
     // `<dirs>/**/<file name>`, where the file name is literal
