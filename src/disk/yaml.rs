@@ -3,6 +3,7 @@
 
 use {
   super::{DetectedFormatting, DiskIoError, detect_formatting},
+  crate::disk::yaml::placeholders::parse_with_placeholders_set_aside,
   serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor},
@@ -13,6 +14,7 @@ use {
 };
 
 mod edit;
+mod placeholders;
 mod write;
 
 pub use {edit::*, write::*};
@@ -32,6 +34,9 @@ pub struct YamlFile {
   pub patches: Vec<PendingYamlOp>,
   /// `true` once `contents` has been mutated and not yet written to disk.
   pub dirty: bool,
+  /// `true` when `raw` only parsed once its `${...}` placeholders were set
+  /// aside, so they must be set aside again to patch it.
+  pub placeholders_set_aside: bool,
 }
 
 /// Leaves out the text of the file, which may hold a token.
@@ -75,7 +80,7 @@ pub enum PendingYamlOp {
 /// formatting via `yamlpatch`.
 #[cfg(test)]
 pub fn parse_yaml_file(raw: String, filepath: PathBuf) -> Option<YamlFile> {
-  match parse_yaml_file_strict(raw, filepath.clone()) {
+  match parse_pnpm_yaml_file(raw, filepath.clone()) {
     Ok(file) => Some(file),
     Err(err) => {
       log::error!("Invalid YAML at {}: {err}", filepath.to_str().unwrap_or("unknown"));
@@ -84,22 +89,45 @@ pub fn parse_yaml_file(raw: String, filepath: PathBuf) -> Option<YamlFile> {
   }
 }
 
-/// Strict parse: returns `Err` on invalid YAML. Used by `LiveDiskIo`
-/// where the I/O layer already wraps errors.
+/// Read yaml text strictly, as Yarn reads `.yarnrc.yml`. `Err` on invalid YAML.
 pub(crate) fn parse_yaml_file_strict(raw: String, filepath: PathBuf) -> Result<YamlFile, DiskIoError> {
-  parse_contents(&raw).map_err(DiskIoError::YamlParse).map(|contents| YamlFile {
+  parse_contents(&raw)
+    .map_err(DiskIoError::YamlParse)
+    .map(|contents| loaded_yaml_file(raw, filepath, contents, false))
+}
+
+/// Read yaml text as pnpm reads its config files. `Err` on invalid YAML.
+pub(crate) fn parse_pnpm_yaml_file(raw: String, filepath: PathBuf) -> Result<YamlFile, DiskIoError> {
+  parse_as_pnpm(&raw)
+    .map_err(DiskIoError::YamlParse)
+    .map(|(contents, placeholders_set_aside)| loaded_yaml_file(raw, filepath, contents, placeholders_set_aside))
+}
+
+fn loaded_yaml_file(raw: String, filepath: PathBuf, contents: YamlValue, placeholders_set_aside: bool) -> YamlFile {
+  YamlFile {
     filepath,
     formatting: detect_formatting(&raw),
     contents,
     raw,
     patches: Vec::new(),
     dirty: false,
-  })
+    placeholders_set_aside,
+  }
 }
 
 /// Parse yaml text as syncpack reads it, ignoring a leading byte order mark.
 pub(in crate::disk) fn parse_contents(raw: &str) -> Result<YamlValue, yaml_serde::Error> {
   yaml_serde::from_str::<YamlValue>(without_byte_order_mark(raw).1)
+}
+
+/// Parse yaml text as pnpm reads it, and say whether its placeholders had to
+/// be set aside.
+fn parse_as_pnpm(raw: &str) -> Result<(YamlValue, bool), yaml_serde::Error> {
+  parse_contents(raw).map(|contents| (contents, false)).or_else(|error| {
+    parse_with_placeholders_set_aside(without_byte_order_mark(raw).1)
+      .map(|contents| (contents, true))
+      .ok_or(error)
+  })
 }
 
 const BYTE_ORDER_MARK: &str = "\u{feff}";
@@ -124,6 +152,7 @@ pub fn empty_yaml_file(filepath: PathBuf) -> YamlFile {
     raw: String::new(),
     patches: Vec::new(),
     dirty: false,
+    placeholders_set_aside: false,
   }
 }
 

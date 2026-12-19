@@ -1,8 +1,9 @@
 use {
   crate::{
+    config_warning::ConfigWarning,
     env::Env,
     registry::config::{
-      AuthEntry, ConfigWarning, MatchRule, RegistryConfig, Route, ScopeRoute,
+      AuthEntry, MatchRule, RegistryConfig, Route, ScopeRoute,
       config_test::{env, sent},
       npmrc::{derive, layer, parse, replace_env, route, unescape_env, withhold},
     },

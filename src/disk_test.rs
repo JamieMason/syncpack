@@ -3,9 +3,9 @@ use {
     catalog_name::CatalogName,
     catalog_strategy::pnpm_or_bun_catalog_name,
     disk::{
-      Disk, DiskIoError, File, PackageJsonRead, PackageManager, PendingYamlOp, YarnFlavour, detect_formatting, empty_yaml_file,
-      ensure_object_path, insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_from_block, remove_prop,
-      render_yaml_bytes, set_nested_prop, set_prop,
+      Disk, DiskIoError, DiskLoadError, File, PackageJsonRead, PackageManager, PendingYamlOp, YarnFlavour, detect_formatting,
+      empty_yaml_file, ensure_object_path, insert_catalog_definition, json_values_differ, json_view, parse_yaml_file, remove_from_block,
+      remove_prop, render_yaml_bytes, set_nested_prop, set_prop,
     },
     specifier::Specifier,
     test::{builder::TestBuilder, log_capture::capture, mock_disk::MockDiskIo},
@@ -14,6 +14,10 @@ use {
   serde_json::json,
   std::path::PathBuf,
 };
+
+/// Loading and validating the `include` of pnpm-workspace.yaml
+#[path = "disk/pnpm_workspace_test.rs"]
+mod pnpm_workspace_test;
 
 fn legacy() -> CatalogName {
   CatalogName::Named("legacy".to_string())
@@ -43,7 +47,7 @@ fn reports_invalid_pnpm_workspace_yaml_instead_of_ignoring_it() {
   io.add_file("pnpm-workspace.yaml", "catalogs:\n  tooling: [\n".to_string());
   let err = Disk::from_workspace(&io, io.root()).unwrap_err();
   assert!(
-    matches!(err, DiskIoError::YamlParse(_)),
+    matches!(err, DiskLoadError::Io(DiskIoError::YamlParse(_))),
     "malformed workspace YAML must be reported, got {err:?}"
   );
 }
@@ -790,7 +794,7 @@ fn fresh_yaml_ends_with_exactly_one_newline() {
 const BOM: &str = "\u{FEFF}";
 
 /// Load yaml through the reader `Disk::from_workspace` uses.
-fn yaml_loaded_from_workspace(raw: &str) -> Result<crate::disk::YamlFile, DiskIoError> {
+fn yaml_loaded_from_workspace(raw: &str) -> Result<crate::disk::PnpmWorkspace, DiskLoadError> {
   let mut io = MockDiskIo::new();
   io.add_file("pnpm-workspace.yaml", raw.to_string());
   Disk::from_workspace(&io, io.root()).map(|disk| disk.pnpm_workspace.expect("pnpm-workspace.yaml should be loaded"))
@@ -799,9 +803,11 @@ fn yaml_loaded_from_workspace(raw: &str) -> Result<crate::disk::YamlFile, DiskIo
 #[test]
 fn yaml_with_byte_order_mark_keeps_it_and_changes_only_the_added_line_on_render() {
   let body = "packages:\n  - \"packages/*\"\ncatalog:\n  react: ^18.0.0\n";
-  let mut yaml = yaml_loaded_from_workspace(&format!("{BOM}{body}")).unwrap_or_else(|err| panic!("BOM-prefixed yaml must load: {err:?}"));
-  insert_catalog_definition(&mut yaml, &CatalogName::Default, "lodash", &Specifier::new("^4.0.0"));
-  assert_eq!(render(&yaml), format!("{BOM}{body}  lodash: ^4.0.0\n"));
+  let mut workspace =
+    yaml_loaded_from_workspace(&format!("{BOM}{body}")).unwrap_or_else(|err| panic!("BOM-prefixed yaml must load: {err:?}"));
+  let yaml = workspace.root_mut();
+  insert_catalog_definition(yaml, &CatalogName::Default, "lodash", &Specifier::new("^4.0.0"));
+  assert_eq!(render(yaml), format!("{BOM}{body}  lodash: ^4.0.0\n"));
 }
 
 #[test]
@@ -1613,7 +1619,7 @@ fn write_dirty_writes_only_dirty_files_and_resets_flags() {
     package_json_files: vec![clean, dirty],
     package_json_root_idx: None,
     package_manager: None,
-    pnpm_workspace: Some(yaml),
+    pnpm_workspace: Some(crate::disk::PnpmWorkspace::from_root(yaml)),
     yarn_flavour: None,
     yarnrc: None,
   };
@@ -1626,7 +1632,7 @@ fn write_dirty_writes_only_dirty_files_and_resets_flags() {
     io.written_text(&disk.package_json_files[1].filepath).is_some(),
     "dirty file written"
   );
-  let yaml = disk.pnpm_workspace.as_ref().unwrap();
+  let yaml = disk.pnpm_workspace.as_ref().unwrap().root();
   assert!(io.written_text(&yaml.filepath).is_some(), "dirty yaml written");
   assert!(!disk.package_json_files[1].dirty && !yaml.dirty, "dirty flags reset");
 }
@@ -1649,7 +1655,7 @@ fn write_dirty_writes_every_package_json_it_can_and_names_each_which_failed() {
     package_json_files: ["a", "b", "c"].map(dirty_package_json).into(),
     package_json_root_idx: None,
     package_manager: None,
-    pnpm_workspace: Some(yaml),
+    pnpm_workspace: Some(crate::disk::PnpmWorkspace::from_root(yaml)),
     yarn_flavour: None,
     yarnrc: None,
   };
@@ -1658,7 +1664,7 @@ fn write_dirty_writes_every_package_json_it_can_and_names_each_which_failed() {
     .expect_err("a failed write must be an error")
     .to_string();
   let [a, b, c] = [0, 1, 2].map(|i| disk.package_json_files[i].filepath.clone());
-  let yaml_path = disk.pnpm_workspace.as_ref().unwrap().filepath.clone();
+  let yaml_path = disk.pnpm_workspace.as_ref().unwrap().root().filepath.clone();
   assert!(io.written_text(&a).is_some(), "file before the failure written");
   assert!(io.written_text(&c).is_some(), "file after the failure written");
   assert!(io.written_text(&b).is_none(), "failed file not written");
@@ -2507,7 +2513,10 @@ fn unreadable_yarnrc_is_reported_by_name_without_quoting_the_file() {
   for (label, contents, hidden_key, phrase) in unreadable_yarnrcs() {
     let io = yarn_io(contents);
     let err = Disk::from_workspace(&io, io.root()).expect_err("an unreadable .yarnrc.yml must be reported");
-    assert!(matches!(err, DiskIoError::YarnrcUnreadable { .. }), "[{label}] got {err:?}");
+    assert!(
+      matches!(err, DiskLoadError::Io(DiskIoError::YarnrcUnreadable { .. })),
+      "[{label}] got {err:?}"
+    );
     let display = format!("{err}");
     let debug = format!("{err:?}");
     assert!(display.contains(".yarnrc.yml"), "[{label}] Display must name the file: {display}");
@@ -2551,11 +2560,47 @@ async fn unreadable_yarnrc_aborts_the_command_without_quoting_the_file() {
 }
 
 #[test]
+fn a_yarnrc_with_a_flow_style_placeholder_is_not_valid_yaml_as_yarn_reads_it() {
+  let io = yarn_io("{catalog: {react: ^19.0.0}, cacheFolder: ${HOME}/c}\n");
+  let err = Disk::from_workspace(&io, io.root()).expect_err("yarn has no placeholder retry, so the file is invalid");
+  let display = err.to_string();
+  assert!(
+    display.contains(".yarnrc.yml is not valid YAML at line 1, column 43"),
+    "got {display}"
+  );
+}
+
+#[test]
+fn a_double_quoted_escape_cannot_forge_a_placeholder_marker() {
+  let yaml = yaml_from("{a: ${X}, b: \"syncpackplaceholder\\x30_0_\"}\n");
+  assert_eq!(yaml.contents.get("a").and_then(|v| v.as_str()), Some("${X}"));
+  assert_eq!(yaml.contents.get("b").and_then(|v| v.as_str()), Some("syncpackplaceholder0_0_"));
+}
+
+#[test]
+fn thousands_of_placeholder_markers_in_the_text_still_leave_an_unused_one() {
+  let markers = (0..5000)
+    .map(|counter| format!("syncpackplaceholder{counter}_"))
+    .collect::<Vec<_>>()
+    .join(" ");
+  let yaml = yaml_from(&format!("{{a: ${{X}}, b: \"{markers}\"}}\n# {markers}\n"));
+  assert_eq!(yaml.contents.get("a").and_then(|v| v.as_str()), Some("${X}"));
+  assert_eq!(yaml.contents.get("b").and_then(|v| v.as_str()), Some(markers.as_str()));
+}
+
+#[test]
+fn a_double_quoted_line_continuation_cannot_forge_a_placeholder_marker() {
+  let yaml = yaml_from("{a: ${X}, b: \"syncpackplace\\\n  holder0_0_\"}\n");
+  assert_eq!(yaml.contents.get("a").and_then(|v| v.as_str()), Some("${X}"));
+  assert_eq!(yaml.contents.get("b").and_then(|v| v.as_str()), Some("syncpackplaceholder0_0_"));
+}
+
+#[test]
 fn invalid_pnpm_workspace_yaml_keeps_the_generic_yaml_error() {
   let mut io = MockDiskIo::new();
   io.add_file("pnpm-workspace.yaml", "catalogs:\n  tooling: [\n".to_string());
   let err = Disk::from_workspace(&io, io.root()).unwrap_err();
-  assert!(matches!(err, DiskIoError::YamlParse(_)), "got {err:?}");
+  assert!(matches!(err, DiskLoadError::Io(DiskIoError::YamlParse(_))), "got {err:?}");
   assert!(
     !format!("{err}").contains(".yarnrc.yml"),
     "pnpm error must not mention .yarnrc.yml: {err}"

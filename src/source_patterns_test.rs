@@ -118,7 +118,7 @@ mod source_mode {
     let yaml = format!("packages:\n{}\n", lines.join("\n"));
     let mut disk = empty_disk();
     disk.package_manager = Some(PackageManager::Pnpm);
-    disk.pnpm_workspace = Some(mock::pnpm_yaml_file_from_str(&yaml));
+    disk.pnpm_workspace = Some(crate::disk::PnpmWorkspace::from_root(mock::pnpm_yaml_file_from_str(&yaml)));
     disk
   }
 
@@ -278,7 +278,9 @@ mod source_mode {
     disk.package_json_files = with_workspaces.package_json_files;
     disk.package_json_root_idx = with_workspaces.package_json_root_idx;
     assert_eq!(get_source_patterns(&config, &disk), vec!["apps/*/package.json", "/package.json"]);
-    disk.pnpm_workspace = Some(mock::pnpm_yaml_file_from_str("catalog:\n  zoo: 1.0.0\n"));
+    disk.pnpm_workspace = Some(crate::disk::PnpmWorkspace::from_root(mock::pnpm_yaml_file_from_str(
+      "catalog:\n  zoo: 1.0.0\n",
+    )));
     assert_eq!(
       get_source_patterns(&config, &disk),
       vec!["/package.json", "packages/*/package.json"],

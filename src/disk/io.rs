@@ -3,8 +3,8 @@
 
 use {
   super::{
-    DiskIoError, File, FoundPackageJsons, NodeJsError, YamlFile, detect_formatting, get_pretty_json_bytes, nodejs, parse_text_file,
-    parse_yaml_file_strict, read_package_jsons, walk,
+    DiskIoError, File, FoundPackageJsons, NodeJsError, YamlFile, detect_formatting, get_pretty_json_bytes, nodejs, parse_pnpm_yaml_file,
+    parse_text_file, parse_yaml_file_strict, read_package_jsons, walk,
   },
   std::{
     fs,
@@ -19,6 +19,10 @@ pub trait DiskIo: Sync {
   fn exec_node_command(&self, current_dir: &Path, args: &[&str]) -> Result<String, NodeJsError>;
   /// Check if a file exists on disk
   fn path_exists(&self, filepath: &Path) -> bool;
+  /// Check if a path is a file, following symbolic links
+  fn is_file(&self, filepath: &Path) -> bool;
+  /// The absolute path with every symbolic link followed, which must exist
+  fn canonicalize(&self, filepath: &Path) -> std::io::Result<PathBuf>;
   /// Read a JSON file from disk
   fn read_json_file<V: serde::de::DeserializeOwned>(&self, filepath: &Path) -> Option<Result<File<V>, DiskIoError>>;
   /// Read a file from disk as raw bytes. Used by callers (e.g. the
@@ -27,8 +31,14 @@ pub trait DiskIo: Sync {
   fn read_bytes(&self, filepath: &Path) -> Option<Result<Vec<u8>, DiskIoError>>;
   /// Read a file from disk to a string
   fn read_textfile(&self, filepath: &Path) -> Option<Result<File<String>, DiskIoError>>;
-  /// Read a YAML file from disk
+  /// Read a YAML file from disk strictly, as Yarn reads `.yarnrc.yml`
   fn read_yaml_file(&self, filepath: &Path) -> Option<Result<YamlFile, DiskIoError>>;
+  /// Read a YAML file from disk as pnpm reads its config files
+  fn read_pnpm_yaml_file(&self, filepath: &Path) -> Option<Result<YamlFile, DiskIoError>> {
+    self
+      .read_textfile(filepath)
+      .map(|res| res.and_then(|file| parse_pnpm_yaml_file(file.contents, file.filepath)))
+  }
   /// Read a YAML file as a typed value. Used for read-only typed
   /// configs (e.g. `.syncpackrc.yaml`). Distinct from `read_yaml_file`
   /// which carries the raw text + patch queue used for format-preserving
@@ -100,6 +110,14 @@ impl DiskIo for LiveDiskIo {
 
   fn path_exists(&self, filepath: &Path) -> bool {
     filepath.exists()
+  }
+
+  fn is_file(&self, filepath: &Path) -> bool {
+    filepath.is_file()
+  }
+
+  fn canonicalize(&self, filepath: &Path) -> std::io::Result<PathBuf> {
+    fs::canonicalize(filepath)
   }
 
   fn read_bytes(&self, filepath: &Path) -> Option<Result<Vec<u8>, DiskIoError>> {

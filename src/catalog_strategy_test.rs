@@ -10,6 +10,7 @@ use {
     test::{
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
+      mock_disk::MockDiskIo,
     },
   },
   serde_json::json,
@@ -39,7 +40,8 @@ fn dep_types_returns_pnpm_dep_types_for_yaml() {
   let mut disk = empty_disk();
   disk.package_manager = Some(PackageManager::Pnpm);
   let yaml = "catalog:\n  react: ^18.0.0\ncatalogs:\n  legacy:\n    react: ^17.0.0\n";
-  disk.pnpm_workspace = parse_yaml_file(yaml.to_string(), PathBuf::from("/test/pnpm-workspace.yaml"));
+  disk.pnpm_workspace =
+    parse_yaml_file(yaml.to_string(), PathBuf::from("/test/pnpm-workspace.yaml")).map(crate::disk::PnpmWorkspace::from_root);
 
   let dep_types = CatalogStrategy::of(&disk)
     .dep_types(&disk)
@@ -157,7 +159,8 @@ fn bun_disk(root: serde_json::Value) -> Disk {
 fn pnpm_disk(yaml: &str) -> Disk {
   let mut disk = empty_disk();
   disk.package_manager = Some(PackageManager::Pnpm);
-  disk.pnpm_workspace = parse_yaml_file(yaml.to_string(), PathBuf::from("/test/pnpm-workspace.yaml"));
+  disk.pnpm_workspace =
+    parse_yaml_file(yaml.to_string(), PathBuf::from("/test/pnpm-workspace.yaml")).map(crate::disk::PnpmWorkspace::from_root);
   disk
 }
 
@@ -188,8 +191,12 @@ fn bun_catalogs_default_dep_type_points_at_the_block_that_holds_the_entries() {
 
 #[test]
 fn pnpm_catalog_and_catalogs_default_is_an_error_naming_the_file() {
-  let disk = pnpm_disk("catalog:\n  react: ^18.0.0\ncatalogs:\n  default:\n    react: ^17.0.0\n");
-  let err = CatalogStrategy::of(&disk).dep_types(&disk).unwrap_err().to_string();
+  let mut io = MockDiskIo::new();
+  io.add_file(
+    "pnpm-workspace.yaml",
+    "catalog:\n  react: ^18.0.0\ncatalogs:\n  default:\n    react: ^17.0.0\n".to_string(),
+  );
+  let err = Disk::from_workspace(&io, io.root()).unwrap_err().to_string();
   assert!(err.contains("pnpm-workspace.yaml"), "error must name the file: {err}");
   assert!(err.contains("catalogs.default"), "error must name the clash: {err}");
 }

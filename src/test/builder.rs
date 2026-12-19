@@ -630,11 +630,12 @@ impl TestBuilder {
     let pnpm_workspace = self
       .pnpm_yaml
       .as_ref()
-      .and_then(|raw| parse_yaml_file(raw.clone(), PathBuf::from("/test/pnpm-workspace.yaml")));
+      .and_then(|raw| parse_yaml_file(raw.clone(), PathBuf::from("/test/pnpm-workspace.yaml")))
+      .map(crate::disk::PnpmWorkspace::from_root);
     let yarnrc = self
       .yarnrc_yaml
       .as_ref()
-      .and_then(|raw| parse_yaml_file(raw.clone(), PathBuf::from("/test/.yarnrc.yml")));
+      .and_then(|raw| crate::disk::parse_yaml_file_strict(raw.clone(), PathBuf::from("/test/.yarnrc.yml")).ok());
     Disk {
       cwd,
       lerna_json: None,

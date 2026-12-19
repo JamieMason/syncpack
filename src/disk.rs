@@ -26,11 +26,20 @@ mod io;
 mod nodejs;
 mod package_json;
 mod package_manager;
+mod pnpm_workspace;
 mod walk;
 mod walk_scope;
 mod yaml;
 
-pub use {error::*, file::*, io::*, package_json::*, package_manager::*, yaml::*};
+pub use {
+  error::*,
+  file::*,
+  io::*,
+  package_json::*,
+  package_manager::*,
+  pnpm_workspace::{PnpmFileId, PnpmWorkspace, PnpmWorkspaceError},
+  yaml::*,
+};
 
 /// The owner of all writable files in the workspace
 #[derive(Debug)]
@@ -41,14 +50,14 @@ pub struct Disk {
   pub package_json_files: Vec<File<serde_json::Value>>,
   pub package_json_root_idx: Option<usize>,
   pub package_manager: Option<PackageManager>,
-  pub pnpm_workspace: Option<YamlFile>,
+  pub pnpm_workspace: Option<PnpmWorkspace>,
   pub yarn_flavour: Option<YarnFlavour>,
   /// Only the root `.yarnrc.yml` of a Yarn project, not those of parent or home directories.
   pub yarnrc: Option<YamlFile>,
 }
 
 impl Disk {
-  pub fn from_workspace<T: DiskIo>(io: &T, directory: &Path) -> Result<Self, DiskIoError> {
+  pub fn from_workspace<T: DiskIo>(io: &T, directory: &Path) -> Result<Self, DiskLoadError> {
     let lerna_json = io.read_json_file(&directory.join("lerna.json"));
     let package_json_root_file = io.read_json_file(&directory.join("package.json"));
     let root_contents = package_json_root_file
@@ -57,7 +66,7 @@ impl Disk {
       .map(|file| &file.contents);
     let package_manager = Some(PackageManager::detect(io, directory, root_contents));
     let pnpm_workspace = if let Some(PackageManager::Pnpm) = package_manager {
-      io.read_yaml_file(&directory.join("pnpm-workspace.yaml")).transpose()?
+      read_pnpm_workspace(io, directory)?
     } else {
       None
     };
@@ -98,8 +107,8 @@ impl Disk {
   /// written stops every package.json write, as they may point at its
   /// catalogs.
   pub fn write_dirty<D: DiskIo>(&mut self, io: &D, indent: Option<&str>) -> Result<(), WriteErrors> {
-    let rendered =
-      render_dirty_yaml_files([self.pnpm_workspace.as_mut(), self.yarnrc.as_mut()]).map_err(|error| WriteErrors(vec![error]))?;
+    let rendered = render_dirty_yaml_files([self.pnpm_workspace.as_mut().map(PnpmWorkspace::root_mut), self.yarnrc.as_mut()])
+      .map_err(|error| WriteErrors(vec![error]))?;
     let yaml_errors = Self::write_dirty_yaml_files(rendered, io, indent);
     if !yaml_errors.is_empty() {
       return Err(WriteErrors(yaml_errors));
@@ -187,6 +196,15 @@ impl Disk {
       }
     }
   }
+}
+
+/// pnpm-workspace.yaml and every file its `include` names, if there is one
+fn read_pnpm_workspace<T: DiskIo>(io: &T, directory: &Path) -> Result<Option<PnpmWorkspace>, DiskLoadError> {
+  io.read_pnpm_yaml_file(&directory.join("pnpm-workspace.yaml"))
+    .transpose()?
+    .map(|root| PnpmWorkspace::load(io, root))
+    .transpose()
+    .map_err(DiskLoadError::from)
 }
 
 /// The root `.yarnrc.yml`, if there is one, once its catalogs are known to be

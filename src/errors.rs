@@ -1,5 +1,10 @@
 use {
-  crate::{context::ContextError, disk::DiskIoError, rcfile::from_disk::RcfileError, registry::config::LoadError},
+  crate::{
+    context::ContextError,
+    disk::{DiskIoError, DiskLoadError},
+    rcfile::from_disk::RcfileError,
+    registry::config::LoadError,
+  },
   itertools::Itertools,
   std::{fmt, path::PathBuf},
   thiserror::Error,
@@ -91,6 +96,8 @@ pub enum SyncpackError {
   ContextError(ContextError),
   #[error(transparent)]
   DiskIoError(#[from] DiskIoError),
+  #[error(transparent)]
+  DiskLoadError(#[from] DiskLoadError),
   #[error(transparent)]
   WriteErrors(#[from] WriteErrors),
   #[error("Deprecated command")]

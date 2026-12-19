@@ -20,6 +20,8 @@ pub struct MockDiskIo {
   byte_files: HashMap<PathBuf, Vec<u8>>,
   unwritable_files: Vec<PathBuf>,
   unreadable_files: Vec<PathBuf>,
+  /// Link path to the path it points at, both absolute
+  symlinks: HashMap<PathBuf, PathBuf>,
   writes: Mutex<HashMap<PathBuf, Vec<u8>>>,
 }
 
@@ -31,6 +33,7 @@ impl MockDiskIo {
       byte_files: HashMap::new(),
       unwritable_files: Vec::new(),
       unreadable_files: Vec::new(),
+      symlinks: HashMap::new(),
       writes: Mutex::new(HashMap::new()),
     }
   }
@@ -61,6 +64,42 @@ impl MockDiskIo {
   /// permission error, as if the file exists but cannot be read.
   pub fn fail_read_at(&mut self, relative_path: &str) {
     self.unreadable_files.push(self.root.join(relative_path));
+  }
+
+  /// Make `relative_link` a symbolic link to `relative_target`, both relative
+  /// to root. A link to a directory also redirects every path below it.
+  /// `resolve` follows it.
+  pub fn add_symlink(&mut self, relative_link: &str, relative_target: &str) {
+    self.symlinks.insert(self.root.join(relative_link), self.root.join(relative_target));
+  }
+
+  /// The path with `.` and `..` segments folded away and every symbolic link
+  /// followed, as `fs::canonicalize` returns it for a path which exists.
+  pub fn resolve(&self, path: &Path) -> PathBuf {
+    let mut resolved = Self::fold_dots(path);
+    // A loop of links ends here rather than hanging
+    for _ in 0..40 {
+      let link = self.symlinks.iter().find(|(link, _)| resolved.starts_with(link));
+      let Some((link, target)) = link else { break };
+      let rest = resolved.strip_prefix(link).expect("starts_with checked").to_path_buf();
+      resolved = Self::fold_dots(&target.join(rest));
+    }
+    resolved
+  }
+
+  fn fold_dots(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut folded = PathBuf::new();
+    for component in path.components() {
+      match component {
+        Component::CurDir => {}
+        Component::ParentDir => {
+          folded.pop();
+        }
+        other => folded.push(other),
+      }
+    }
+    folded
   }
 
   pub fn add_json<V: serde::Serialize>(&mut self, relative_path: &str, value: &V) {
@@ -116,21 +155,39 @@ impl DiskIo for MockDiskIo {
   }
 
   fn path_exists(&self, filepath: &Path) -> bool {
+    let filepath = &self.resolve(filepath);
     self.files.contains_key(filepath) || self.byte_files.contains_key(filepath) || self.has_children(filepath)
   }
 
+  fn is_file(&self, filepath: &Path) -> bool {
+    let filepath = &self.resolve(filepath);
+    self.files.contains_key(filepath) || self.byte_files.contains_key(filepath)
+  }
+
+  fn canonicalize(&self, filepath: &Path) -> std::io::Result<PathBuf> {
+    self
+      .path_exists(filepath)
+      .then(|| self.resolve(filepath))
+      .ok_or_else(|| std::io::ErrorKind::NotFound.into())
+  }
+
   fn read_json_file<V: serde::de::DeserializeOwned>(&self, filepath: &Path) -> Option<Result<File<V>, DiskIoError>> {
-    self.files.get(filepath).map(|raw| {
-      serde_json::from_str::<V>(raw).map_err(DiskIoError::JsonParse).map(|contents| File {
-        filepath: filepath.to_path_buf(),
-        formatting: detect_formatting(raw),
-        contents,
-        dirty: false,
+    self.read_textfile(filepath).map(|res| {
+      res.and_then(|file| {
+        serde_json::from_str::<V>(&file.contents)
+          .map_err(DiskIoError::JsonParse)
+          .map(|contents| File {
+            filepath: file.filepath,
+            formatting: file.formatting,
+            contents,
+            dirty: false,
+          })
       })
     })
   }
 
   fn read_bytes(&self, filepath: &Path) -> Option<Result<Vec<u8>, DiskIoError>> {
+    let filepath = &self.resolve(filepath);
     if self.unreadable_files.iter().any(|unreadable| unreadable == filepath) {
       return Some(Err(DiskIoError::FileRead(std::io::ErrorKind::PermissionDenied.into())));
     }
@@ -143,12 +200,14 @@ impl DiskIo for MockDiskIo {
   }
 
   fn read_textfile(&self, filepath: &Path) -> Option<Result<File<String>, DiskIoError>> {
+    let requested = filepath;
+    let filepath = &self.resolve(filepath);
     if self.unreadable_files.iter().any(|unreadable| unreadable == filepath) {
       return Some(Err(DiskIoError::FileRead(std::io::ErrorKind::PermissionDenied.into())));
     }
     if let Some(raw) = self.files.get(filepath) {
       return Some(Ok(File {
-        filepath: filepath.to_path_buf(),
+        filepath: requested.to_path_buf(),
         formatting: detect_formatting(raw),
         contents: raw.clone(),
         dirty: false,
@@ -164,7 +223,7 @@ impl DiskIo for MockDiskIo {
           ))
         })
         .map(|raw| File {
-          filepath: filepath.to_path_buf(),
+          filepath: requested.to_path_buf(),
           formatting: detect_formatting(&raw),
           contents: raw,
           dirty: false,

@@ -1660,7 +1660,7 @@ mod failure_lines {
 /// The line `update` prints for each config warning
 mod warning_lines {
   use {
-    crate::{commands::update::render_warnings, env::Env, registry::config::ConfigWarning, test::builder::TestBuilder},
+    crate::{commands::update::render_warnings, config_warning::ConfigWarning, env::Env, test::builder::TestBuilder},
     log::Level,
     serde_json::json,
   };

@@ -3,9 +3,8 @@
 //! indentation survive.
 
 use {
-  crate::disk::{
-    DetectedFormatting, DiskIo, DiskIoError, PendingYamlOp, YamlFile, normalise_newlines, parse_contents, without_byte_order_mark,
-  },
+  super::{parse_as_pnpm, placeholders::edit_with_placeholders_set_aside},
+  crate::disk::{DetectedFormatting, DiskIo, DiskIoError, PendingYamlOp, YamlFile, normalise_newlines, without_byte_order_mark},
   yaml_serde::Value as YamlValue,
 };
 
@@ -14,32 +13,45 @@ use {
 /// the patches are replayed onto the original text so its formatting survives.
 /// Text which cannot be patched or does not read back as `contents` is an error.
 pub fn render_yaml_bytes(file: &YamlFile) -> Result<Vec<u8>, DiskIoError> {
+  render_body(file)
+    .and_then(|rendered| refuse_unless_it_reads_back(rendered, &file.contents))
+    .map(String::into_bytes)
+}
+
+fn render_body(file: &YamlFile) -> Result<String, DiskIoError> {
   let (byte_order_mark, body) = without_byte_order_mark(&file.raw);
   let rendered_body = match body.is_empty() || file.patches.is_empty() {
     true => serialise_fresh(&file.contents),
     false => apply_patches(file, body),
   };
-  rendered_body
-    .map(|text| format!("{byte_order_mark}{}", normalise_newlines(&text, &file.formatting.newline)))
-    .and_then(|rendered| refuse_unless_it_reads_back(rendered, &file.contents))
-    .map(String::into_bytes)
+  rendered_body.map(|text| format!("{byte_order_mark}{}", normalise_newlines(&text, &file.formatting.newline)))
 }
 
 fn serialise_fresh(contents: &YamlValue) -> Result<String, DiskIoError> {
   yaml_serde::to_string(contents).map_err(DiskIoError::YamlSerialize)
 }
 
+/// yamlpatch parses the text as written, which for some files only reads with
+/// its placeholders set aside.
 fn apply_patches(file: &YamlFile, body: &str) -> Result<String, DiskIoError> {
-  yamlpath::Document::new(body)
-    .map_err(DiskIoError::YamlPatchParse)
-    .and_then(|document| apply_to_document(file, document))
+  match file.placeholders_set_aside {
+    true => edit_with_placeholders_set_aside(body, &file.contents, |text, intended| patch(text, intended, &file.patches))
+      .unwrap_or(Err(DiskIoError::YamlNotReadBack)),
+    false => patch(body, &file.contents, &file.patches),
+  }
 }
 
-fn apply_to_document(file: &YamlFile, mut document: yamlpath::Document) -> Result<String, DiskIoError> {
-  for op in &file.patches {
+fn patch(body: &str, contents: &YamlValue, patches: &[PendingYamlOp]) -> Result<String, DiskIoError> {
+  yamlpath::Document::new(body)
+    .map_err(DiskIoError::YamlPatchParse)
+    .and_then(|document| apply_to_document(contents, patches, document))
+}
+
+fn apply_to_document(contents: &YamlValue, patches: &[PendingYamlOp], mut document: yamlpath::Document) -> Result<String, DiskIoError> {
+  for op in patches {
     // yamlpatch cannot add to a document with no node.
     if matches!(op, PendingYamlOp::Add { .. }) && has_no_content(document.source()) {
-      return append_fresh(document.source(), &file.contents);
+      return append_fresh(document.source(), contents);
     }
     document = apply_pending_op(document, op).map_err(DiskIoError::YamlPatchApply)?;
   }
@@ -67,8 +79,8 @@ fn ending_in_newline(text: &str) -> String {
 }
 
 fn refuse_unless_it_reads_back(rendered: String, contents: &YamlValue) -> Result<String, DiskIoError> {
-  match parse_contents(&rendered) {
-    Ok(read_back) if holds_the_same(&read_back, contents) => Ok(rendered),
+  match parse_as_pnpm(&rendered) {
+    Ok((read_back, _)) if holds_the_same(&read_back, contents) => Ok(rendered),
     _ => Err(DiskIoError::YamlNotReadBack),
   }
 }

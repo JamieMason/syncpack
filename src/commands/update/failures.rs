@@ -5,10 +5,11 @@
 use {
   crate::{
     commands::ui::text::printable,
+    config_warning::ConfigWarning,
     disk::PackageManager,
     registry::{
       client::TransportKind,
-      config::{ConfigWarning, RegistryConfig, RequestError},
+      config::{RegistryConfig, RequestError},
       updates::{Failure, FailureReason, Outcome},
     },
   },

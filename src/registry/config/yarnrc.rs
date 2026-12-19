@@ -4,11 +4,12 @@ mod yarnrc_test;
 
 use {
   crate::{
+    config_warning::ConfigWarning,
     disk::without_byte_order_mark,
     env::Env,
     registry::config::{
-      Auth, AuthEntry, ConfigWarning, JSR_REGISTRY, MatchRule, RawReleaseAge, RawSetting, RegistryConfig, Route, ScopeRoute, YARN_REGISTRY,
-      registry_keys, trim_slash,
+      Auth, AuthEntry, JSR_REGISTRY, MatchRule, RawReleaseAge, RawSetting, RegistryConfig, Route, ScopeRoute, YARN_REGISTRY, registry_keys,
+      trim_slash,
     },
   },
   base64::{Engine, engine::general_purpose::STANDARD},
