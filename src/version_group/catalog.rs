@@ -15,116 +15,134 @@ use {
 pub(super) type Missing = Result<(FixableInstance, Rc<Specifier>), UnfixableInstance>;
 
 pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
-  let arena = &ctx.instances;
-  let distinct_catalog_count = ctx.distinct_catalog_names().len();
+  let catalog_count = ctx.distinct_catalog_names().len();
+  let catalog_to_add_missing_to = catalog_to_add_missing_to(ctx, catalog_count);
   for dep in dependencies.values() {
     debug!("visit catalog version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
-    // Precompute the missing-from-catalog merge result of each real package
-    // name in the dep. Only used by the 0-catalogs (strategy can create a
-    // default) and 1-catalog-without-dep branches.
-    let missing_target_catalog_name: Option<CatalogName> = match distinct_catalog_count {
-      0 if ctx.catalog_strategy.can_create_catalogs() => Some(CatalogName::Default),
-      1 => ctx.distinct_catalog_names().first().map(|name| (*name).clone()),
-      _ => None,
-    };
-    let missing_by_name: Option<HashMap<Name, Missing>> = missing_target_catalog_name
+    let missing_by_name = catalog_to_add_missing_to
       .as_ref()
-      .map(|catalog_name| missing_from_catalog_by_name(catalog_name, dep, arena, true));
-
-    for instance in dep.visit_peers(arena, 2) {
-      let defining_catalogs = ctx.catalogs_defining(&instance.descriptor.name);
-
-      // Branch 1: catalog definition → IsCatalogDefinition (def's own spec).
-      if instance.is_catalog_instance() {
-        debug!("{L3}it is a catalog definition");
-        debug!("{L4}mark as catalog definition");
-        instance.mark_valid(ValidInstance::IsCatalogDefinition, &instance.descriptor.specifier);
-        continue;
-      }
-
-      // Branch 2: local instance — Syncpack refuses to mark a package's own
-      // /version property as a catalog reference.
-      if instance.is_local_instance {
-        debug!("{L3}it is the local instance of a package developed locally in this monorepo");
-        debug!("{L4}refuse to catalog it");
-        debug!("{L5}mark as suspect, user should change their config");
-        instance.mark_suspect(SuspectInstance::RefuseToCatalogLocal);
-        continue;
-      }
-
-      // Branch 3: instance uses the `catalog:` protocol.
-      if let Some(referenced_name) = referenced_catalog(instance, ctx) {
-        if defining_catalogs.contains(&referenced_name) {
-          debug!("{L3}it uses the catalog: protocol referencing existing def '{referenced_name}'");
-          let target = referenced_name.target_specifier();
-          debug!("{L4}mark as IsCatalog (target {target:?})");
-          instance.mark_valid(ValidInstance::IsCatalog, &target);
-        } else {
-          // catalog: consumer pointing at a missing def — covers "no such
-          // catalog", "dep absent from referenced catalog", and "dep lives in
-          // a different catalog".
-          debug!("{L3}it references catalog '{referenced_name}' which has no matching def");
-          debug!("{L4}mark as DependsOnMissingCatalogDefinition");
-          instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
-        }
-        continue;
-      }
-
-      // Branch 4: real specifier, dep defined in exactly one catalog.
-      if let [target_catalog_name] = defining_catalogs {
-        let target = target_catalog_name.target_specifier();
-        debug!("{L3}dep is in exactly one catalog '{target_catalog_name}'");
-        debug!("{L4}mark as NotUsingCatalog (target {target:?})");
-        instance.mark_fixable(FixableInstance::NotUsingCatalog(target_catalog_name.clone()), &target);
-        continue;
-      }
-
-      // Branch 5: dep is not defined in any catalog. Two routes reach this
-      // point: 0 catalogs project-wide (PM=pnpm/bun → implicit default) OR
-      // exactly 1 catalog exists and dep is absent from it.
-      if let Some(missing) = missing_by_name.as_ref().and_then(|by_name| by_name.get(&instance.descriptor.name)) {
-        match missing {
-          Ok((fixable, expected)) => {
-            debug!("{L3}dep is missing from its catalog");
-            debug!("{L4}mark as {fixable:?} (expected {expected:?})");
-            instance.mark_fixable(fixable.clone(), expected);
-          }
-          Err(unfixable) => {
-            debug!("{L3}dep is missing from its catalog but specifiers conflict");
-            debug!("{L4}mark as {unfixable:?}");
-            instance.mark_unfixable(unfixable.clone());
-          }
-        }
-        continue;
-      }
-
-      // Branch 6: 2+ catalogs exist, dep defined in 0 or 2+ of them.
-      // Reaching here means: not a def, not local, not a catalog: consumer,
-      // not exactly 1 catalog def — i.e. ambiguous which catalog to point
-      // the consumer at. Syncpack does not auto-pick.
-      if distinct_catalog_count >= 2 {
-        debug!("{L3}dep is defined in zero or 2+ of {distinct_catalog_count} catalogs — ambiguous");
-        debug!("{L4}mark as NotUsingCatalogAndCatalogUnknown");
-        instance.mark_unfixable(UnfixableInstance::NotUsingCatalogAndCatalogUnknown);
-        continue;
-      }
-
-      // Branch 7: 0 catalogs configured AND the strategy cannot create a default → cannot
-      // infer which file to auto-create on fix.
-      if defining_catalogs.is_empty() && distinct_catalog_count == 0 {
-        debug!(
-          "{L3}0 catalogs configured + PM={:?} — cannot infer catalog file location",
-          ctx.package_manager()
-        );
-        debug!("{L4}mark as CannotInferCatalogFile");
-        instance.mark_unfixable(UnfixableInstance::CannotInferCatalogFile);
-        continue;
-      }
-
-      debug!("{L5}fell through every catalog branch — stays Unknown (unexpected)");
+      .map(|catalog_name| missing_from_catalog_by_name(catalog_name, dep, &ctx.instances, true));
+    for instance in dep.visit_peers(&ctx.instances, 2) {
+      visit_instance(instance, ctx, catalog_count, missing_by_name.as_ref());
     }
   }
+}
+
+/// The catalog a dependency is added to when no catalog defines it: the
+/// default one when there are no catalogs yet and the strategy can create
+/// it, or the only catalog there is. With 2 or more, which one is ambiguous.
+fn catalog_to_add_missing_to(ctx: &Context, catalog_count: usize) -> Option<CatalogName> {
+  match catalog_count {
+    0 if ctx.catalog_strategy.can_create_catalogs() => Some(CatalogName::Default),
+    1 => ctx.distinct_catalog_names().first().map(|name| (*name).clone()),
+    _ => None,
+  }
+}
+
+fn visit_instance(instance: &Instance, ctx: &Context, catalog_count: usize, missing_by_name: Option<&HashMap<Name, Missing>>) {
+  let defining_catalogs = ctx.catalogs_defining(&instance.descriptor.name);
+  if instance.is_catalog_instance() {
+    return mark_catalog_definition(instance);
+  }
+  if instance.is_local_instance {
+    return refuse_to_catalog_local(instance);
+  }
+  if let Some(referenced_name) = referenced_catalog(instance, ctx) {
+    return visit_catalog_reference(instance, &referenced_name, defining_catalogs);
+  }
+  if let [only_catalog] = defining_catalogs {
+    return point_at_only_catalog(instance, only_catalog);
+  }
+  if let Some(missing) = missing_by_name.and_then(|by_name| by_name.get(&instance.descriptor.name)) {
+    return mark_missing_from_catalog(instance, missing);
+  }
+  if catalog_count >= 2 {
+    return mark_catalog_unknown(instance, catalog_count);
+  }
+  if defining_catalogs.is_empty() && catalog_count == 0 {
+    return mark_cannot_infer_catalog_file(instance, ctx);
+  }
+  debug!("{L5}fell through every catalog branch — stays Unknown (unexpected)");
+}
+
+/// A catalog definition is valid as it is.
+fn mark_catalog_definition(instance: &Instance) {
+  debug!("{L3}it is a catalog definition");
+  debug!("{L4}mark as catalog definition");
+  instance.mark_valid(ValidInstance::IsCatalogDefinition, &instance.descriptor.specifier);
+}
+
+/// Syncpack refuses to mark a package's own /version property as a catalog
+/// reference.
+fn refuse_to_catalog_local(instance: &Instance) {
+  debug!("{L3}it is the local instance of a package developed locally in this monorepo");
+  debug!("{L4}refuse to catalog it");
+  debug!("{L5}mark as suspect, user should change their config");
+  instance.mark_suspect(SuspectInstance::RefuseToCatalogLocal);
+}
+
+/// An instance using the `catalog:` protocol is valid when the catalog it
+/// references defines it. Otherwise it is suspect, which covers "no such
+/// catalog", "dep absent from referenced catalog" and "dep lives in a
+/// different catalog".
+fn visit_catalog_reference(instance: &Instance, referenced_name: &CatalogName, defining_catalogs: &[CatalogName]) {
+  if defining_catalogs.contains(referenced_name) {
+    debug!("{L3}it uses the catalog: protocol referencing existing def '{referenced_name}'");
+    let target = referenced_name.target_specifier();
+    debug!("{L4}mark as IsCatalog (target {target:?})");
+    instance.mark_valid(ValidInstance::IsCatalog, &target);
+  } else {
+    debug!("{L3}it references catalog '{referenced_name}' which has no matching def");
+    debug!("{L4}mark as DependsOnMissingCatalogDefinition");
+    instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
+  }
+}
+
+/// A real specifier for a dependency defined in exactly one catalog should
+/// reference that catalog.
+fn point_at_only_catalog(instance: &Instance, catalog_name: &CatalogName) {
+  let target = catalog_name.target_specifier();
+  debug!("{L3}dep is in exactly one catalog '{catalog_name}'");
+  debug!("{L4}mark as NotUsingCatalog (target {target:?})");
+  instance.mark_fixable(FixableInstance::NotUsingCatalog(catalog_name.clone()), &target);
+}
+
+/// A dependency no catalog defines, when there is one catalog it can be
+/// added to: either there are no catalogs and the strategy can create the
+/// default one, or there is exactly one catalog and it lacks the dependency.
+fn mark_missing_from_catalog(instance: &Instance, missing: &Missing) {
+  match missing {
+    Ok((fixable, expected)) => {
+      debug!("{L3}dep is missing from its catalog");
+      debug!("{L4}mark as {fixable:?} (expected {expected:?})");
+      instance.mark_fixable(fixable.clone(), expected);
+    }
+    Err(unfixable) => {
+      debug!("{L3}dep is missing from its catalog but specifiers conflict");
+      debug!("{L4}mark as {unfixable:?}");
+      instance.mark_unfixable(unfixable.clone());
+    }
+  }
+}
+
+/// With 2 or more catalogs, a dependency defined in none or several of them
+/// could be pointed at any of them. Syncpack does not pick one.
+fn mark_catalog_unknown(instance: &Instance, catalog_count: usize) {
+  debug!("{L3}dep is defined in zero or 2+ of {catalog_count} catalogs — ambiguous");
+  debug!("{L4}mark as NotUsingCatalogAndCatalogUnknown");
+  instance.mark_unfixable(UnfixableInstance::NotUsingCatalogAndCatalogUnknown);
+}
+
+/// With no catalogs and a strategy which cannot create one, there is no file
+/// to add the catalog to on fix.
+fn mark_cannot_infer_catalog_file(instance: &Instance, ctx: &Context) {
+  debug!(
+    "{L3}0 catalogs configured + PM={:?} — cannot infer catalog file location",
+    ctx.package_manager()
+  );
+  debug!("{L4}mark as CannotInferCatalogFile");
+  instance.mark_unfixable(UnfixableInstance::CannotInferCatalogFile);
 }
 
 /// The catalog a `catalog:` instance references, or `None` for any other instance.
