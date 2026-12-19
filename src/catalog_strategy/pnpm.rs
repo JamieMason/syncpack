@@ -12,9 +12,11 @@ use {
   yaml_serde::Value as YamlValue,
 };
 
-/// One dependency type per catalog in pnpm-workspace.yaml.
+/// One dependency type per catalog in each pnpm file which was read.
 pub fn dep_types(disk: &Disk) -> Result<Vec<DependencyType>, SyncpackError> {
-  let blocks = disk.pnpm_workspace.as_ref().map(PnpmWorkspace::root).map_or(vec![], catalog_blocks);
+  let blocks = disk.pnpm_workspace.as_ref().map_or(vec![], |workspace| {
+    workspace.files().flat_map(|(_, file)| catalog_blocks(file)).collect()
+  });
   Ok(
     blocks
       .into_iter()
@@ -23,19 +25,22 @@ pub fn dep_types(disk: &Disk) -> Result<Vec<DependencyType>, SyncpackError> {
   )
 }
 
-/// Define `dep_name` in pnpm-workspace.yaml, which is created if the project
-/// has none.
+/// Define `dep_name` in the pnpm file which owns the catalog, where
+/// pnpm-workspace.yaml is created if the project has none. A config
+/// dependency is never written.
 pub fn define(disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
-  let yaml = disk
+  let workspace = disk
     .pnpm_workspace
-    .get_or_insert_with(|| PnpmWorkspace::from_root(empty_yaml_file(disk.cwd.join("pnpm-workspace.yaml"))))
-    .root_mut();
-  let block = pnpm_or_bun_block(catalog_name, &catalog_blocks(yaml));
-  insert_pnpm_catalog_definition(yaml, &block, dep_name, specifier);
-  true
+    .get_or_insert_with(|| PnpmWorkspace::from_root(empty_yaml_file(disk.cwd.join("pnpm-workspace.yaml"))));
+  let owner = workspace.catalog_owner(catalog_name);
+  workspace.file_mut(owner).is_some_and(|yaml| {
+    let block = pnpm_or_bun_block(catalog_name, &catalog_blocks(yaml));
+    insert_pnpm_catalog_definition(yaml, &block, dep_name, specifier);
+    true
+  })
 }
 
-/// The catalog blocks in a pnpm-workspace.yaml: `catalog` as the default when
+/// The catalog blocks in a pnpm file: `catalog` as the default when
 /// it has packages, and each key of `catalogs` by its own name.
 fn catalog_blocks(file: &YamlFile) -> Vec<CatalogName> {
   let mut blocks = Vec::new();

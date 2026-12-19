@@ -1,13 +1,16 @@
 use {
-  crate::disk::{
-    DiskIo, YamlFile,
-    pnpm_workspace::{
-      config_dependency::{ConfigDependency, read_config_dependencies},
-      index::{Include, check_package_sources, parse_index},
-      local::{LocalFile, read_local_files},
-      ownership::{Claimant, Ownership},
-      selector::{INCLUDE_KEY, SettingSlot},
-      settings::{reject_default_catalog_defined_twice, settings_of},
+  crate::{
+    catalog_name::CatalogName,
+    disk::{
+      DiskIo, YamlFile,
+      pnpm_workspace::{
+        config_dependency::{ConfigDependency, read_config_dependencies},
+        index::{Include, check_package_sources, parse_index},
+        local::{LocalFile, read_local_files},
+        ownership::{Claimant, Ownership},
+        selector::{INCLUDE_KEY, SettingSlot},
+        settings::{reject_default_catalog_defined_twice, settings_of},
+      },
     },
   },
   std::path::{Component, Path},
@@ -91,6 +94,7 @@ impl PnpmWorkspace {
     &self.root
   }
 
+  #[cfg(test)]
   pub fn root_mut(&mut self) -> &mut YamlFile {
     &mut self.root
   }
@@ -130,8 +134,20 @@ impl PnpmWorkspace {
     root.chain(locals).chain(config_dependencies)
   }
 
+  /// Every file which was read: the root, each local file in the order
+  /// `include` lists them, then each installed config dependency
+  pub fn files(&self) -> impl Iterator<Item = (PnpmFileId, &YamlFile)> {
+    let root = std::iter::once((PnpmFileId::Root, &self.root));
+    let locals = self.local_files.iter().enumerate().map(|(i, file)| (PnpmFileId::Local(i), file));
+    let config_dependencies = self
+      .config_dependencies
+      .iter()
+      .enumerate()
+      .filter_map(|(i, dependency)| dependency.file.as_ref().map(|file| (PnpmFileId::ConfigDep(i), file)));
+    root.chain(locals).chain(config_dependencies)
+  }
+
   /// The file `id` names, `None` for a config dependency which is not installed
-  #[cfg_attr(not(test), allow(dead_code, reason = "no command reads an included file yet"))]
   pub fn file(&self, id: PnpmFileId) -> Option<&YamlFile> {
     match id {
       PnpmFileId::Root => Some(&self.root),
@@ -143,14 +159,21 @@ impl PnpmWorkspace {
   /// The file which owns the setting named by its slot, such as `catalog`,
   /// `catalogs.<name>`, `catalogMode` or `nodeLinker`. `None` when no file
   /// delegates or defines it, or the root has no `include`.
-  #[cfg_attr(not(test), allow(dead_code, reason = "no command reads an included file yet"))]
+  #[cfg(test)]
   pub fn owner(&self, slot: &str) -> Option<PnpmFileId> {
-    SettingSlot::parse(slot)
-      .and_then(|slot| self.ownership.owner(&slot, &self.includes))
-      .map(|claimant| match claimant {
-        Claimant::Root => PnpmFileId::Root,
-        Claimant::Include(position) => self.includes[position].id,
-      })
+    SettingSlot::parse(slot).and_then(|slot| self.owner_of_slot(&slot))
+  }
+
+  fn owner_of_slot(&self, slot: &SettingSlot) -> Option<PnpmFileId> {
+    self.ownership.owner(slot, &self.includes).map(|claimant| match claimant {
+      Claimant::Root => PnpmFileId::Root,
+      Claimant::Include(position) => self.includes[position].id,
+    })
+  }
+
+  /// The file which owns the catalog called `name`, the root when no file does
+  pub fn catalog_owner(&self, name: &CatalogName) -> PnpmFileId {
+    self.owner_of_slot(&SettingSlot::catalog(name)).unwrap_or(PnpmFileId::Root)
   }
 
   /// The config dependencies `include` names which are not installed, whose

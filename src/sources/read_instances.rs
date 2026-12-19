@@ -12,7 +12,7 @@ use {
   super::{SourceIdx, Sources},
   crate::{
     dependency::{DependencyType, Strategy},
-    disk::{Disk, YarnFlavour, json_view, package_map_pointer, yarn_catalogs_view},
+    disk::{Disk, PnpmFileId, PnpmWorkspace, YarnFlavour, json_view, package_map_pointer, yarn_catalogs_view},
     instance::{InstanceDescriptor, Name, OverrideExemption},
     npm_override_key::{NpmOverride, visit_overrides},
     parallel::{chunk_size, par_map},
@@ -48,7 +48,9 @@ impl Sources {
   pub fn read_instances(&self, disk: &Disk, dep_types: &[DependencyType]) -> InstancesRead {
     // ONE yaml→json conversion per file per call, owned, borrowed by every read of it
     let yaml_json = YamlJson {
-      pnpm_workspace: disk.pnpm_workspace.as_ref().map(|workspace| json_view(workspace.root())),
+      pnpm_files: disk.pnpm_workspace.as_ref().map_or(vec![], |workspace| {
+        workspace.files().map(|(id, file)| (id, json_view(file))).collect()
+      }),
       // Already read once when the disk was loaded, so it cannot fail here
       yarnrc: disk.yarnrc.as_ref().and_then(|file| yarn_catalogs_view(file).ok()),
     };
@@ -88,8 +90,8 @@ impl Sources {
   ///
   /// Pass 1 (catalog dep types): walk `dep_types` which have a `catalog`.
   /// PackageJson catalogs read from `disk.package_json_root_idx`'s slot;
-  /// PnpmWorkspace catalogs read from the pnpm yaml; YarnRc catalogs from
-  /// the yarnrc.
+  /// PnpmWorkspace catalogs read from the pnpm file which owns them; YarnRc
+  /// catalogs from the yarnrc.
   ///
   /// Pass 2 (non-catalog dep types): walk `user_source_indices` for
   /// PackageJson dep types; walk yaml for PnpmWorkspace dep types.
@@ -104,7 +106,7 @@ impl Sources {
     for (dep_type_idx, dep_type) in indexed_dep_types().filter(|(_, d)| d.catalog.is_none()) {
       match dep_type.source {
         SourceKind::PackageJson => reads.extend(self.user_package_reads(disk, dep_type_idx, dep_type, &user_source_indices)),
-        SourceKind::PnpmWorkspace | SourceKind::YarnRc => reads.extend(self.yaml_read(dep_type_idx, dep_type, yaml_json)),
+        SourceKind::PnpmWorkspace | SourceKind::YarnRc => reads.extend(self.yaml_read(disk, dep_type_idx, dep_type, yaml_json)),
       }
     }
     reads
@@ -121,7 +123,7 @@ impl Sources {
   ) -> Option<DependencyRead<'a>> {
     match dep_type.source {
       SourceKind::PackageJson => self.root_package_read(disk, dep_type_idx, dep_type),
-      SourceKind::PnpmWorkspace | SourceKind::YarnRc => self.yaml_read(dep_type_idx, dep_type, yaml_json),
+      SourceKind::PnpmWorkspace | SourceKind::YarnRc => self.yaml_read(disk, dep_type_idx, dep_type, yaml_json),
     }
   }
 
@@ -159,10 +161,19 @@ impl Sources {
   }
 
   /// The read of the yaml file a dependency type lives in, if the project has it.
-  fn yaml_read<'a>(&self, dep_type_idx: usize, dep_type: &'a DependencyType, yaml_json: &'a YamlJson) -> Option<DependencyRead<'a>> {
+  fn yaml_read<'a>(
+    &self,
+    disk: &Disk,
+    dep_type_idx: usize,
+    dep_type: &'a DependencyType,
+    yaml_json: &'a YamlJson,
+  ) -> Option<DependencyRead<'a>> {
     let (yaml, yaml_idx) = match dep_type.source {
       SourceKind::YarnRc => (yaml_json.yarnrc.as_ref()?, self.yarnrc_source_idx?),
-      SourceKind::PnpmWorkspace | SourceKind::PackageJson => (yaml_json.pnpm_workspace.as_ref()?, self.pnpm_yaml_source_idx?),
+      SourceKind::PnpmWorkspace | SourceKind::PackageJson => {
+        let file = pnpm_file_of(disk.pnpm_workspace.as_ref()?, dep_type);
+        (yaml_json.pnpm_file(file)?, self.pnpm_source_idx(file)?)
+      }
     };
     Some(DependencyRead {
       dep_type_idx,
@@ -171,28 +182,61 @@ impl Sources {
       source_idx: SourceIdx(yaml_idx),
     })
   }
+
+  /// The slot in `all` of the pnpm file `file`
+  fn pnpm_source_idx(&self, file: PnpmFileId) -> Option<usize> {
+    let first = self.pnpm_yaml_source_idx?;
+    self.all[first..]
+      .iter()
+      .position(|source| matches!(source, Source::PnpmYaml { file: id, .. } if *id == file))
+      .map(|offset| first + offset)
+  }
 }
 
-/// Each dependency type, where one read from pnpm-workspace.yaml has the path
-/// of the packages of a section in its nested form, such as `/catalog/entries`.
+/// The pnpm file a dependency type is read from: a catalog from the file
+/// which owns it, anything else from the root.
+fn pnpm_file_of(workspace: &PnpmWorkspace, dep_type: &DependencyType) -> PnpmFileId {
+  dep_type
+    .catalog
+    .as_ref()
+    .map_or(PnpmFileId::Root, |catalog_name| workspace.catalog_owner(catalog_name))
+}
+
+/// Each dependency type, where one read from a pnpm file has the path of the
+/// packages of a section in its nested form, such as `/catalog/entries`.
 fn at_real_locations(dep_types: &[DependencyType], disk: &Disk) -> Vec<DependencyType> {
-  let pnpm_contents = disk.pnpm_workspace.as_ref().map(|workspace| &workspace.root().contents);
+  let pnpm_file_contents = |dep_type| {
+    disk
+      .pnpm_workspace
+      .as_ref()
+      .and_then(|workspace| workspace.file(pnpm_file_of(workspace, dep_type)))
+      .map(|file| &file.contents)
+  };
   dep_types
     .iter()
-    .map(|dep_type| match (pnpm_contents, &dep_type.source, &dep_type.strategy) {
-      (Some(contents), SourceKind::PnpmWorkspace, Strategy::VersionsByName) => DependencyType {
-        path: package_map_pointer(contents, &dep_type.path),
-        ..dep_type.clone()
+    .map(
+      |dep_type| match (&dep_type.source, &dep_type.strategy, pnpm_file_contents(dep_type)) {
+        (SourceKind::PnpmWorkspace, Strategy::VersionsByName, Some(contents)) => DependencyType {
+          path: package_map_pointer(contents, &dep_type.path),
+          ..dep_type.clone()
+        },
+        _ => dep_type.clone(),
       },
-      _ => dep_type.clone(),
-    })
+    )
     .collect()
 }
 
 /// The contents of each yaml file as JSON.
 struct YamlJson {
-  pnpm_workspace: Option<Value>,
+  /// Each pnpm file which was read, by which file it is
+  pnpm_files: Vec<(PnpmFileId, Value)>,
   yarnrc: Option<Value>,
+}
+
+impl YamlJson {
+  fn pnpm_file(&self, file: PnpmFileId) -> Option<&Value> {
+    self.pnpm_files.iter().find(|(id, _)| *id == file).map(|(_, contents)| contents)
+  }
 }
 
 /// One dependency type to look for in the contents of one source.
