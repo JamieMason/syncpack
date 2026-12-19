@@ -96,86 +96,122 @@ impl RegistryUpdates {
     max_concurrent_requests: usize,
     release_age: &ReleaseAgePolicy,
   ) -> Self {
-    let client = Arc::clone(client);
-    let semaphore = Arc::new(Semaphore::new(max_concurrent_requests));
-    let progress_bars = Arc::new(MultiProgress::new());
-    let mut handles: Vec<(Pending, FetchHandle)> = vec![];
-    let mut updates_by_internal_name: HashMap<String, Vec<Rc<Specifier>>> = HashMap::new();
-    let mut times_by_internal_name: HashMap<String, HashMap<String, String>> = HashMap::new();
-    let mut untimed_hosts: BTreeSet<String> = BTreeSet::new();
-    let (update_urls, mut failed) = get_unique_update_urls(version_groups, arena, filters, registry_config);
+    let (update_urls, not_sent) = get_unique_update_urls(version_groups, arena, filters, registry_config);
     let cutoff_unix_seconds = age_cutoff_unix_seconds(release_age.minutes);
-
-    for (pending, update_url) in update_urls {
-      let permit = Arc::clone(&semaphore).acquire_owned().await;
-      let client = Arc::clone(&client);
-      let progress_bars = Arc::clone(&progress_bars);
-
-      handles.push((
-        pending,
-        spawn(async move {
-          let _permit = permit;
-          let progress_bar = progress_bars.add(ProgressBar::new_spinner());
-          progress_bar.enable_steady_tick(Duration::from_millis(100));
-          progress_bar.set_style(ProgressStyle::default_spinner());
-          progress_bar.set_message(update_url.internal_name.clone());
-          let package_meta = client.fetch(&update_url).await;
-          progress_bar.finish_and_clear();
-          progress_bars.remove(&progress_bar);
-          package_meta
-        }),
-      ));
-    }
-
+    let handles = start_fetches(client, update_urls, max_concurrent_requests).await;
+    let mut updates = Self::with_failures(not_sent);
     for (pending, handle) in handles {
-      let outcome = match handle.await {
-        Ok(Ok(package_meta)) => {
-          let all_updates = updates_by_internal_name.entry(pending.internal_name.clone()).or_default();
-          for version in package_meta.versions.iter() {
-            if release_age.exclude.is_exempt(&pending.package_name, version)
-              || !is_too_recent(version, &package_meta.times, cutoff_unix_seconds)
-            {
-              all_updates.push(Specifier::new(version));
-            }
-          }
-          let is_untimed =
-            !package_meta.versions.is_empty() && !package_meta.versions.iter().any(|version| package_meta.times.contains_key(version));
-          if release_age.minutes > 0 && is_untimed && !release_age.exclude.exempts_every_version(&pending.package_name) {
-            untimed_hosts.insert(pending.host.clone());
-          }
-          times_by_internal_name.insert(pending.internal_name.clone(), package_meta.times.clone());
-          continue;
-        }
+      match handle.await {
+        Ok(Ok(package_meta)) => updates.record_versions(&pending, &package_meta, release_age, cutoff_unix_seconds),
         Ok(Err(err)) => {
           debug!("{err}");
-          match err {
-            RegistryError::HttpError { status, .. } => Outcome::Status(status),
-            RegistryError::FetchError { kind, .. } => Outcome::Transport(kind),
-          }
+          updates.record_failure(pending, outcome_of(err));
         }
         Err(err) => {
           debug!("{err}");
-          Outcome::Transport(TransportKind::Other)
+          updates.record_failure(pending, Outcome::Transport(TransportKind::Other));
         }
-      };
-      failed.push(Failure {
-        internal_name: pending.internal_name,
-        package_name: pending.package_name,
-        reason: FailureReason::Sent {
-          host: pending.host,
-          outcome,
-          auth_source: pending.auth_source,
-        },
-      });
+      }
     }
     logger::print_worker_lines();
+    updates
+  }
 
+  fn with_failures(failed: Vec<Failure>) -> Self {
     Self {
-      updates_by_internal_name,
-      times_by_internal_name,
+      updates_by_internal_name: HashMap::new(),
+      times_by_internal_name: HashMap::new(),
       failed,
-      untimed_hosts,
+      untimed_hosts: BTreeSet::new(),
     }
+  }
+
+  /// Keep every version old enough for the release age policy, with the
+  /// times they were published.
+  fn record_versions(
+    &mut self,
+    pending: &Pending,
+    package_meta: &AllPackageVersions,
+    release_age: &ReleaseAgePolicy,
+    cutoff_unix_seconds: Option<i64>,
+  ) {
+    let all_updates = self.updates_by_internal_name.entry(pending.internal_name.clone()).or_default();
+    for version in package_meta.versions.iter() {
+      if release_age.exclude.is_exempt(&pending.package_name, version) || !is_too_recent(version, &package_meta.times, cutoff_unix_seconds)
+      {
+        all_updates.push(Specifier::new(version));
+      }
+    }
+    if release_age.minutes > 0 && has_no_publish_times(package_meta) && !release_age.exclude.exempts_every_version(&pending.package_name) {
+      self.untimed_hosts.insert(pending.host.clone());
+    }
+    self
+      .times_by_internal_name
+      .insert(pending.internal_name.clone(), package_meta.times.clone());
+  }
+
+  fn record_failure(&mut self, pending: Pending, outcome: Outcome) {
+    self.failed.push(Failure {
+      internal_name: pending.internal_name,
+      package_name: pending.package_name,
+      reason: FailureReason::Sent {
+        host: pending.host,
+        outcome,
+        auth_source: pending.auth_source,
+      },
+    });
+  }
+}
+
+/// Send a request for each url, no more than `max_concurrent_requests` at a
+/// time, each shown with a spinner while it runs.
+async fn start_fetches(
+  client: &Arc<dyn RegistryClient>,
+  update_urls: Vec<(Pending, UpdateUrl)>,
+  max_concurrent_requests: usize,
+) -> Vec<(Pending, FetchHandle)> {
+  let semaphore = Arc::new(Semaphore::new(max_concurrent_requests));
+  let progress_bars = Arc::new(MultiProgress::new());
+  let mut handles: Vec<(Pending, FetchHandle)> = vec![];
+  for (pending, update_url) in update_urls {
+    let permit = Arc::clone(&semaphore).acquire_owned().await;
+    let client = Arc::clone(client);
+    let progress_bars = Arc::clone(&progress_bars);
+    handles.push((
+      pending,
+      spawn(async move {
+        let _permit = permit;
+        fetch_with_spinner(&client, &update_url, &progress_bars).await
+      }),
+    ));
+  }
+  handles
+}
+
+async fn fetch_with_spinner(
+  client: &Arc<dyn RegistryClient>,
+  update_url: &UpdateUrl,
+  progress_bars: &MultiProgress,
+) -> Result<Arc<AllPackageVersions>, RegistryError> {
+  let progress_bar = progress_bars.add(ProgressBar::new_spinner());
+  progress_bar.enable_steady_tick(Duration::from_millis(100));
+  progress_bar.set_style(ProgressStyle::default_spinner());
+  progress_bar.set_message(update_url.internal_name.clone());
+  let package_meta = client.fetch(update_url).await;
+  progress_bar.finish_and_clear();
+  progress_bars.remove(&progress_bar);
+  package_meta
+}
+
+/// Whether the registry sent versions without a publish time for any of them.
+fn has_no_publish_times(package_meta: &AllPackageVersions) -> bool {
+  !package_meta.versions.is_empty() && !package_meta.versions.iter().any(|version| package_meta.times.contains_key(version))
+}
+
+fn outcome_of(err: RegistryError) -> Outcome {
+  match err {
+    RegistryError::HttpError { status, .. } => Outcome::Status(status),
+    RegistryError::FetchError { kind, .. } => Outcome::Transport(kind),
   }
 }
 
