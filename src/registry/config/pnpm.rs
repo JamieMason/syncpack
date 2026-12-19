@@ -51,16 +51,7 @@ struct JsonEntry {
 
 /// pnpm's layers, lowest first, read as `.npmrc` keys so later layers win per key
 pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWarning>), Refusal> {
-  let mut warnings: Vec<ConfigWarning> = files
-    .workspace
-    .filter(|(_, yaml)| yaml.get("include").is_some())
-    .map(|(source, _)| ConfigWarning {
-      source: source.to_string(),
-      key: "include".to_string(),
-      message: "lists files syncpack does not read, so any registries they set are not used".to_string(),
-    })
-    .into_iter()
-    .collect();
+  let mut warnings = unread_include_warnings(files);
   let config_routes = files
     .config_yaml
     .map(|(source, yaml)| yaml_routes(source, yaml, |text| expand_strict(text, env)))
@@ -69,36 +60,102 @@ pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWar
     .workspace
     .map(|(source, yaml)| yaml_routes(source, yaml, refuse_placeholder))
     .transpose()?;
-  let config_auth = files
+  let config_auth = config_file_auth(files, env, &mut warnings)?;
+  let env_auth = env_var_auth(env, &mut warnings)?;
+
+  let mut withheld: Vec<(String, String)> = vec![];
+  let mut layers = npmrc_layers(files, env, &mut warnings, &mut withheld);
+  let helpers = token_helpers(&layers);
+  layers.extend(env_key_layers(env, "npm_config_").chain(env_key_layers(env, "pnpm_config_")));
+  layers.extend(config_routes.into_iter().chain(workspace_routes));
+
+  let env_entries = env_auth.as_ref().map_or(&[][..], |(_, entries)| entries.as_slice());
+  let (file_routes, env_routes) = auth_routes(&layers, config_auth.as_deref().unwrap_or_default(), env_entries);
+  let config_source = files.config_yaml.map(|(source, _)| source);
+  let auth_sources = config_source
+    .zip(config_auth.as_deref())
+    .into_iter()
+    .chain(env_auth.as_ref().map(|(name, entries)| (*name, entries.as_slice())));
+  layers.extend(auth_sources.map(|(source, entries)| (source, credential_keys(entries))));
+  layers.extend(config_source.map(|source| (source, file_routes)));
+  layers.extend(env_auth.as_ref().map(|(name, _)| (*name, env_routes)));
+  layers.extend(env_registry_layer(env, &mut warnings));
+  warnings.extend(token_helper_warnings(&helpers));
+
+  let (mut config, npm_warnings) = npmrc::derive_with(&layers, npmrc::route);
+  warnings.extend(npm_warnings);
+  config.helper_keys = helpers.into_iter().map(|(_, prefix)| prefix).collect();
+  config.withheld_keys = withheld;
+  config.pnpm_keys = true;
+  Ok((config, warnings))
+}
+
+/// pnpm-workspace.yaml can `include` other files, which syncpack does not read
+fn unread_include_warnings(files: &Files) -> Vec<ConfigWarning> {
+  files
+    .workspace
+    .filter(|(_, yaml)| yaml.get("include").is_some())
+    .map(|(source, _)| ConfigWarning {
+      source: source.to_string(),
+      key: "include".to_string(),
+      message: "lists files syncpack does not read, so any registries they set are not used".to_string(),
+    })
+    .into_iter()
+    .collect()
+}
+
+/// The `_auth` entries of pnpm's config.yaml
+fn config_file_auth(files: &Files, env: &Env, warnings: &mut Vec<ConfigWarning>) -> Result<Option<Vec<JsonEntry>>, Refusal> {
+  files
     .config_yaml
     .and_then(|(source, yaml)| yaml.get("_auth").map(|auth| (source, auth)))
     .map(|(source, auth)| {
       serde_json::to_value(auth)
         .map_err(|_| (source.to_string(), "_auth must map each registry url to its scopes".to_string()))
-        .and_then(|json| auth_entries(source, &json, env, &mut warnings))
+        .and_then(|json| auth_entries(source, &json, env, warnings))
     })
-    .transpose()?;
-  let env_auth = ["pnpm_config__auth", "PNPM_CONFIG__AUTH"]
-    .into_iter()
-    .find_map(|name| env.get(name).filter(|value| !value.is_empty()).map(|value| (name, value)))
+    .transpose()
+}
+
+/// The `_auth` entries of the env var which sets them, with its name
+fn env_var_auth(env: &Env, warnings: &mut Vec<ConfigWarning>) -> Result<Option<(&'static str, Vec<JsonEntry>)>, Refusal> {
+  first_set_var(env, ["pnpm_config__auth", "PNPM_CONFIG__AUTH"])
     .map(|(name, text)| {
       serde_json::from_str::<Json>(text)
         .map_err(|_| (name.to_string(), "is not valid JSON".to_string()))
-        .and_then(|json| auth_entries(name, &json, env, &mut warnings))
+        .and_then(|json| auth_entries(name, &json, env, warnings))
         .map(|entries| (name, entries))
     })
-    .transpose()?;
+    .transpose()
+}
 
-  let mut withheld: Vec<(String, String)> = vec![];
-  let mut layers: Vec<Layer> = [
+/// The first of `names` which is set to something, with its value
+fn first_set_var<'e, const N: usize>(env: &'e Env, names: [&'static str; N]) -> Option<(&'static str, &'e str)> {
+  names
+    .into_iter()
+    .find_map(|name| env.get(name).filter(|value| !value.is_empty()).map(|value| (name, value)))
+}
+
+/// The user, auth.ini and project `.npmrc` files, lowest first
+fn npmrc_layers<'s>(
+  files: &Files<'s>,
+  env: &Env,
+  warnings: &mut Vec<ConfigWarning>,
+  withheld: &mut Vec<(String, String)>,
+) -> Vec<Layer<'s>> {
+  [
     (files.user_npmrc, true),
     (files.auth_ini, true),
     (files.project_npmrc, files.project_trusted),
   ]
   .into_iter()
-  .filter_map(|(file, trusted)| file.map(|(source, text)| npmrc_layer(source, text, trusted, env, &mut warnings, &mut withheld)))
-  .collect();
-  let helpers: Vec<(&str, String)> = layers
+  .filter_map(|(file, trusted)| file.map(|(source, text)| npmrc_layer(source, text, trusted, env, warnings, withheld)))
+  .collect()
+}
+
+/// Each `//…:tokenHelper` key, with its source
+fn token_helpers<'s>(layers: &[Layer<'s>]) -> Vec<(&'s str, String)> {
+  layers
     .iter()
     .flat_map(|(source, values)| {
       values
@@ -106,73 +163,82 @@ pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWar
         .filter_map(|key| key.strip_suffix(":tokenHelper").filter(|prefix| prefix.starts_with("//")))
         .map(move |prefix| (*source, prefix.to_string()))
     })
-    .collect();
-  let per_key = |prefix: &'static str| {
-    env.with_prefix("").filter_map(move |(name, value)| {
-      name
-        .get(..prefix.len())
-        .filter(|start| start.eq_ignore_ascii_case(prefix))
-        .map(|_| &name[prefix.len()..])
-        .filter(|key| !value.is_empty() && key.starts_with("//"))
-        .and_then(|key| normalise(key.to_string()))
-        .map(|key| (name, BTreeMap::from([(key, value.to_string())])))
-    })
-  };
-  layers.extend(per_key("npm_config_").chain(per_key("pnpm_config_")));
-  layers.extend(config_routes.into_iter().chain(workspace_routes));
+    .collect()
+}
 
-  let env_entries = env_auth.as_ref().map_or(&[][..], |(_, entries)| entries.as_slice());
-  let env_routes: BTreeMap<String, String> = env_entries
+/// A layer for each env var named `<prefix>//…` in any case, which sets that one key
+fn env_key_layers<'e>(env: &'e Env, prefix: &'static str) -> impl Iterator<Item = Layer<'e>> {
+  env.with_prefix("").filter_map(move |(name, value)| {
+    name
+      .get(..prefix.len())
+      .filter(|start| start.eq_ignore_ascii_case(prefix))
+      .map(|_| &name[prefix.len()..])
+      .filter(|key| !value.is_empty() && key.starts_with("//"))
+      .and_then(|key| normalise(key.to_string()))
+      .map(|key| (name, BTreeMap::from([(key, value.to_string())])))
+  })
+}
+
+/// The routes the `_auth` entries add: the config file's for each key no
+/// layer routes, then the env var's
+fn auth_routes(
+  layers: &[Layer],
+  config_entries: &[JsonEntry],
+  env_entries: &[JsonEntry],
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+  let env_scoped_routes: BTreeMap<String, String> = env_entries
     .iter()
     .filter(|entry| entry.scope != "@")
     .map(|entry| (route_key(&entry.scope), entry.url.clone()))
     .collect();
-  let merged = merged_routes(&layers);
+  let merged = merged_routes(layers);
   let scoped_urls: BTreeSet<String> = merged
     .iter()
-    .filter(|(key, _)| **key != "registry" && !env_routes.contains_key(**key))
+    .filter(|(key, _)| **key != "registry" && !env_scoped_routes.contains_key(**key))
     .map(|(_, url)| normalise_url(url))
     .collect();
-  let mut file_routes: BTreeMap<String, String> = config_auth
+  let mut file_routes: BTreeMap<String, String> = config_entries
     .iter()
-    .flatten()
     .map(|entry| (route_key(&entry.scope), entry.url.clone()))
     .collect();
   file_routes.retain(|key, url| !merged.contains_key(key.as_str()) && (key != "registry" || !scoped_urls.contains(url)));
+  let env_default = env_default_registry(&merged, &scoped_urls, env_entries);
+  let env_routes = env_scoped_routes
+    .into_iter()
+    .chain(env_default.map(|url| ("registry".to_string(), url.to_string())))
+    .collect();
+  (file_routes, env_routes)
+}
+
+/// The registry the env var's unscoped entries route to, leaving out any url
+/// a scope uses: of several, the one already routed to, else the last
+fn env_default_registry<'e>(
+  merged: &BTreeMap<&str, &str>,
+  scoped_urls: &BTreeSet<String>,
+  env_entries: &'e [JsonEntry],
+) -> Option<&'e String> {
   let candidates: Vec<&String> = env_entries
     .iter()
     .filter(|entry| entry.scope == "@" && !scoped_urls.contains(&entry.url))
     .map(|entry| &entry.url)
     .collect();
-  let env_default = match merged.get("registry") {
-    Some(current) if candidates.len() > 1 => candidates.iter().find(|url| ***url == normalise_url(current)),
-    _ => candidates.last(),
-  };
-  let env_routes: BTreeMap<String, String> = env_routes
-    .into_iter()
-    .chain(env_default.map(|url| ("registry".to_string(), url.to_string())))
-    .collect();
+  match merged.get("registry") {
+    Some(current) if candidates.len() > 1 => candidates.iter().find(|url| ***url == normalise_url(current)).copied(),
+    _ => candidates.last().copied(),
+  }
+}
 
-  let config_source = files.config_yaml.map(|(source, _)| source);
-  layers.extend(
-    config_source
-      .zip(config_auth.as_deref())
-      .into_iter()
-      .chain(env_auth.as_ref().map(|(name, entries)| (*name, entries.as_slice())))
-      .map(|(source, entries)| (source, credential_keys(entries))),
-  );
-  layers.extend(config_source.map(|source| (source, file_routes)));
-  layers.extend(env_auth.as_ref().map(|(name, _)| (*name, env_routes)));
-  let env_registry = ["PNPM_CONFIG_REGISTRY", "pnpm_config_registry"]
-    .into_iter()
-    .find_map(|name| env.get(name).filter(|value| !value.is_empty()).map(|value| (name, value)))
-    .map(|(name, value)| {
-      let registry = expand_warn(value, env, name, "registry", &mut warnings);
-      (name, BTreeMap::from([("registry".to_string(), registry)]))
-    });
-  layers.extend(env_registry);
+/// The registry set by pnpm's env var, which wins over every file
+fn env_registry_layer(env: &Env, warnings: &mut Vec<ConfigWarning>) -> Option<Layer<'static>> {
+  first_set_var(env, ["PNPM_CONFIG_REGISTRY", "pnpm_config_registry"]).map(|(name, value)| {
+    let registry = expand_warn(value, env, name, "registry", warnings);
+    (name, BTreeMap::from([("registry".to_string(), registry)]))
+  })
+}
 
-  warnings.extend(helpers.iter().map(|(source, prefix)| {
+/// A warning for each `tokenHelper`, which syncpack never runs
+fn token_helper_warnings<'h>(helpers: &'h [(&str, String)]) -> impl Iterator<Item = ConfigWarning> + 'h {
+  helpers.iter().map(|(source, prefix)| {
     // scoped keys come first, so a general helper leaves them in place; a scoped helper stops every key after it
     let scope = prefix
       .trim_end_matches('/')
@@ -190,14 +256,7 @@ pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWar
         }
       },
     }
-  }));
-
-  let (mut config, npm_warnings) = npmrc::derive_with(&layers, npmrc::route);
-  warnings.extend(npm_warnings);
-  config.helper_keys = helpers.into_iter().map(|(_, prefix)| prefix).collect();
-  config.withheld_keys = withheld;
-  config.pnpm_keys = true;
-  Ok((config, warnings))
+  })
 }
 
 /// A `.npmrc` file's keys, expanded when trusted, with its unscoped credentials pinned to its own registry, else npm's
