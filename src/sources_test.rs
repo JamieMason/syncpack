@@ -77,7 +77,9 @@ fn disk_with_packages(values: &[serde_json::Value], yaml: Option<&str>) -> (Disk
     });
     all_paths.push(filepath);
   }
-  let pnpm_workspace = yaml.and_then(|raw| parse_yaml_file(raw.to_string(), PathBuf::from("/test/pnpm-workspace.yaml")));
+  let pnpm_workspace = yaml
+    .and_then(|raw| parse_yaml_file(raw.to_string(), PathBuf::from("/test/pnpm-workspace.yaml")))
+    .map(crate::disk::PnpmWorkspace::from_root);
   let disk = Disk {
     cwd: PathBuf::from("/test"),
     lerna_json: None,

@@ -1,6 +1,6 @@
 //! What can go wrong reading and writing files and running Node.js.
 
-use thiserror::Error;
+use {crate::disk::PnpmWorkspaceError, thiserror::Error};
 
 #[derive(Debug, Error)]
 pub enum NodeJsError {
@@ -34,6 +34,17 @@ pub enum DiskIoError {
   YamlPatchApply(#[source] yamlpatch::Error),
   #[error("The edited YAML could not be read back; the file was left unchanged")]
   YamlNotReadBack,
+  #[error("syncpack cannot edit this file as it uses ${{...}} placeholders in flow-style YAML; the file was left unchanged")]
+  YamlPlaceholdersInFlowStyle,
   #[error("{problem}{at}")]
   YarnrcUnreadable { problem: String, at: String },
+}
+
+/// Why the files of a project could not be loaded
+#[derive(Debug, Error)]
+pub enum DiskLoadError {
+  #[error(transparent)]
+  Io(#[from] DiskIoError),
+  #[error(transparent)]
+  PnpmWorkspace(#[from] PnpmWorkspaceError),
 }

@@ -14,15 +14,27 @@ use {
 /// the patches are replayed onto the original text so its formatting survives.
 /// Text which cannot be patched or does not read back as `contents` is an error.
 pub fn render_yaml_bytes(file: &YamlFile) -> Result<Vec<u8>, DiskIoError> {
+  refuse_placeholders_set_aside(file)
+    .and_then(|()| render_body(file))
+    .and_then(|rendered| refuse_unless_it_reads_back(rendered, &file.contents))
+    .map(String::into_bytes)
+}
+
+/// yamlpatch parses the text as written, which only reads with its placeholders set aside
+fn refuse_placeholders_set_aside(file: &YamlFile) -> Result<(), DiskIoError> {
+  match file.placeholders_set_aside {
+    true => Err(DiskIoError::YamlPlaceholdersInFlowStyle),
+    false => Ok(()),
+  }
+}
+
+fn render_body(file: &YamlFile) -> Result<String, DiskIoError> {
   let (byte_order_mark, body) = without_byte_order_mark(&file.raw);
   let rendered_body = match body.is_empty() || file.patches.is_empty() {
     true => serialise_fresh(&file.contents),
     false => apply_patches(file, body),
   };
-  rendered_body
-    .map(|text| format!("{byte_order_mark}{}", normalise_newlines(&text, &file.formatting.newline)))
-    .and_then(|rendered| refuse_unless_it_reads_back(rendered, &file.contents))
-    .map(String::into_bytes)
+  rendered_body.map(|text| format!("{byte_order_mark}{}", normalise_newlines(&text, &file.formatting.newline)))
 }
 
 fn serialise_fresh(contents: &YamlValue) -> Result<String, DiskIoError> {

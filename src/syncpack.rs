@@ -3,25 +3,22 @@ use {
     catalog_strategy::CatalogStrategy,
     cli::{Cli, Inspection, Subcommand},
     commands::{deprecated, fix, format, json, lint, list, reporter, update},
+    config_warning::ConfigWarning,
     context::{Config, Context},
     disk::{Disk, DiskIo, PackageManager},
     env::Env,
     errors::SyncpackError,
     logger,
     rcfile::Rcfile,
-    registry::{
-      client::RegistryClient,
-      config::{ConfigWarning, RegistryConfig},
-      release_age::ReleaseAgePolicy,
-      updates::RegistryUpdates,
-    },
+    registry::{client::RegistryClient, config::RegistryConfig, release_age::ReleaseAgePolicy, updates::RegistryUpdates},
     source_patterns::get_source_patterns,
     sources::Sources,
     tui::Tui,
     visit_formatting::visit_formatting,
     visit_packages::visit_packages,
   },
-  std::sync::Arc,
+  log::log,
+  std::{mem, sync::Arc},
 };
 
 /// Run the full syncpack CLI using injected dependencies
@@ -42,7 +39,8 @@ pub async fn syncpack<D: DiskIo>(
 fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackError> {
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
-  let (registry_config, config_warnings) = load_registry_config(&cli, io, env, &disk)?;
+  let (registry_config, registry_warnings) = load_registry_config(&cli, io, env, &disk)?;
+  let config_warnings = uninstalled_config_dependency_warnings(&disk).chain(registry_warnings).collect();
   let config = Config {
     cli,
     rcfile: rcfile.contents,
@@ -62,6 +60,21 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
     .map_err(SyncpackError::ContextError)
 }
 
+/// Each config dependency `include` names whose settings are unknown, as it
+/// is not installed
+fn uninstalled_config_dependency_warnings(disk: &Disk) -> impl Iterator<Item = ConfigWarning> + '_ {
+  disk.pnpm_workspace.iter().flat_map(|workspace| {
+    let source = workspace.root().filepath.display().to_string();
+    workspace.unavailable_packages().into_iter().map(move |name| ConfigWarning {
+      source: source.clone(),
+      key: "include".to_string(),
+      message: format!(
+        "names the config dependency {name}, which is not installed, so the settings it owns are not read; run pnpm install"
+      ),
+    })
+  })
+}
+
 /// How to reach the npm registry, which only `update` needs to know.
 fn load_registry_config<D: DiskIo>(
   cli: &Cli,
@@ -73,7 +86,7 @@ fn load_registry_config<D: DiskIo>(
     return Ok((RegistryConfig::default(), vec![]));
   }
   let package_manager = disk.package_manager.unwrap_or(PackageManager::Unknown);
-  let pnpm_workspace = disk.pnpm_workspace.as_ref().map(|file| &file.contents);
+  let pnpm_workspace = disk.pnpm_workspace.as_ref().map(|workspace| &workspace.root().contents);
   RegistryConfig::load(io, env, package_manager, disk.yarn_flavour, &cli.cwd, pnpm_workspace).map_err(SyncpackError::RegistryConfigError)
 }
 
@@ -113,7 +126,13 @@ fn inspect(ctx: Context, registry_updates: &Option<RegistryUpdates>) -> Context 
 }
 
 /// Run the side-effects of the chosen subcommand
-pub fn run<D: DiskIo>(ctx: Context, registry_updates: Option<RegistryUpdates>, io: &D, tui: &dyn Tui) -> Result<Context, SyncpackError> {
+pub fn run<D: DiskIo>(
+  mut ctx: Context,
+  registry_updates: Option<RegistryUpdates>,
+  io: &D,
+  tui: &dyn Tui,
+) -> Result<Context, SyncpackError> {
+  print_config_warnings(&mut ctx);
   let subcommand = ctx.config.cli.subcommand;
   let reporter = ctx.config.cli.reporter;
   let _batch = subcommand.prints_its_report_at_once().then(logger::batch);
@@ -130,4 +149,11 @@ pub fn run<D: DiskIo>(ctx: Context, registry_updates: Option<RegistryUpdates>, i
     Subcommand::SetSemverRanges => deprecated::run(ctx, &deprecated::SET_SEMVER_RANGES),
     Subcommand::Update => update::run(ctx, registry_updates.expect("registry_updates is None"), io, tui),
   }
+}
+
+/// Printed once, before any command's output, so they are taken from `ctx`
+fn print_config_warnings(ctx: &mut Context) {
+  update::render_warnings(&mem::take(&mut ctx.config_warnings))
+    .into_iter()
+    .for_each(|(level, line)| log!(level, "{line}"));
 }

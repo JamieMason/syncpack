@@ -30,8 +30,8 @@ impl Context {
     match self.file_of(instance) {
       FileOf::PackageJson(file_idx) => copy_expected_specifier_json(&mut self.disk.package_json_files[file_idx], instance),
       FileOf::PnpmWorkspace => {
-        if let Some(yaml) = self.disk.pnpm_workspace.as_mut() {
-          copy_expected_specifier_yaml(yaml, instance);
+        if let Some(workspace) = self.disk.pnpm_workspace.as_mut() {
+          copy_expected_specifier_yaml(workspace.root_mut(), instance);
         }
       }
       FileOf::YarnRc => {
@@ -48,8 +48,8 @@ impl Context {
     match self.file_of(instance) {
       FileOf::PackageJson(file_idx) => remove_instance_json(&mut self.disk.package_json_files[file_idx], instance),
       FileOf::PnpmWorkspace => {
-        if let Some(yaml) = self.disk.pnpm_workspace.as_mut() {
-          remove_instance_yaml(yaml, instance);
+        if let Some(workspace) = self.disk.pnpm_workspace.as_mut() {
+          remove_instance_yaml(workspace.root_mut(), instance);
         }
       }
       FileOf::YarnRc => {

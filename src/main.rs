@@ -27,6 +27,7 @@ mod catalog_strategy;
 mod catalog_strategy_test;
 mod cli;
 mod commands;
+mod config_warning;
 mod context;
 mod dependency;
 mod disk;

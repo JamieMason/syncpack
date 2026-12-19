@@ -48,7 +48,7 @@ impl Sources {
   pub fn read_instances(&self, disk: &Disk, dep_types: &[DependencyType]) -> InstancesRead {
     // ONE yaml→json conversion per file per call, owned, borrowed by every read of it
     let yaml_json = YamlJson {
-      pnpm_workspace: disk.pnpm_workspace.as_ref().map(json_view),
+      pnpm_workspace: disk.pnpm_workspace.as_ref().map(|workspace| json_view(workspace.root())),
       // Already read once when the disk was loaded, so it cannot fail here
       yarnrc: disk.yarnrc.as_ref().and_then(|file| yarn_catalogs_view(file).ok()),
     };

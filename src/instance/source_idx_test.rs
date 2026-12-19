@@ -215,7 +215,8 @@ fn fix_zero_catalogs_pnpm_creates_default_on_disk() {
     .disk
     .pnpm_workspace
     .as_ref()
-    .expect("auto-created yaml must live on disk.pnpm_workspace");
+    .expect("auto-created yaml must live on disk.pnpm_workspace")
+    .root();
   assert!(yaml.is_dirty());
 }
 
