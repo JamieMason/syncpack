@@ -2,8 +2,14 @@
 //! in its catalogs and overrides.
 
 use {
-  super::{PendingYamlOp, YamlFile},
-  crate::{catalog_name::CatalogName, dependency::Strategy, instance::Instance, json_pointer, specifier::Specifier},
+  crate::{
+    catalog_name::CatalogName,
+    dependency::Strategy,
+    disk::yaml::{PendingYamlOp, YamlFile, is_nested_package_map, package_map_segments},
+    instance::Instance,
+    json_pointer,
+    specifier::Specifier,
+  },
   std::rc::Rc,
   yaml_serde::{Mapping, Value as YamlValue},
 };
@@ -18,6 +24,13 @@ use {
 /// it via `yamlpatch` and preserve formatting.
 pub fn insert_catalog_definition(file: &mut YamlFile, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
   insert_into_target(file, &catalog_segments(catalog_name), dep_name, specifier)
+}
+
+/// As `insert_catalog_definition`, for a pnpm file, whose default catalog may
+/// keep its packages under `entries`.
+pub fn insert_pnpm_catalog_definition(file: &mut YamlFile, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
+  let segments = package_map_segments(&file.contents, &catalog_segments(catalog_name));
+  insert_into_target(file, &segments, dep_name, specifier)
 }
 
 /// The default catalog is the flat `catalog:` block; a named one nests under
@@ -152,12 +165,17 @@ pub(in crate::disk) fn build_insert_patch(
 }
 
 /// Remove `dep_name` from the mapping at `segments`, pruning every ancestor
-/// mapping left empty (never the root). Returns `true` when anything was
+/// mapping left empty (never the root). The packages of a section in its
+/// nested form are left as `{}` instead. Returns `true` when anything was
 /// removed.
 pub(in crate::disk) fn remove_from_block(file: &mut YamlFile, segments: &[String], dep_name: &str) -> bool {
   let root = file.contents.as_mapping();
-  if !descend_to_block(root, segments).is_some_and(|block| block.contains_key(key_for(block, dep_name))) {
+  let Some(block) = descend_to_block(root, segments).filter(|block| block.contains_key(key_for(block, dep_name))) else {
     return false;
+  };
+  if block.len() == 1 && is_nested_package_map(&file.contents, segments) {
+    empty_the_block(file, segments);
+    return true;
   }
   let mut path = segments.to_vec();
   path.push(dep_name.to_string());
@@ -178,6 +196,16 @@ pub(in crate::disk) fn remove_from_block(file: &mut YamlFile, segments: &[String
   }));
   file.dirty = true;
   true
+}
+
+/// Replace the mapping at `segments` with `{}`.
+fn empty_the_block(file: &mut YamlFile, segments: &[String]) {
+  ensure_block(file, segments).clear();
+  file.patches.push(PendingYamlOp::Replace {
+    segments: segments.to_vec(),
+    value: YamlValue::Mapping(Mapping::new()),
+  });
+  file.dirty = true;
 }
 
 /// Remove a banned instance from the block at its dep type's `path`, such as

@@ -2778,3 +2778,195 @@ mod alias_over_several_packages {
     );
   }
 }
+
+mod nested_pnpm_sections {
+  use super::*;
+
+  fn pin(types: &[&str], dep: &str, version: &str) -> serde_json::Value {
+    json!({"dependencies": [dep], "dependencyTypes": types, "pinVersion": version})
+  }
+
+  fn ban(deps: &[&str]) -> serde_json::Value {
+    json!({"dependencies": deps, "dependencyTypes": ["pnpmOverrides"], "isBanned": true})
+  }
+
+  fn fixed(yaml: &str, group: serde_json::Value) -> String {
+    rendered_yaml(&fix_yaml_with_group(yaml, json!({}), group))
+  }
+
+  #[test]
+  fn catalog_entry_is_bumped_in_place_and_siblings_and_comments_are_kept() {
+    let yaml = "catalog:\n  # about entries\n  entries:\n    react: ^18.0.0 # keep\n  mode: strict\nother: 1\n";
+    assert_eq!(
+      fixed(yaml, pin(&["pnpmCatalog"], "react", "19.0.0")),
+      "catalog:\n  # about entries\n  entries:\n    react: 19.0.0 # keep\n  mode: strict\nother: 1\n"
+    );
+  }
+
+  #[test]
+  fn override_rule_is_bumped_in_place() {
+    let yaml = "overrides:\n  rules:\n    lodash: ^3.0.0\n  unused: warn\n";
+    assert_eq!(
+      fixed(yaml, pin(&["pnpmOverrides"], "lodash", "4.0.0")),
+      "overrides:\n  rules:\n    lodash: 4.0.0\n  unused: warn\n"
+    );
+  }
+
+  #[test]
+  fn flow_style_nested_catalog_entry_is_bumped() {
+    let yaml = "catalog: {entries: {react: ^18.0.0}, mode: strict}\n";
+    assert_eq!(
+      fixed(yaml, pin(&["pnpmCatalog"], "react", "19.0.0")),
+      "catalog: {entries: {react: 19.0.0}, mode: strict}\n"
+    );
+  }
+
+  #[test]
+  fn crlf_is_kept_when_a_nested_entry_is_bumped() {
+    let yaml = "catalog:\r\n  entries:\r\n    react: ^18.0.0\r\n  mode: strict\r\n";
+    assert_eq!(
+      fixed(yaml, pin(&["pnpmCatalog"], "react", "19.0.0")),
+      "catalog:\r\n  entries:\r\n    react: 19.0.0\r\n  mode: strict\r\n"
+    );
+  }
+
+  #[test]
+  fn plain_catalog_named_entries_is_still_a_package() {
+    let yaml = "catalog:\n  entries: ^1.0.0\n";
+    assert_eq!(
+      fixed(yaml, pin(&["pnpmCatalog"], "entries", "2.0.0")),
+      "catalog:\n  entries: 2.0.0\n"
+    );
+  }
+
+  #[test]
+  fn missing_catalog_entry_is_inserted_into_the_nested_entries() {
+    let yaml = "catalog:\n  entries:\n    lodash: ^4.0.0\n  mode: strict\n";
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(yaml)
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .build_and_visit_packages();
+    let ctx = run_fix_ok(ctx);
+    assert_eq!(
+      rendered_yaml(&ctx),
+      "catalog:\n  entries:\n    lodash: ^4.0.0\n    react: ^18.0.0\n  mode: strict\n"
+    );
+  }
+
+  #[test]
+  fn missing_entry_for_a_named_catalog_is_inserted_flat_while_the_default_catalog_is_nested() {
+    let yaml = "catalog:\n  entries: {}\n  mode: strict\ncatalogs:\n  react18:\n    zod: ^3.0.0\n";
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(yaml)
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .build_and_visit_packages();
+    let rendered = rendered_yaml(&run_fix_ok(ctx));
+    assert!(
+      rendered.contains("catalogs:\n  react18:\n    zod: ^3.0.0\n    react: ^18.0.0\n"),
+      "named catalog stays flat: {rendered}"
+    );
+    assert!(rendered.starts_with("catalog:\n  entries: {}\n  mode: strict\n"), "{rendered}");
+  }
+
+  #[test]
+  fn a_new_default_catalog_is_created_flat() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("packages:\n  - \"packages/*\"\n")
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .build_and_visit_packages();
+    let rendered = rendered_yaml(&run_fix_ok(ctx));
+    assert!(rendered.contains("catalog:\n  react: ^18.0.0\n"), "{rendered}");
+    assert!(!rendered.contains("entries"), "{rendered}");
+  }
+
+  #[test]
+  fn banned_rule_is_removed_and_its_sibling_rule_is_kept() {
+    let yaml = "overrides:\n  rules:\n    lodash: ^3.0.0\n    react: ^18.0.0\n";
+    assert_eq!(fixed(yaml, ban(&["lodash"])), "overrides:\n  rules:\n    react: ^18.0.0\n");
+  }
+
+  #[test]
+  fn banning_the_last_rule_leaves_empty_rules_and_keeps_unused() {
+    let yaml = "overrides:\n  rules:\n    lodash: ^3.0.0\n  unused: warn\n";
+    let out = fixed(yaml, ban(&["lodash"]));
+    assert!(out.contains("rules: {}"), "rules must stay as an empty map: {out}");
+    assert!(out.contains("unused: warn"), "{out}");
+    assert!(!out.contains("lodash"), "{out}");
+  }
+
+  #[test]
+  fn removing_the_last_catalog_entry_keeps_the_section_nested() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  entries:\n    react: ^18.0.0\n  mode: strict\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["react"], "dependencyTypes": ["pnpmCatalog"], "isBanned": true}))
+      .build_and_visit_packages();
+    let out = rendered_yaml(&run_fix_ok(ctx));
+    assert!(out.contains("entries: {}"), "entries must stay as an empty map: {out}");
+    assert!(out.contains("mode: strict"), "{out}");
+    assert!(!out.contains("react"), "{out}");
+  }
+
+  fn assert_reads_back_nested(out: &str, section: &str, key: &str) {
+    let reparsed: serde_json::Value = yaml_serde::from_str(out).expect("written yaml must parse");
+    assert_eq!(reparsed[section][key], json!({}), "{out}");
+  }
+
+  #[test]
+  fn removing_the_last_flow_style_catalog_entry_before_a_sibling_keeps_the_section_nested() {
+    let yaml = "packages:\n  - packages/*\ncatalog: {entries: {react: ^18.0.0}, mode: strict}\n";
+    let out = fixed(yaml, json!({"dependencies": ["react", "lodash"], "isBanned": true}));
+    assert_eq!(out, "packages:\n  - packages/*\ncatalog: {entries: {}, mode: strict}\n");
+    assert_reads_back_nested(&out, "catalog", "entries");
+  }
+
+  #[test]
+  fn removing_the_last_flow_style_catalog_entry_after_a_sibling_keeps_the_section_nested() {
+    let yaml = "packages:\n  - packages/*\ncatalog: {mode: strict, entries: {react: ^18.0.0}}\n";
+    let out = fixed(yaml, json!({"dependencies": ["react", "lodash"], "isBanned": true}));
+    assert_eq!(out, "packages:\n  - packages/*\ncatalog: {mode: strict, entries: {}}\n");
+    assert_reads_back_nested(&out, "catalog", "entries");
+  }
+
+  #[test]
+  fn removing_the_last_flow_style_override_rule_keeps_the_section_nested() {
+    let yaml = "packages:\n  - packages/*\noverrides: {rules: {lodash: 1.0.0}, unused: warn}\n";
+    let out = fixed(yaml, json!({"dependencies": ["react", "lodash"], "isBanned": true}));
+    assert_eq!(out, "packages:\n  - packages/*\noverrides: {rules: {}, unused: warn}\n");
+    assert_reads_back_nested(&out, "overrides", "rules");
+  }
+
+  #[test]
+  fn removing_the_last_tagged_block_catalog_entry_keeps_the_section_nested() {
+    let yaml = "packages:\n  - packages/*\ncatalog:\n  entries: !!map\n    react: ^18.0.0\n  mode: strict\n";
+    let out = fixed(yaml, json!({"dependencies": ["react"], "isBanned": true}));
+    assert!(!out.contains("react"), "{out}");
+    assert!(out.contains("mode: strict"), "{out}");
+    assert_reads_back_nested(&out, "catalog", "entries");
+  }
+
+  #[test]
+  fn removing_the_last_tagged_block_override_rule_keeps_the_section_nested() {
+    let yaml = "packages:\n  - packages/*\noverrides:\n  rules: !!map\n    react: ^18.0.0\n";
+    let out = fixed(yaml, json!({"dependencies": ["react"], "isBanned": true}));
+    assert!(!out.contains("react"), "{out}");
+    assert_reads_back_nested(&out, "overrides", "rules");
+  }
+
+  #[test]
+  fn removing_the_last_tagged_flow_catalog_entry_keeps_the_tag_and_the_section_nested() {
+    let yaml = "packages:\n  - packages/*\ncatalog: {entries: !!map {react: ^18.0.0}, mode: strict}\n";
+    let out = fixed(yaml, json!({"dependencies": ["react"], "isBanned": true}));
+    assert_eq!(out, "packages:\n  - packages/*\ncatalog: {entries: !!map {}, mode: strict}\n");
+    assert_reads_back_nested(&out, "catalog", "entries");
+  }
+}

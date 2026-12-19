@@ -74,7 +74,7 @@ impl DependencyType {
   pub fn parses_pnpm_override_keys(&self) -> bool {
     matches!(self.strategy, Strategy::VersionsByName)
       && match self.source {
-        SourceKind::PnpmWorkspace => self.path == "/overrides",
+        SourceKind::PnpmWorkspace => self.path == "/overrides" || self.path == "/overrides/rules",
         SourceKind::PackageJson => self.path == "/pnpm/overrides",
         SourceKind::YarnRc => false,
       }
