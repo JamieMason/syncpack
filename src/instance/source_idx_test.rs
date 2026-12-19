@@ -55,7 +55,7 @@ fn instance_source_idx_resolves_for_catalog() {
     .expect("expected catalog react instance");
   let idx = cat.descriptor.source_idx;
   // The resolved source must be the PnpmYaml unit variant.
-  assert!(matches!(&ctx.sources.all[idx.0], Source::PnpmYaml));
+  assert!(matches!(&ctx.sources.all[idx.0], Source::PnpmYaml { .. }));
 }
 
 #[tokio::test]
@@ -154,7 +154,7 @@ fn context_sources_arena_owns_pkg_json_and_pnpm_yaml() {
     .iter()
     .map(|s| match s {
       Source::Package { .. } => "Package",
-      Source::PnpmYaml => "PnpmYaml",
+      Source::PnpmYaml { .. } => "PnpmYaml",
       Source::YarnRc => "YarnRc",
     })
     .collect();

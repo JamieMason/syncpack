@@ -93,7 +93,7 @@ fn report_fixes(ctx: &Context, reporter: &dyn FormatReporter) -> Vec<(usize, usi
 fn apply_fixes(ctx: &mut Context, source_idx: usize, file_idx: usize) {
   let mismatches = match &mut ctx.sources.all[source_idx] {
     Source::Package { formatting_mismatches, .. } => std::mem::take(formatting_mismatches),
-    Source::PnpmYaml | Source::YarnRc => return,
+    Source::PnpmYaml { .. } | Source::YarnRc => return,
   };
   let file = &mut ctx.disk.package_json_files[file_idx];
   let mut fixed = file.contents.clone();

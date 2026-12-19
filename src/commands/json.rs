@@ -84,7 +84,7 @@ pub fn instance_to_json(ctx: &Context, instance: &Instance, variant_label: &str)
 fn package_of<'a>(ctx: &'a Context, source: &'a Source) -> Cow<'a, str> {
   match source {
     Source::Package { file_idx, .. } => ctx.disk.package_json_files[*file_idx].filepath.to_string_lossy(),
-    Source::PnpmYaml | Source::YarnRc => Cow::Borrowed(source.name()),
+    Source::PnpmYaml { .. } | Source::YarnRc => Cow::Borrowed(source.name()),
   }
 }
 

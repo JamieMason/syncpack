@@ -223,3 +223,45 @@ fn property_of_a_plain_catalog_entry_is_unchanged() {
     .expect("instance exists");
   assert_eq!(instance_to_json(&ctx, instance, "HighestSemver")["property"], json!(["catalog"]));
 }
+
+#[test]
+fn a_root_catalog_entry_is_reported_in_pnpm_workspace_yaml() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .build_and_visit_packages();
+  let instance = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.descriptor.name == "react")
+    .expect("instance exists");
+  assert_eq!(instance.id, "react in /catalog of pnpm-workspace.yaml");
+  assert_eq!(
+    instance_to_json(&ctx, instance, "HighestSemver")["package"],
+    json!("pnpm-workspace.yaml")
+  );
+}
+
+#[tokio::test]
+async fn a_project_with_an_include_reports_a_root_catalog_as_a_project_without_one_does() {
+  let packages = vec![json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "catalog:"}})];
+  let catalog = "catalog:\n  react: ^18.0.0\n";
+  let plain = TestBuilder::new()
+    .with_pnpm_catalogs(catalog)
+    .with_packages(packages.clone())
+    .run()
+    .await;
+  let with_include = TestBuilder::new()
+    .with_pnpm_catalogs(&format!("include:\n  ./settings.yaml: [nodeLinker]\n{catalog}"))
+    .with_text_file("settings.yaml", "nodeLinker: hoisted\n")
+    .with_packages(packages)
+    .run()
+    .await;
+  let ids = |ctx: &Context| {
+    let mut ids: Vec<String> = ctx.instances.iter().map(|instance| instance.id.clone()).collect();
+    ids.sort();
+    ids
+  };
+  assert_eq!(ids(&with_include), ids(&plain));
+  assert!(ids(&plain).contains(&"react in /catalog of pnpm-workspace.yaml".to_string()));
+}

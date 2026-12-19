@@ -558,7 +558,7 @@ mod instances_are_read_only_for_commands_which_use_them {
           name.as_str(),
           formatting_mismatches.iter().map(|mismatch| mismatch.variant.clone()).collect(),
         )),
-        Source::PnpmYaml | Source::YarnRc => None,
+        Source::PnpmYaml { .. } | Source::YarnRc => None,
       })
       .collect();
     found.sort_by_key(|(name, _)| *name);
@@ -651,5 +651,105 @@ mod dependency_group_labels {
         vec!["react".to_string(), "react-dom".to_string(), "react-native".to_string()]
       )]
     );
+  }
+}
+
+/// A write goes to the pnpm file its instance was read from.
+mod writes_go_to_the_file_the_instance_came_from {
+  use {
+    crate::{
+      context::Context,
+      disk::{Disk, PnpmFileId},
+      instance::InstanceIdx,
+      source::Source,
+      sources::SourceIdx,
+      specifier::Specifier,
+      test::{builder::TestBuilder, mock_disk::MockDiskIo},
+    },
+    serde_json::json,
+  };
+
+  /// A context for a root which includes `a.yaml` and `b.yaml`, whose one
+  /// catalog instance (react) is then said to come from `a.yaml`.
+  fn context_with_instance_in_local_file() -> (Context, InstanceIdx) {
+    let mut io = MockDiskIo::new();
+    io.add_file(
+      "pnpm-workspace.yaml",
+      "include:\n  ./a.yaml: [catalog]\n  ./b.yaml: [catalogs.legacy]\n".to_string(),
+    );
+    io.add_file("a.yaml", "catalog:\n  react: ^18.0.0\n  vue: ^3.0.0\n".to_string());
+    io.add_file("b.yaml", "catalogs:\n  legacy:\n    react: ^16.0.0\n".to_string());
+    let included = Disk::from_workspace(&io, io.root()).expect("loads");
+    let mut ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\n  vue: ^3.0.0\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .build();
+    ctx.disk.pnpm_workspace = included.pnpm_workspace;
+    ctx.sources = crate::sources::Sources::from_disk(&ctx.disk, &[]);
+    let slot = ctx
+      .sources
+      .all
+      .iter()
+      .position(|source| {
+        matches!(
+          source,
+          Source::PnpmYaml {
+            file: PnpmFileId::Local(0),
+            ..
+          }
+        )
+      })
+      .expect("a.yaml has a source");
+    let idx = ctx
+      .instances
+      .iter()
+      .position(|instance| instance.descriptor.name == "react")
+      .expect("react instance");
+    ctx.instances[idx].descriptor.source_idx = SourceIdx(slot);
+    (ctx, InstanceIdx(idx))
+  }
+
+  fn is_dirty(ctx: &Context, id: PnpmFileId) -> bool {
+    ctx.disk.pnpm_workspace.as_ref().unwrap().file(id).unwrap().dirty
+  }
+
+  #[test]
+  fn an_expected_specifier_is_written_to_the_included_file() {
+    let (mut ctx, idx) = context_with_instance_in_local_file();
+    *ctx.instances[idx.0].expected_specifier.borrow_mut() = Some(Specifier::new("^19.0.0"));
+    ctx.write_expected_specifier(idx);
+    assert!(is_dirty(&ctx, PnpmFileId::Local(0)));
+    assert!(!is_dirty(&ctx, PnpmFileId::Root));
+    assert!(!is_dirty(&ctx, PnpmFileId::Local(1)));
+    let file = ctx.disk.pnpm_workspace.as_ref().unwrap().file(PnpmFileId::Local(0)).unwrap();
+    assert_eq!(file.contents["catalog"]["react"].as_str(), Some("^19.0.0"));
+  }
+
+  #[test]
+  fn a_removed_instance_is_removed_from_the_included_file() {
+    let (mut ctx, idx) = context_with_instance_in_local_file();
+    ctx.remove_instance(idx);
+    assert!(is_dirty(&ctx, PnpmFileId::Local(0)));
+    assert!(!is_dirty(&ctx, PnpmFileId::Root));
+    let file = ctx.disk.pnpm_workspace.as_ref().unwrap().file(PnpmFileId::Local(0)).unwrap();
+    assert!(file.contents["catalog"].get("react").is_none());
+    assert!(file.contents["catalog"].get("vue").is_some());
+  }
+
+  #[test]
+  fn an_instance_in_the_root_still_writes_to_the_root() {
+    let mut ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  react: ^18.0.0\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .build();
+    let idx = InstanceIdx(
+      ctx
+        .instances
+        .iter()
+        .position(|instance| instance.descriptor.name == "react")
+        .expect("react instance"),
+    );
+    ctx.remove_instance(idx);
+    assert!(is_dirty(&ctx, PnpmFileId::Root));
   }
 }

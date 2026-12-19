@@ -1,5 +1,5 @@
 use {
-  crate::{errors::UnsupportedConfigError, instance::Severity, json_pointer},
+  crate::{disk::PnpmFileId, errors::UnsupportedConfigError, instance::Severity, json_pointer},
   serde::{Deserialize, Serialize},
   serde_json::Value,
 };
@@ -98,8 +98,8 @@ pub enum FormatMismatchVariant {
 }
 
 /// A file containing dependency declarations. Either a `package.json`
-/// (`Package`), the workspace's `pnpm-workspace.yaml` (`PnpmYaml`, unit
-/// variant — yaml lives on `Disk.pnpm_workspace`) or the root `.yarnrc.yml`
+/// (`Package`), one of the files pnpm reads its workspace settings from
+/// (`PnpmYaml` — yaml lives on `Disk.pnpm_workspace`) or the root `.yarnrc.yml`
 /// (`YarnRc`, unit variant — yaml lives on `Disk.yarnrc`). `Package` is a struct
 /// variant carrying an index into `disk.package_json_files`, the cached
 /// package name, and any formatting mismatches detected by
@@ -114,7 +114,12 @@ pub enum Source {
     /// Mutated by `visit_formatting`.
     formatting_mismatches: Vec<FormatMismatch>,
   },
-  PnpmYaml,
+  PnpmYaml {
+    /// Which of the pnpm files this is.
+    file: PnpmFileId,
+    /// The name the file is shown by.
+    name: String,
+  },
   YarnRc,
 }
 
@@ -124,7 +129,7 @@ impl Source {
   pub fn name(&self) -> &str {
     match self {
       Source::Package { name, .. } => name.as_str(),
-      Source::PnpmYaml => "pnpm-workspace.yaml",
+      Source::PnpmYaml { name, .. } => name.as_str(),
       Source::YarnRc => ".yarnrc.yml",
     }
   }
@@ -133,7 +138,7 @@ impl Source {
   pub fn kind(&self) -> SourceKind {
     match self {
       Source::Package { .. } => SourceKind::PackageJson,
-      Source::PnpmYaml => SourceKind::PnpmWorkspace,
+      Source::PnpmYaml { .. } => SourceKind::PnpmWorkspace,
       Source::YarnRc => SourceKind::YarnRc,
     }
   }
