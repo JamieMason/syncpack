@@ -32,6 +32,7 @@ mod dependency;
 mod disk;
 mod env;
 mod errors;
+mod glob;
 mod group_selector;
 mod instance;
 mod json_pointer;

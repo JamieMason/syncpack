@@ -477,7 +477,7 @@ fn a_directory_which_cannot_be_read_does_not_repeat_debug_lines() {
   fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
   let (_stdout, stderr, _code) = ws.run(&["lint", "--log-levels", "debug"]);
   fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-  let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? whitelisting ")).collect();
+  let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? Source patterns match ")).collect();
   assert!(!found.is_empty(), "stderr:\n{stderr}");
   let mut unique = found.clone();
   unique.sort();

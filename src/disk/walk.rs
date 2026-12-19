@@ -59,18 +59,10 @@ pub(super) fn find_and_read_package_jsons<T: DiskIo>(io: &T, root: &Path, patter
 /// A walk of `root` which yields what matches the source `patterns`, and
 /// the directories it need not enter.
 pub(super) fn walk_builder(root: &Path, patterns: &[String]) -> (ignore::WalkBuilder, Arc<WalkScope>) {
-  let mut overrides = ignore::overrides::OverrideBuilder::new(root);
-  for pattern in patterns {
-    if let Err(err) = overrides.add(pattern) {
-      log::debug!("Invalid source pattern '{pattern}': {err}");
-    }
-  }
-  let overrides = overrides.build().unwrap_or_else(|err| {
-    log::debug!("Failed to build source pattern overrides: {err}");
-    ignore::overrides::Override::empty()
-  });
   let mut builder = ignore::WalkBuilder::new(root);
-  builder.require_git(false).overrides(overrides);
+  // Which dot directories to enter is for the patterns to say, as in
+  // node-glob: `*` and `**` do not match a name starting with `.`
+  builder.require_git(false).hidden(false);
   (builder, Arc::new(WalkScope::new(root, patterns)))
 }
 
@@ -80,8 +72,21 @@ fn is_walkable(entry: &ignore::DirEntry, scope: &WalkScope) -> bool {
   if name == "node_modules" || name == ".git" {
     return false;
   }
-  let is_dir = entry.file_type().is_some_and(|file_type| file_type.is_dir());
-  !is_dir || entry.depth() == 0 || scope.may_contain_matches(entry.path())
+  if entry.depth() == 0 {
+    return true;
+  }
+  match entry.file_type().is_some_and(|file_type| file_type.is_dir()) {
+    true => scope.may_contain_matches(entry.path()),
+    false => is_matching_file(entry, scope),
+  }
+}
+
+fn is_matching_file(entry: &ignore::DirEntry, scope: &WalkScope) -> bool {
+  let matches = scope.matches_file(entry.path());
+  if matches {
+    log::debug!("Source patterns match '{}'", entry.path().display());
+  }
+  matches
 }
 
 /// Is this walked entry a `.json` file, or a link to one? Links to

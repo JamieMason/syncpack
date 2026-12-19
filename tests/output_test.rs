@@ -545,7 +545,7 @@ fn forced_colours_keep_their_links() {
 #[test]
 fn debug_lines_from_other_threads_arrive_in_order() {
   let (_, stderr, _) = run("fluid-framework", &["lint", "--log-levels", "debug"]);
-  let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? whitelisting ")).collect();
+  let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? Source patterns match ")).collect();
   assert!(found.len() > 100, "found {} lines", found.len());
   assert!(found.is_sorted(), "{found:#?}");
 }

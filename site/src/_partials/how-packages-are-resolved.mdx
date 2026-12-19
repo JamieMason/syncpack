@@ -8,6 +8,14 @@ Syncpack will look in the following places for [glob](HREF_GLOB) patterns matchi
 
 Syncpack decides which package manager the project uses from `packageManager` in `./package.json`, such as `"pnpm@9.1.0"`. Without one, it looks for `pnpm-lock.yaml` or `pnpm-workspace.yaml`, then `yarn.lock`, then `package-lock.json`, then `bun.lock` or `bun.lockb`, and the first one found decides. pnpm ignores `workspaces`, and npm, Yarn and Bun ignore `pnpm-workspace.yaml`, so only the file the project's package manager reads is used.
 
+Patterns are matched as [node-glob](HREF_GLOB) matches them, which is how npm, Yarn and pnpm read them too:
+
+- Braces such as `{apps,libs}/*` and `packages/{1..3}`, and extglobs such as `packages/@(a|b)` and `packages/!(legacy)`, are supported.
+- `*` and `**` do not match a folder whose name starts with `.`. Name it in the pattern instead, as in `packages/.internal` or `packages/.*`.
+- A backslash escapes the character after it, so `packages/x\[1\]` matches a folder called `x[1]`. Always separate folders with `/`, on Windows too.
+- On macOS and Windows, case is ignored.
+- Unlike node-glob, a leading `/` means the root of the project, not of the disk.
+
 Paths ignored by `.gitignore` are always skipped, even when a pattern matches them, as are `node_modules` and `.git`. Un-ignore a generated workspace package if syncpack should process it.
 
 ### Adding sources without replacing discovery

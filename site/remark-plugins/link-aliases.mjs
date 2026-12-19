@@ -76,7 +76,7 @@ export function linkAliases() {
     HREF_DEPENDENCIES: 'https://docs.npmjs.com/cli/v11/configuring-npm/package-json#dependencies',
     HREF_DEV_DEPENDENCIES: 'https://docs.npmjs.com/cli/v11/configuring-npm/package-json#devDependencies',
     HREF_ENGINES: 'https://docs.npmjs.com/cli/v11/configuring-npm/package-json#engines',
-    HREF_GLOB: 'https://github.com/rust-lang/glob',
+    HREF_GLOB: 'https://github.com/isaacs/node-glob',
     HREF_LERNA: 'https://lerna.js.org/',
     HREF_NEW_ISSUE: 'https://github.com/JamieMason/syncpack-github-action/issues/new',
     HREF_NPM_EXEC: 'https://docs.npmjs.com/cli/v11/commands/npm-exec',

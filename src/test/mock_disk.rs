@@ -191,19 +191,14 @@ impl DiskIo for MockDiskIo {
   }
 
   fn find_package_jsons(&self, root: &Path, patterns: &[String]) -> Vec<PathBuf> {
-    let mut builder = ignore::overrides::OverrideBuilder::new(root);
-    for pattern in patterns {
-      let _ = builder.add(pattern);
-    }
-    let overrides = builder.build().unwrap_or_else(|_| ignore::overrides::Override::empty());
-
+    let globs = crate::glob::GlobSet::for_paths(patterns);
     let mut found: Vec<PathBuf> = self
       .files
       .keys()
       .filter(|path| path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".json")))
       .filter(|path| {
-        let rel = path.strip_prefix(root).unwrap_or(path);
-        overrides.matched(rel, false).is_whitelist()
+        let names = crate::glob::names_below(root, path).unwrap_or_default();
+        !names.contains(&"node_modules") && globs.is_match(&names)
       })
       .cloned()
       .collect();

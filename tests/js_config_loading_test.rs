@@ -101,7 +101,7 @@ mod sources {
     };
     let first = run();
     assert!(
-      first.1.iter().any(|line| line.contains("whitelisting")),
+      first.1.iter().any(|line| line.contains("Source patterns match")),
       "the walk's own debug lines are present"
     );
     for attempt in 0..5 {

@@ -127,15 +127,17 @@ fn normalise_patterns(patterns: Vec<String>) -> Vec<String> {
 
 /// Normalize a source pattern by:
 /// 1. Preserving negation prefix (`!`) through normalization
-/// 2. Converting Windows backslashes to forward slashes for glob compatibility
-/// 3. Ensuring pattern ends with /package.json when no explicit `.json` filename was given
-/// 4. Anchoring slashless patterns to the workspace root with a leading `/` so gitignore basename rules don't make them match at any depth
+/// 2. Ensuring pattern ends with /package.json when no explicit `.json` filename was given
+/// 3. Removing a leading `./` and trailing `/`
+/// 4. Anchoring slashless patterns to the workspace root with a leading `/`
+///
+/// A backslash is left alone: as in node-glob, it escapes the character
+/// after it.
 ///
 /// Examples:
-/// - "projects\\apps\\*" -> "projects/apps/*/package.json"
 /// - "projects/libs/*" -> "projects/libs/*/package.json"
 /// - "package.json" -> "/package.json"
-/// - "apps\\*/package.json" -> "apps/*/package.json"
+/// - "packages/x\\[1\\]" -> "packages/x\\[1\\]/package.json"
 /// - "!apps/test2" -> "!apps/test2/package.json"
 /// - "packages/*/package.public.json" -> "packages/*/package.public.json"
 pub fn normalise_pattern(mut pattern: String) -> String {
@@ -143,14 +145,24 @@ pub fn normalise_pattern(mut pattern: String) -> String {
   if negated {
     pattern.remove(0);
   }
-  let mut normalized = pattern.replace('\\', "/");
-  if !basename_ends_with_json(&normalized) {
+  let mut normalized = without_dot_slashes(&pattern).to_string();
+  if normalized.is_empty() || normalized == "." {
+    normalized = "package.json".to_string();
+  } else if !basename_ends_with_json(&normalized) {
     normalized = format!("{normalized}/package.json");
   }
   if !normalized.contains('/') {
     normalized = format!("/{normalized}");
   }
   if negated { format!("!{normalized}") } else { normalized }
+}
+
+/// `pattern` without any leading `./` or trailing `/`
+fn without_dot_slashes(mut pattern: &str) -> &str {
+  while let Some(rest) = pattern.strip_prefix("./") {
+    pattern = rest;
+  }
+  pattern.trim_end_matches('/')
 }
 
 fn basename_ends_with_json(pattern: &str) -> bool {

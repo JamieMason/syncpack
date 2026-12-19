@@ -1761,7 +1761,8 @@ mod walk {
 
   /// The same walk, entering every directory
   fn unpruned(root: &Path, patterns: &[&str]) -> (ignore::WalkBuilder, Arc<WalkScope>) {
-    (builder(root, patterns).0, Arc::new(WalkScope::everything(root)))
+    let owned: Vec<String> = patterns.iter().map(|pattern| pattern.to_string()).collect();
+    (builder(root, patterns).0, Arc::new(WalkScope::everything(root, &owned)))
   }
 
   fn seen(root: &Path, entries: &[(&str, bool)]) -> Vec<WalkedEntry> {
@@ -1968,17 +1969,45 @@ mod walk {
   }
 
   #[test]
-  fn nothing_is_ruled_out_when_a_pattern_is_not_understood() {
-    for patterns in [
-      &["package.json"][..],
-      &["packages/{a,b}/package.json"],
-      &["packages/*/"],
-      &["!**/src/**/package.json"],
-      &[],
-    ] {
+  fn braces_and_extglobs_are_reasoned_about_like_any_other_pattern() {
+    let scope = scope(&["packages/{a,group/c}/package.json", "apps/@(web|api)/package.json"]);
+    assert!(may_contain(&scope, "packages/a"));
+    assert!(may_contain(&scope, "packages/group/c"));
+    assert!(!may_contain(&scope, "packages/b"));
+    assert!(may_contain(&scope, "apps/api"));
+    assert!(!may_contain(&scope, "apps/docs"));
+  }
+
+  #[test]
+  fn a_name_without_a_slash_is_only_looked_for_at_the_root() {
+    let scope = scope(&["package.json"]);
+    assert!(
+      !may_contain(&scope, "packages"),
+      "as in node-glob, not at any depth as in .gitignore"
+    );
+  }
+
+  #[test]
+  fn dot_directories_are_entered_only_when_a_pattern_names_them() {
+    assert!(!may_contain(&scope(&["**/package.json"]), ".turbo"));
+    assert!(!may_contain(&scope(&["packages/*/package.json"]), "packages/.hidden"));
+    assert!(may_contain(&scope(&["packages/.*/package.json"]), "packages/.hidden"));
+    assert!(may_contain(&scope(&["packages/.hidden/package.json"]), "packages/.hidden"));
+  }
+
+  #[test]
+  fn an_exclude_does_not_rule_out_a_dot_directory_an_include_names() {
+    // `**` in the exclude does not reach into `.config`
+    let scope = scope(&["packages/**/src/.config/package.json", "!**/src/**/package.json"]);
+    assert!(may_contain(&scope, "packages/a/src"));
+  }
+
+  #[test]
+  fn nothing_is_entered_when_nothing_is_included() {
+    for patterns in [&["!**/src/**/package.json"][..], &[]] {
       let scope = scope(patterns);
-      assert!(may_contain(&scope, "docs"), "{patterns:?}");
-      assert!(may_contain(&scope, "packages/a/src"), "{patterns:?}");
+      assert!(!may_contain(&scope, "docs"), "{patterns:?}");
+      assert!(!may_contain(&scope, "packages/a/src"), "{patterns:?}");
     }
   }
 
@@ -2003,6 +2032,8 @@ mod walk {
         "packages/b/lib",
         "packages/b/lib/deep",
         "packages/src",
+        "packages/.cache",
+        "packages/a/src/.config",
         "apps",
         "apps/web-admin",
         "apps/web-admin/src",
@@ -2036,7 +2067,7 @@ mod walk {
   fn skipping_directories_never_changes_what_is_found() {
     let tree = Tree::new("equivalence");
     let root = &tree.0;
-    let pattern_sets: [&[&str]; 16] = [
+    let pattern_sets: [&[&str]; 20] = [
       &["/package.json", "packages/*/package.json"],
       &["packages/**/package.json"],
       &["**/package.json"],
@@ -2066,6 +2097,10 @@ mod walk {
         "!packages/a/src/**/package.json",
         "packages/a/src/package.json",
       ],
+      &["packages/.*/package.json", "packages/**/.config/package.json"],
+      &["packages/**/src/.config/package.json", "!**/src/**/package.json"],
+      &["{packages,apps}/@(a|web-*)/package.json", "packages/!(a)/package.json"],
+      &["packages/{a,b}/{src,lib}/package.json", "!packages/a/../b/**/package.json"],
     ];
     for patterns in pattern_sets {
       let (mut everywhere, everything) = unpruned(root, patterns);
