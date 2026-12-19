@@ -259,97 +259,85 @@ pub(crate) struct RawRcfile {
   pub unknown_fields: HashMap<String, Value>,
 }
 
+/// Properties which syncpack used to support, and what to do instead.
+const DEPRECATED_PROPERTIES: [(&str, &str); 5] = [
+  ("dependencyTypes", "Use CLI flag instead: --dependency-types prod,dev,peer"),
+  ("specifierTypes", "Use CLI flag instead: --specifier-types exact,range"),
+  ("lintFormatting", "Use 'syncpack format --check' to validate formatting"),
+  ("lintSemverRanges", "Semver range checking is always enabled in 'syncpack lint'"),
+  ("lintVersions", "Version checking is always enabled in 'syncpack lint'"),
+];
+
 impl RawRcfile {
   /// Handle config that is no longer supported or was hallucinated by an LLM
   pub fn validate_unknown_fields(&self) -> Result<(), Vec<UnsupportedConfigError>> {
-    let mut errors: Vec<UnsupportedConfigError> = vec![];
-    self.unknown_fields.iter().for_each(|(key, _)| match key.as_str() {
-      "dependencyTypes" => {
-        errors.push(UnsupportedConfigError::DeprecatedProperty {
-          property: key.clone(),
-          hint: "Use CLI flag instead: --dependency-types prod,dev,peer".to_string(),
-        });
-      }
-      "specifierTypes" => {
-        errors.push(UnsupportedConfigError::DeprecatedProperty {
-          property: key.clone(),
-          hint: "Use CLI flag instead: --specifier-types exact,range".to_string(),
-        });
-      }
-      "lintFormatting" => {
-        errors.push(UnsupportedConfigError::DeprecatedProperty {
-          property: key.clone(),
-          hint: "Use 'syncpack format --check' to validate formatting".to_string(),
-        });
-      }
-      "lintSemverRanges" => {
-        errors.push(UnsupportedConfigError::DeprecatedProperty {
-          property: key.clone(),
-          hint: "Semver range checking is always enabled in 'syncpack lint'".to_string(),
-        });
-      }
-      "lintVersions" => {
-        errors.push(UnsupportedConfigError::DeprecatedProperty {
-          property: key.clone(),
-          hint: "Version checking is always enabled in 'syncpack lint'".to_string(),
-        });
-      }
-      _ => {
-        if !key.starts_with("//") {
-          errors.push(UnsupportedConfigError::UnrecognisedProperty { path: key.clone() });
-        }
-      }
-    });
-    self.custom_types.iter().for_each(|(custom_type_name, value)| {
-      value.unknown_fields.iter().for_each(|(key, _)| {
-        if !key.starts_with("//") {
-          errors.push(UnsupportedConfigError::UnrecognisedProperty {
-            path: format!("customTypes.{custom_type_name}.{key}"),
-          });
-        }
-      });
-    });
-    self.dependency_groups.iter().enumerate().for_each(|(index, value)| {
-      value.unknown_fields.iter().for_each(|(key, _)| {
-        if !key.starts_with("//") {
-          errors.push(UnsupportedConfigError::UnrecognisedProperty {
-            path: format!("dependencyGroups[{index}].{key}"),
-          });
-        }
-      });
-    });
-    self.semver_groups.iter().enumerate().for_each(|(index, value)| {
-      value.unknown_fields.iter().for_each(|(key, _)| {
-        if !key.starts_with("//") {
-          errors.push(UnsupportedConfigError::UnrecognisedProperty {
-            path: format!("semverGroups[{index}].{key}"),
-          });
-        }
-      });
-    });
-    self.update_groups.iter().enumerate().for_each(|(index, value)| {
-      value.unknown_fields.iter().for_each(|(key, _)| {
-        if !key.starts_with("//") {
-          errors.push(UnsupportedConfigError::UnrecognisedProperty {
-            path: format!("updateGroups[{index}].{key}"),
-          });
-        }
-      });
-    });
-    self.value_groups.iter().enumerate().for_each(|(index, value)| {
-      errors.extend(value.unknown_field_errors(index));
-    });
-    self.version_groups.iter().enumerate().for_each(|(index, value)| {
-      value.unknown_fields.iter().for_each(|(key, _)| {
-        if !key.starts_with("//") {
-          errors.push(UnsupportedConfigError::UnrecognisedProperty {
-            path: format!("versionGroups[{index}].{key}"),
-          });
-        }
-      });
-    });
+    let errors: Vec<UnsupportedConfigError> = self
+      .top_level_errors()
+      .chain(self.custom_type_errors())
+      .chain(group_errors("dependencyGroups", &self.dependency_groups, |group| {
+        &group.unknown_fields
+      }))
+      .chain(group_errors("semverGroups", &self.semver_groups, |group| &group.unknown_fields))
+      .chain(group_errors("updateGroups", &self.update_groups, |group| &group.unknown_fields))
+      .chain(self.value_group_errors())
+      .chain(group_errors("versionGroups", &self.version_groups, |group| &group.unknown_fields))
+      .collect();
     if errors.is_empty() { Ok(()) } else { Err(errors) }
   }
+
+  fn top_level_errors(&self) -> impl Iterator<Item = UnsupportedConfigError> + '_ {
+    self.unknown_fields.keys().filter(|key| !is_comment(key)).map(|key| {
+      match DEPRECATED_PROPERTIES.iter().find(|(property, _)| property == key) {
+        Some((_, hint)) => UnsupportedConfigError::DeprecatedProperty {
+          property: key.clone(),
+          hint: hint.to_string(),
+        },
+        None => UnsupportedConfigError::UnrecognisedProperty { path: key.clone() },
+      }
+    })
+  }
+
+  fn custom_type_errors(&self) -> impl Iterator<Item = UnsupportedConfigError> + '_ {
+    self
+      .custom_types
+      .iter()
+      .flat_map(|(name, custom_type)| unrecognised(format!("customTypes.{name}"), &custom_type.unknown_fields))
+  }
+
+  fn value_group_errors(&self) -> impl Iterator<Item = UnsupportedConfigError> + '_ {
+    self
+      .value_groups
+      .iter()
+      .enumerate()
+      .flat_map(|(index, group)| group.unknown_field_errors(index))
+  }
+}
+
+/// A key starting with `//` is a comment, which any object may have.
+fn is_comment(key: &str) -> bool {
+  key.starts_with("//")
+}
+
+/// An error for each property in `unknown_fields` of the object at `path`.
+fn unrecognised(path: String, unknown_fields: &HashMap<String, Value>) -> impl Iterator<Item = UnsupportedConfigError> + '_ {
+  unknown_fields
+    .keys()
+    .filter(|key| !is_comment(key))
+    .map(move |key| UnsupportedConfigError::UnrecognisedProperty {
+      path: format!("{path}.{key}"),
+    })
+}
+
+/// An error for each unknown property of each group in the `list` array.
+fn group_errors<'a, G>(
+  list: &'static str,
+  groups: &'a [G],
+  unknown_fields: impl Fn(&'a G) -> &'a HashMap<String, Value> + 'a,
+) -> impl Iterator<Item = UnsupportedConfigError> + 'a {
+  groups
+    .iter()
+    .enumerate()
+    .flat_map(move |(index, group)| unrecognised(format!("{list}[{index}]"), unknown_fields(group)))
 }
 
 /// Validate dependency-type filter strings against the post-discovery list of
