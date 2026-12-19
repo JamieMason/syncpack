@@ -1,5 +1,5 @@
 use {
-  crate::disk::is_nested,
+  crate::{catalog_name::CatalogName, disk::is_nested},
   std::fmt,
   yaml_serde::{Mapping, Value as YamlValue},
 };
@@ -24,6 +24,14 @@ const SCHEMA_DIRECTIVE_KEY: &str = "$schema";
 pub const INCLUDE_KEY: &str = "include";
 
 impl SettingSlot {
+  /// The slot of one catalog, built directly so an empty name stays a catalog
+  pub fn catalog(name: &CatalogName) -> Self {
+    match name {
+      CatalogName::Default => Self::Catalog(DEFAULT_CATALOG.to_string()),
+      CatalogName::Named(name) => Self::Catalog(name.to_string()),
+    }
+  }
+
   /// The slot a selector of a delegation, or a slot name, stands for
   pub fn parse(selector: &str) -> Option<Self> {
     match selector {

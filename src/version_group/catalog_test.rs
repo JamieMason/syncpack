@@ -3553,3 +3553,107 @@ mod alias_over_several_packages {
     ]);
   }
 }
+
+/// Catalogs are read from the file which owns them
+mod catalogs_owned_by_included_files {
+  use super::*;
+
+  fn instance(
+    state: InstanceState,
+    dependency_name: &'static str,
+    id: &'static str,
+    actual: &'static str,
+    expected: &'static str,
+  ) -> ExpectedInstance {
+    ExpectedInstance {
+      state,
+      dependency_name,
+      id,
+      actual,
+      expected: Some(expected),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn local_package() -> ExpectedInstance {
+    instance(
+      InstanceState::valid(IsLocalAndValid),
+      "pkg-a",
+      "pkg-a in /version of pkg-a",
+      "0.0.0",
+      "0.0.0",
+    )
+  }
+
+  fn definition(dependency_name: &'static str, id: &'static str, specifier: &'static str) -> ExpectedInstance {
+    instance(InstanceState::valid(IsCatalogDefinition), dependency_name, id, specifier, specifier)
+  }
+
+  #[tokio::test]
+  async fn a_catalog_with_an_empty_name_in_an_included_file_is_read_beside_the_others() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("include:\n  ./c.yaml: \"*\"\n")
+      .with_text_file("c.yaml", "catalogs:\n  \"\":\n    react: ^18.0.0\n  ok:\n    react: ^17.0.0\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      local_package(),
+      definition("react", "react in /catalogs/ of c.yaml", "^18.0.0"),
+      definition("react", "react in /catalogs/ok of c.yaml", "^17.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn catalogs_split_across_files_are_each_read_from_their_own_file() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("include:\n  ./a.yaml: [catalog]\n  ./b.yaml: [catalogs.react18]\n")
+      .with_text_file("a.yaml", "catalog:\n  react: ^19.0.0\n")
+      .with_text_file("b.yaml", "catalogs:\n  react18:\n    react: ^18.0.0\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      local_package(),
+      definition("react", "react in /catalog of a.yaml", "^19.0.0"),
+      definition("react", "react in /catalogs/react18 of b.yaml", "^18.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn the_nested_entries_form_in_an_included_file_is_read() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("include:\n  ./a.yaml: [catalog, catalogMode]\n")
+      .with_text_file("a.yaml", "catalog:\n  entries:\n    react: ^19.0.0\n  mode: strict\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      local_package(),
+      definition("react", "react in /catalog/entries of a.yaml", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_project_without_include_reads_its_root_catalogs_as_before() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  react: ^19.0.0\ncatalogs:\n  react18:\n    react: ^18.0.0\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+
+    expect(&ctx).to_have_instances(vec![
+      local_package(),
+      definition("react", "react in /catalog of pnpm-workspace.yaml", "^19.0.0"),
+      definition("react", "react in /catalogs/react18 of pnpm-workspace.yaml", "^18.0.0"),
+    ]);
+  }
+}
