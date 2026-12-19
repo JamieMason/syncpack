@@ -2970,3 +2970,133 @@ mod nested_pnpm_sections {
     assert_reads_back_nested(&out, "catalog", "entries");
   }
 }
+
+/// `fix` writes a missing catalog entry to the file which owns the catalog
+mod catalogs_by_owner {
+  use {super::*, crate::test::builder::CommandRun};
+
+  const POLICY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
+  const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
+  const ISSUE_CATALOGS: &str = "catalog:\n  react: ^19.0.0\n";
+
+  fn written(run: &CommandRun, relative: &str) -> Option<String> {
+    run.disk.written_text(&run.disk.root().join(relative))
+  }
+
+  fn assert_ok(run: &CommandRun) {
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+  }
+
+  fn written_dependency(run: &CommandRun, dependency: &str) -> Option<String> {
+    let text = written(run, "packages/pkg-a/package.json")?;
+    let json: serde_json::Value = serde_json::from_str(&text).expect("a package.json is written");
+    json
+      .pointer(&format!("/dependencies/{dependency}"))
+      .and_then(|v| v.as_str())
+      .map(str::to_string)
+  }
+
+  /// A fix run where `pkg-a` has `dependencies` and every production
+  /// dependency has to be in a catalog
+  fn fix_with(root_yaml: &str, files: &[(&str, &str)], dependencies: serde_json::Value) -> TestBuilder {
+    let mut builder = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs(root_yaml)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0", "dependencies": dependencies})])
+      .with_version_group(json!({"dependencyTypes": ["prod"], "policy": "catalog"}));
+    for (path, contents) in files {
+      builder = builder.with_text_file(path, contents);
+    }
+    builder
+  }
+
+  fn react_and_left_pad() -> serde_json::Value {
+    json!({"react": "catalog:", "left-pad": "^1.3.0"})
+  }
+
+  #[tokio::test]
+  async fn a_missing_entry_is_written_to_the_included_file_of_a_project_which_delegates_catalogs() {
+    let run = fix_with(
+      "include:\n  ./pnpm-catalogs.yaml: [catalogs]\n",
+      &[("pnpm-catalogs.yaml", ISSUE_CATALOGS)],
+      react_and_left_pad(),
+    )
+    .run_command()
+    .await;
+    assert_ok(&run);
+    assert_eq!(
+      written(&run, "pnpm-catalogs.yaml").as_deref(),
+      Some("catalog:\n  react: ^19.0.0\n  left-pad: ^1.3.0\n")
+    );
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+    assert_eq!(written_dependency(&run, "left-pad").as_deref(), Some("catalog:"));
+  }
+
+  #[tokio::test]
+  async fn a_delegated_default_catalog_which_its_owner_omits_is_created_in_the_owner() {
+    for (label, contents) in [("an empty file", ""), ("a comment-only file", "# catalogs\n")] {
+      let run = fix_with(
+        "include:\n  ./a.yaml: [catalog]\n",
+        &[("a.yaml", contents)],
+        json!({"left-pad": "^1.3.0"}),
+      )
+      .run_command()
+      .await;
+      assert_ok(&run);
+      let yaml = written(&run, "a.yaml").unwrap_or_else(|| panic!("{label}: the owner is written"));
+      assert!(yaml.contains("catalog:"), "{label}: {yaml}");
+      assert!(yaml.contains("left-pad: ^1.3.0"), "{label}: {yaml}");
+      assert_eq!(
+        written(&run, "pnpm-workspace.yaml"),
+        None,
+        "{label}: pnpm-workspace.yaml is not written"
+      );
+      assert!(
+        crate::disk::parse_yaml_file(yaml.clone(), "a.yaml".into()).is_some(),
+        "{label}: the result is valid yaml: {yaml}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn a_missing_entry_is_inserted_into_the_nested_entries_of_an_included_file() {
+    let run = fix_with(
+      "include:\n  ./a.yaml: [catalog, catalogMode]\n",
+      &[("a.yaml", "catalog:\n  entries:\n    react: ^19.0.0\n  mode: strict\n")],
+      react_and_left_pad(),
+    )
+    .run_command()
+    .await;
+    assert_ok(&run);
+    assert_eq!(
+      written(&run, "a.yaml").as_deref(),
+      Some("catalog:\n  entries:\n    react: ^19.0.0\n    left-pad: ^1.3.0\n  mode: strict\n")
+    );
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+  }
+
+  #[tokio::test]
+  async fn an_included_file_keeps_its_byte_order_mark_and_crlf_line_endings() {
+    let run = fix_with(
+      "include:\n  ./a.yaml: [catalog]\n",
+      &[("a.yaml", "\u{feff}catalog:\r\n  react: ^19.0.0\r\n")],
+      react_and_left_pad(),
+    )
+    .run_command()
+    .await;
+    assert_ok(&run);
+    assert_eq!(
+      written(&run, "a.yaml").as_deref(),
+      Some("\u{feff}catalog:\r\n  react: ^19.0.0\r\n  left-pad: ^1.3.0\r\n")
+    );
+  }
+
+  #[tokio::test]
+  async fn nothing_is_written_to_a_config_dependency_which_is_not_installed() {
+    let run = fix_with(POLICY_ROOT, &[], json!({"left-pad": "catalog:shared"}))
+      .run_command()
+      .await;
+    assert_eq!(written(&run, POLICY_CONFIG), None, "the config dependency is read-only");
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+  }
+}

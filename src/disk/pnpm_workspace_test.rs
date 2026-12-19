@@ -1,5 +1,6 @@
 use {
   crate::{
+    catalog_name::CatalogName,
     disk::{Disk, DiskIoError, DiskLoadError, PnpmFileId, PnpmWorkspace, PnpmWorkspaceError},
     errors::SyncpackError,
     test::{builder::TestBuilder, log_capture::capture, mock_disk::MockDiskIo, mock_tui::MockTui},
@@ -1216,4 +1217,34 @@ mod writing {
     );
     assert!(written(&io, "package.json").is_none(), "package.json files are left alone");
   }
+}
+
+// -- which file owns a catalog ------------------------------------------------
+
+fn catalog_owner(disk: &Disk, name: &CatalogName) -> PnpmFileId {
+  workspace(disk).catalog_owner(name)
+}
+
+fn named(name: &str) -> CatalogName {
+  CatalogName::Named(name.to_string())
+}
+
+#[test]
+fn a_catalog_with_an_empty_name_is_owned_by_the_included_file_which_defines_it() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./c.yaml: \"*\"\n"),
+    ("c.yaml", "catalogs:\n  \"\":\n    react: ^18.0.0\n  ok:\n    react: ^17.0.0\n"),
+  ]);
+  assert_eq!(catalog_owner(&disk, &named("")), PnpmFileId::Local(0));
+  assert_eq!(catalog_owner(&disk, &named("ok")), PnpmFileId::Local(0));
+}
+
+#[test]
+fn a_catalog_nobody_owns_belongs_to_the_root() {
+  let disk = load_ok(&[
+    ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalogs.react18]\n"),
+    ("a.yaml", "catalogs:\n  react18:\n    react: ^18.0.0\n"),
+  ]);
+  assert_eq!(catalog_owner(&disk, &CatalogName::Default), PnpmFileId::Root);
+  assert_eq!(catalog_owner(&disk, &named("brand-new")), PnpmFileId::Root);
 }

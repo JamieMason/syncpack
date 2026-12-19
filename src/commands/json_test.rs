@@ -265,3 +265,26 @@ async fn a_project_with_an_include_reports_a_root_catalog_as_a_project_without_o
   assert_eq!(ids(&with_include), ids(&plain));
   assert!(ids(&plain).contains(&"react in /catalog of pnpm-workspace.yaml".to_string()));
 }
+
+fn package_of_instance(ctx: &Context, id: &str) -> serde_json::Value {
+  let instance = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.id == id)
+    .unwrap_or_else(|| panic!("no instance {id}"));
+  instance_to_json(ctx, instance, "HighestSemver")["package"].clone()
+}
+
+#[tokio::test]
+async fn an_entry_from_an_included_file_is_reported_in_that_file() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("include:\n  ./pnpm-catalogs.yaml: [catalog]\n")
+    .with_text_file("pnpm-catalogs.yaml", "catalog:\n  react: ^19.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .run()
+    .await;
+  assert_eq!(
+    package_of_instance(&ctx, "react in /catalog of pnpm-catalogs.yaml"),
+    json!("pnpm-catalogs.yaml")
+  );
+}
