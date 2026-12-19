@@ -173,145 +173,77 @@ impl Specifier {
 
   /// Create a new Specifier for the given version string
   pub fn create(value: &str) -> Self {
-    let bytes = value.as_bytes();
-    match bytes.first() {
+    match value.as_bytes().first() {
       None => Self::None,
       // Digit: exact (1.2.3), major (1), minor (1.2), or complex range (1.0.0 || 2.0.0)
-      Some(b'0'..=b'9') => {
-        if parser::is_exact(value) {
-          Exact::create(value)
-        } else if parser::is_minor(value) {
-          Minor::create(value)
-        } else if parser::is_major(value) {
-          Major::create(value)
-        } else if parser::is_complex_range(value) {
-          ComplexSemver::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // Range prefix: range (^1.2.3), range_major (^1), range_minor (^1.2), or complex
-      Some(b'^' | b'~') => {
-        if parser::is_range(value) {
-          Range::create(value)
-        } else if parser::is_range_minor(value) {
-          RangeMinor::create(value)
-        } else if parser::is_range_major(value) {
-          RangeMajor::create(value)
-        } else if parser::is_complex_range(value) {
-          ComplexSemver::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // Comparison operators: range, range_major, range_minor, or complex
-      Some(b'>' | b'<') => {
-        if parser::is_range(value) {
-          Range::create(value)
-        } else if parser::is_range_minor(value) {
-          RangeMinor::create(value)
-        } else if parser::is_range_major(value) {
-          RangeMajor::create(value)
-        } else if parser::is_complex_range(value) {
-          ComplexSemver::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
+      Some(b'0'..=b'9') => Self::from_version(value),
+      // Range prefix or comparison: range (^1.2.3), range_major (^1), range_minor (^1.2), or complex
+      Some(b'^' | b'~' | b'>' | b'<') => Self::from_range(value),
       // Equals prefix: exact (=1.2.3)
-      Some(b'=') => {
-        if parser::is_exact(value) {
-          Exact::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // Star/latest
-      Some(b'*') => Latest::create(value),
-      // Workspace protocol
-      Some(b'w') => {
-        if value.starts_with("workspace:") {
-          WorkspaceProtocol::create(value)
-        } else if parser::is_tag(value) {
-          Tag::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // Catalog
-      Some(b'c') => {
-        if value.starts_with("catalog:") {
-          Catalog::create(value)
-        } else if parser::is_tag(value) {
-          Tag::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // npm alias
-      Some(b'n') => {
-        if value.starts_with("npm:") {
-          Alias::create(value)
-        } else if parser::is_tag(value) {
-          Tag::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // Git
-      Some(b'g') => {
-        if parser::is_git(value) {
-          Git::create(value)
-        } else if parser::is_tag(value) {
-          Tag::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // File
-      Some(b'f') => {
-        if value.starts_with("file:") {
-          file::File::create(value)
-        } else if parser::is_tag(value) {
-          Tag::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // Link
-      Some(b'l') => {
-        if value.starts_with("link:") {
-          Link::create(value)
-        } else if value == "latest" {
-          Latest::create(value)
-        } else if parser::is_tag(value) {
-          Tag::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // HTTP/HTTPS URL
-      Some(b'h') => {
-        if value.starts_with("http://") || value.starts_with("https://") {
-          url::Url::create(value)
-        } else if parser::is_tag(value) {
-          Tag::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // "x" is latest
-      Some(b'x') => Latest::create(value),
-      // Any other alphabetic char → tag
-      Some(b) if b.is_ascii_alphabetic() => {
-        if parser::is_tag(value) {
-          Tag::create(value)
-        } else {
-          Self::Unsupported(value.to_string())
-        }
-      }
-      // Everything else
+      Some(b'=') if parser::is_exact(value) => Exact::create(value),
+      Some(b'*' | b'x') => Latest::create(value),
+      Some(b'w') => Self::protocol_or_tag(value, "workspace:", WorkspaceProtocol::create),
+      Some(b'c') => Self::protocol_or_tag(value, "catalog:", Catalog::create),
+      Some(b'n') => Self::protocol_or_tag(value, "npm:", Alias::create),
+      Some(b'f') => Self::protocol_or_tag(value, "file:", file::File::create),
+      Some(b'l') if value == "latest" => Latest::create(value),
+      Some(b'l') => Self::protocol_or_tag(value, "link:", Link::create),
+      Some(b'g') if parser::is_git(value) => Git::create(value),
+      Some(b'h') if value.starts_with("http://") || value.starts_with("https://") => url::Url::create(value),
+      Some(b) if b.is_ascii_alphabetic() => Self::tag_or_unsupported(value),
       _ => Self::Unsupported(value.to_string()),
+    }
+  }
+
+  /// A version which starts with a digit.
+  fn from_version(value: &str) -> Self {
+    if parser::is_exact(value) {
+      Exact::create(value)
+    } else if parser::is_minor(value) {
+      Minor::create(value)
+    } else if parser::is_major(value) {
+      Major::create(value)
+    } else {
+      Self::complex_or_unsupported(value)
+    }
+  }
+
+  /// A version which starts with a range operator.
+  fn from_range(value: &str) -> Self {
+    if parser::is_range(value) {
+      Range::create(value)
+    } else if parser::is_range_minor(value) {
+      RangeMinor::create(value)
+    } else if parser::is_range_major(value) {
+      RangeMajor::create(value)
+    } else {
+      Self::complex_or_unsupported(value)
+    }
+  }
+
+  fn complex_or_unsupported(value: &str) -> Self {
+    if parser::is_complex_range(value) {
+      ComplexSemver::create(value)
+    } else {
+      Self::Unsupported(value.to_string())
+    }
+  }
+
+  /// A specifier of the protocol `prefix` names when it starts with it, as
+  /// tags can start with the same letter.
+  fn protocol_or_tag(value: &str, prefix: &str, create: fn(&str) -> Self) -> Self {
+    if value.starts_with(prefix) {
+      create(value)
+    } else {
+      Self::tag_or_unsupported(value)
+    }
+  }
+
+  fn tag_or_unsupported(value: &str) -> Self {
+    if parser::is_tag(value) {
+      Tag::create(value)
+    } else {
+      Self::Unsupported(value.to_string())
     }
   }
 }
