@@ -1,4 +1,5 @@
 use {
+  crate::disk::is_nested,
   std::fmt,
   yaml_serde::{Mapping, Value as YamlValue},
 };
@@ -114,21 +115,18 @@ pub fn slots_of(key: &str, value: &YamlValue) -> Vec<SettingSlot> {
 /// The policies nested beside a section's `entries` or `rules`, which are
 /// settings of their own
 fn option_slots(key: &str, value: &YamlValue) -> Vec<SettingSlot> {
-  let (marker, options): (&str, &[(&str, &str)]) = match key {
-    "catalog" => (
-      "entries",
-      &[
-        ("unused", "catalogPrune"),
-        ("mode", "catalogMode"),
-        ("defaultSaveTarget", "saveCatalogName"),
-      ],
-    ),
-    "overrides" => ("rules", &[("unused", "overrides.unused")]),
-    "permissions" => ("rules", &[("unused", "permissions.unused")]),
-    "patchedDependencies" => ("rules", &[("unused", "patchedDependencies.unused")]),
+  let options: &[(&str, &str)] = match key {
+    "catalog" => &[
+      ("unused", "catalogPrune"),
+      ("mode", "catalogMode"),
+      ("defaultSaveTarget", "saveCatalogName"),
+    ],
+    "overrides" => &[("unused", "overrides.unused")],
+    "permissions" => &[("unused", "permissions.unused")],
+    "patchedDependencies" => &[("unused", "patchedDependencies.unused")],
     _ => return vec![],
   };
-  if !value.get(marker).is_some_and(YamlValue::is_mapping) {
+  if !is_nested(key, value) {
     return vec![];
   }
   options
