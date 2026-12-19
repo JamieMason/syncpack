@@ -954,3 +954,206 @@ mod nested_pnpm_sections {
     assert_eq!(found, vec![("entries".to_string(), "/catalog".to_string())]);
   }
 }
+
+mod pnpm_define_by_owner {
+  use super::*;
+
+  const POLICY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
+  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
+  const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
+
+  fn named(name: &str) -> CatalogName {
+    CatalogName::Named(name.to_string())
+  }
+
+  /// Load `files`, define each of `definitions` through the pnpm strategy,
+  /// write the dirty files and return the mock disk to inspect
+  fn define_in(files: &[(&str, &str)], definitions: &[(CatalogName, &str, &str)]) -> MockDiskIo {
+    let mut io = MockDiskIo::new();
+    for (path, contents) in files {
+      io.add_file(path, contents.to_string());
+    }
+    let mut disk = Disk::from_workspace(&io, io.root()).expect("the workspace loads");
+    for (catalog_name, dep_name, specifier) in definitions {
+      CatalogStrategy::Pnpm.define(&mut disk, catalog_name, dep_name, &Specifier::new(specifier));
+    }
+    disk.write_dirty(&io, None).expect("the files are written");
+    io
+  }
+
+  fn written(io: &MockDiskIo, relative: &str) -> Option<String> {
+    io.written_text(&io.root().join(relative))
+  }
+
+  #[test]
+  fn a_default_entry_goes_to_the_file_which_delegates_catalog() {
+    let io = define_in(
+      &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalog]\n"),
+        ("a.yaml", "catalog:\n  react: ^19.0.0\n"),
+      ],
+      &[(CatalogName::Default, "left-pad", "^1.3.0")],
+    );
+    assert_eq!(
+      written(&io, "a.yaml").as_deref(),
+      Some("catalog:\n  react: ^19.0.0\n  left-pad: ^1.3.0\n")
+    );
+    assert_eq!(written(&io, "pnpm-workspace.yaml"), None);
+  }
+
+  #[test]
+  fn a_default_entry_goes_to_the_file_which_delegates_catalogs_default() {
+    let io = define_in(
+      &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalogs.default]\n"),
+        ("a.yaml", "catalogs:\n  default:\n    react: ^19.0.0\n"),
+      ],
+      &[(CatalogName::Default, "left-pad", "^1.3.0")],
+    );
+    assert_eq!(
+      written(&io, "a.yaml").as_deref(),
+      Some("catalogs:\n  default:\n    react: ^19.0.0\n    left-pad: ^1.3.0\n")
+    );
+    assert_eq!(written(&io, "pnpm-workspace.yaml"), None);
+  }
+
+  #[test]
+  fn an_entry_for_a_catalog_with_an_empty_name_goes_to_the_included_file_which_defines_it() {
+    let io = define_in(
+      &[
+        ("pnpm-workspace.yaml", "include:\n  ./c.yaml: \"*\"\n"),
+        ("c.yaml", "catalogs:\n  \"\":\n    react: ^18.0.0\n"),
+      ],
+      &[(named(""), "left-pad", "^1.3.0")],
+    );
+    assert_eq!(
+      written(&io, "c.yaml").as_deref(),
+      Some("catalogs:\n  \"\":\n    react: ^18.0.0\n    left-pad: ^1.3.0\n")
+    );
+    assert_eq!(written(&io, "pnpm-workspace.yaml"), None);
+  }
+
+  #[test]
+  fn named_catalogs_split_across_files_each_receive_their_own_entries() {
+    let io = define_in(
+      &[
+        (
+          "pnpm-workspace.yaml",
+          "include:\n  ./a.yaml: [catalog]\n  ./b.yaml: [catalogs.react18]\n",
+        ),
+        ("a.yaml", "catalog:\n  react: ^19.0.0\n"),
+        ("b.yaml", "catalogs:\n  react18:\n    react: ^18.0.0\n"),
+      ],
+      &[(CatalogName::Default, "left-pad", "^1.3.0"), (named("react18"), "is-odd", "^3.0.0")],
+    );
+    assert_eq!(
+      written(&io, "a.yaml").as_deref(),
+      Some("catalog:\n  react: ^19.0.0\n  left-pad: ^1.3.0\n")
+    );
+    assert_eq!(
+      written(&io, "b.yaml").as_deref(),
+      Some("catalogs:\n  react18:\n    react: ^18.0.0\n    is-odd: ^3.0.0\n")
+    );
+    assert_eq!(written(&io, "pnpm-workspace.yaml"), None, "the root is untouched");
+  }
+
+  #[test]
+  fn a_brand_new_catalog_with_no_delegation_goes_to_the_root() {
+    let io = define_in(
+      &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalog]\n"),
+        ("a.yaml", "catalog:\n  react: ^19.0.0\n"),
+      ],
+      &[(named("fresh"), "left-pad", "^1.3.0")],
+    );
+    let root = written(&io, "pnpm-workspace.yaml").expect("the root is written");
+    assert!(root.contains("fresh:") && root.contains("left-pad: ^1.3.0"), "{root}");
+    assert_eq!(written(&io, "a.yaml"), None);
+  }
+
+  #[test]
+  fn a_new_catalog_name_goes_to_the_file_which_delegates_catalogs() {
+    let io = define_in(
+      &[
+        ("pnpm-workspace.yaml", "include:\n  ./catalogs.yaml: [catalogs]\n"),
+        ("catalogs.yaml", "catalogs:\n  react18:\n    react: ^18.0.0\n"),
+      ],
+      &[(named("fresh"), "left-pad", "^1.3.0")],
+    );
+    let file = written(&io, "catalogs.yaml").expect("the file which owns `catalogs` is written");
+    assert!(file.contains("fresh:") && file.contains("left-pad: ^1.3.0"), "{file}");
+    assert_eq!(written(&io, "pnpm-workspace.yaml"), None);
+  }
+
+  #[test]
+  fn a_file_which_defines_everything_keeps_the_default_catalog_and_the_root_takes_new_named_catalogs() {
+    let io = define_in(
+      &[
+        ("pnpm-workspace.yaml", "include:\n  ./all.yaml: '*'\n"),
+        ("all.yaml", "catalog:\n  react: ^19.0.0\n"),
+      ],
+      &[(CatalogName::Default, "left-pad", "^1.3.0"), (named("fresh"), "is-odd", "^3.0.0")],
+    );
+    assert_eq!(
+      written(&io, "all.yaml").as_deref(),
+      Some("catalog:\n  react: ^19.0.0\n  left-pad: ^1.3.0\n")
+    );
+    let root = written(&io, "pnpm-workspace.yaml").expect("the root is written");
+    assert!(root.contains("fresh:") && root.contains("is-odd: ^3.0.0"), "{root}");
+    assert!(!root.contains("left-pad"), "{root}");
+  }
+
+  #[test]
+  fn a_delegated_catalog_which_its_owner_omits_is_created_as_valid_yaml_which_reads_back() {
+    for (label, contents) in [("an empty file", ""), ("a comment-only file", "# catalogs\n")] {
+      let io = define_in(
+        &[("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalog]\n"), ("a.yaml", contents)],
+        &[(CatalogName::Default, "left-pad", "^1.3.0")],
+      );
+      let file = written(&io, "a.yaml").unwrap_or_else(|| panic!("{label}: the owner is written"));
+      let parsed = parse_yaml_file(file.clone(), PathBuf::from("a.yaml")).unwrap_or_else(|| panic!("{label}: invalid yaml {file}"));
+      assert_eq!(
+        parsed.contents["catalog"]["left-pad"],
+        yaml_serde::Value::String("^1.3.0".to_string()),
+        "{label}: {file}"
+      );
+      assert_eq!(written(&io, "pnpm-workspace.yaml"), None, "{label}");
+    }
+  }
+
+  #[test]
+  fn an_entry_goes_into_the_nested_entries_of_an_included_catalog() {
+    let io = define_in(
+      &[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalog, catalogMode]\n"),
+        ("a.yaml", "catalog:\n  entries:\n    react: ^19.0.0\n  mode: strict\n"),
+      ],
+      &[(CatalogName::Default, "left-pad", "^1.3.0")],
+    );
+    assert_eq!(
+      written(&io, "a.yaml").as_deref(),
+      Some("catalog:\n  entries:\n    react: ^19.0.0\n    left-pad: ^1.3.0\n  mode: strict\n")
+    );
+  }
+
+  #[test]
+  fn nothing_is_written_to_a_config_dependency_which_owns_the_catalog() {
+    let io = define_in(
+      &[
+        ("pnpm-workspace.yaml", POLICY_ROOT),
+        (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+        (POLICY_CONFIG, "catalogs:\n  shared:\n    react: ^19.0.0\n"),
+      ],
+      &[(named("shared"), "left-pad", "^1.3.0")],
+    );
+    assert_eq!(written(&io, POLICY_CONFIG), None);
+    assert_eq!(written(&io, "pnpm-workspace.yaml"), None);
+  }
+
+  #[test]
+  fn nothing_is_written_to_a_config_dependency_which_is_not_installed() {
+    let io = define_in(&[("pnpm-workspace.yaml", POLICY_ROOT)], &[(named("shared"), "left-pad", "^1.3.0")]);
+    assert_eq!(written(&io, POLICY_CONFIG), None);
+    assert_eq!(written(&io, "pnpm-workspace.yaml"), None);
+  }
+}
