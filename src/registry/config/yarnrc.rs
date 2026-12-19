@@ -373,27 +373,37 @@ fn skip<'t>(tokens: &mut impl Iterator<Item = (usize, usize, Token<'t>)>, depth:
   })
 }
 
+/// What every route's credentials are resolved against
+struct Routing<'r, 's> {
+  /// The credentials of each `npmRegistries` entry
+  registries: &'r BTreeMap<&'s str, Option<Credential<'s>>>,
+  default_route: &'r Route,
+  /// The top-level credentials, if they may be sent to the default route
+  top_auth: &'r Option<Credential<'s>>,
+}
+
+impl<'r, 's> Routing<'r, 's> {
+  fn top_url(&self) -> Option<&'r Url> {
+    valid_url(self.default_route)
+  }
+
+  /// The `npmRegistries` entry for `url`. The first key found shadows the rest, even when it has no credentials
+  fn entry_for(&self, url: &Url) -> Option<(&'s str, Option<&'r Credential<'s>>)> {
+    registry_keys(url)
+      .find_map(|key| self.registries.get_key_value(key))
+      .map(|(registry, credential)| (*registry, credential.as_ref()))
+  }
+
+  fn default_entry(&self) -> Option<(&'s str, Option<&'r Credential<'s>>)> {
+    self.top_url().and_then(|url| self.entry_for(url))
+  }
+}
+
 impl<'a> Rc<'a> {
   fn config(&self) -> (RegistryConfig, Vec<ConfigWarning>) {
     let mut warnings = vec![];
-    let registries: BTreeMap<&str, Option<Credential>> = self
-      .layers
-      .iter()
-      .flat_map(|(_, top, _)| top.npm_registries.keys().map(String::as_str))
-      .collect::<BTreeSet<_>>()
-      .into_iter()
-      .map(|registry| (registry, self.credential(Level::Registry(registry), &mut warnings)))
-      .collect();
-    // The first key found shadows the rest, even when it has no credentials
-    let entry_for = |url: &Url| {
-      registry_keys(url)
-        .find_map(|key| registries.get_key_value(key))
-        .map(|(registry, credential)| (*registry, credential.as_ref()))
-    };
-    let (default_route, url_auth) = self.server(Level::Top).unwrap_or_else(|| {
-      let url = Url::parse(YARN_REGISTRY).expect("yarn registry url is valid");
-      (Route::Valid(url), None)
-    });
+    let registries = self.registry_credentials(&mut warnings);
+    let (default_route, url_auth) = self.default_route();
     let user_urls = self.user_urls();
     let top_auth = self.send(
       self.credential(Level::Top, &mut warnings).or(url_auth),
@@ -401,102 +411,21 @@ impl<'a> Rc<'a> {
       &user_urls,
       &mut warnings,
     );
-    let top_url = valid_url(&default_route);
-    let default_entry = top_url.and_then(entry_for);
+    let routing = Routing {
+      registries: &registries,
+      default_route: &default_route,
+      top_auth: &top_auth,
+    };
+    let default_entry = routing.default_entry();
     // An `npmRegistries` entry for a route's registry replaces the top-level credentials there, even when it has none
     let default_auth = default_entry.map_or_else(|| top_auth.clone(), |_| None);
-    let scopes: BTreeMap<String, ScopeRoute> = self
-      .layers
-      .iter()
-      .flat_map(|(_, top, _)| top.npm_scopes.keys().map(String::as_str))
-      .collect::<BTreeSet<_>>()
-      .into_iter()
-      .map(|scope| {
-        let level = Level::Scope(scope);
-        let (route, url_auth) = self.server(level).unwrap_or_else(|| (default_route.clone(), None));
-        let sent = self.send(self.credential(level, &mut warnings).or(url_auth), &route, &user_urls, &mut warnings);
-        let auth = sent.or_else(|| match valid_url(&route) {
-          Some(url) if entry_for(url).is_some() => None,
-          Some(url) if top_url.is_some_and(|top_url| trim_slash(top_url.as_str()) == trim_slash(url.as_str())) => top_auth.clone(),
-          Some(_) => {
-            warnings.extend(top_auth.as_ref().map(|(_, source, path, _)| ConfigWarning {
-              source: source.to_string(),
-              key: path.clone(),
-              message: format!(
-                "is not sent to @{scope}, which uses another registry: set npmScopes.{scope}.npmAuthToken, or add its registry to npmRegistries"
-              ),
-            }));
-            None
-          }
-          None => None,
-        });
-        let route = ScopeRoute {
-          route,
-          auth: auth.map(|(auth, source, ..)| (auth, source.to_string())),
-        };
-        (format!("@{scope}"), route)
-      })
-      .collect();
-    // Keyed by the route each refused credential would have gone to, so a refused request can name its file
-    let withheld_keys = registries
-      .keys()
-      .map(|registry| (Level::Registry(registry), Some(*registry)))
-      .chain(std::iter::once((Level::Top, top_url.map(Url::as_str))))
-      .chain(
-        scopes
-          .iter()
-          .map(|(name, scope)| (Level::Scope(&name[1..]), valid_url(&scope.route).map(Url::as_str))),
-      )
-      .filter_map(|(level, registry)| {
-        self
-          .refused(level)
-          .zip(registry)
-          .map(|(source, registry)| (nerf(registry), source.to_string()))
-      })
-      .collect();
+    let scopes = self.scope_routes(&routing, &user_urls, &mut warnings);
+    let withheld_keys = self.withheld_keys(&routing, &scopes);
     let always_level = default_entry.map_or(Level::Top, |(registry, _)| Level::Registry(registry));
     let always_auth = self.always_auth(always_level, &mut warnings);
     let unscoped_credential = default_entry.map_or(default_auth.as_ref(), |(_, credential)| credential);
-    match (always_auth, unscoped_credential) {
-      (Some((true, source)), None) => warnings.push(ConfigWarning {
-        source: source.to_string(),
-        key: always_level.path(&ALWAYS_AUTH),
-        message: "is true, but the default registry has no credentials for npmAlwaysAuth to send".to_string(),
-      }),
-      (Some((false, _)) | None, Some((_, source, path, _))) => warnings.push(ConfigWarning {
-        source: source.to_string(),
-        key: path.clone(),
-        message: always_auth.map_or_else(
-          || {
-            let key = always_level.path(&ALWAYS_AUTH);
-            format!("is sent only to scoped packages: set {key} to true to send it to unscoped packages too")
-          },
-          |(_, setting_source)| format!("is sent only to scoped packages, as npmAlwaysAuth is false in {setting_source}"),
-        ),
-      }),
-      _ => {}
-    }
-    // Keyed by each route's own url, so an entry never reaches a route another key shadows it on
-    // jsr is a built-in route, so its npmRegistries entry is kept too
-    let jsr = Url::parse(JSR_REGISTRY).expect("jsr registry url is valid");
-    let auth = std::iter::once(&default_route)
-      .chain(scopes.values().map(|scope| &scope.route))
-      .filter_map(valid_url)
-      .chain(std::iter::once(&jsr))
-      .filter_map(|url| {
-        entry_for(url)
-          .and_then(|(_, credential)| credential)
-          .map(|credential| (trim_slash(url.as_str()), credential))
-      })
-      .collect::<BTreeMap<_, _>>()
-      .into_iter()
-      .map(|(key, (auth, source, ..))| AuthEntry {
-        key: key.to_string(),
-        rule: MatchRule::Exact,
-        auth: auth.clone(),
-        source: source.to_string(),
-      })
-      .collect();
+    warnings.extend(always_auth_warning(always_level, always_auth, unscoped_credential));
+    let auth = exact_auth_entries(&routing, &scopes);
     let config = RegistryConfig {
       default: ScopeRoute {
         route: default_route,
@@ -509,6 +438,82 @@ impl<'a> Rc<'a> {
       ..RegistryConfig::default()
     };
     (config, warnings)
+  }
+
+  /// The credentials of each `npmRegistries` entry, by its key
+  fn registry_credentials(&self, warnings: &mut Vec<ConfigWarning>) -> BTreeMap<&str, Option<Credential<'_>>> {
+    self
+      .layers
+      .iter()
+      .flat_map(|(_, top, _)| top.npm_registries.keys().map(String::as_str))
+      .collect::<BTreeSet<_>>()
+      .into_iter()
+      .map(|registry| (registry, self.credential(Level::Registry(registry), warnings)))
+      .collect()
+  }
+
+  /// The top-level `npmRegistryServer`, else Yarn's own registry
+  fn default_route(&self) -> (Route, Option<Credential<'_>>) {
+    self.server(Level::Top).unwrap_or_else(|| {
+      let url = Url::parse(YARN_REGISTRY).expect("yarn registry url is valid");
+      (Route::Valid(url), None)
+    })
+  }
+
+  /// The route and credentials of each scope in `npmScopes`, keyed with its `@`
+  fn scope_routes<'s>(
+    &'s self,
+    routing: &Routing<'_, 's>,
+    user_urls: &BTreeSet<String>,
+    warnings: &mut Vec<ConfigWarning>,
+  ) -> BTreeMap<String, ScopeRoute> {
+    self
+      .layers
+      .iter()
+      .flat_map(|(_, top, _)| top.npm_scopes.keys().map(String::as_str))
+      .collect::<BTreeSet<_>>()
+      .into_iter()
+      .map(|scope| (format!("@{scope}"), self.scope_route(scope, routing, user_urls, warnings)))
+      .collect()
+  }
+
+  /// A scope's own server and credentials, else the default route's
+  fn scope_route<'s>(
+    &'s self,
+    scope: &'s str,
+    routing: &Routing<'_, 's>,
+    user_urls: &BTreeSet<String>,
+    warnings: &mut Vec<ConfigWarning>,
+  ) -> ScopeRoute {
+    let level = Level::Scope(scope);
+    let (route, url_auth) = self.server(level).unwrap_or_else(|| (routing.default_route.clone(), None));
+    let sent = self.send(self.credential(level, warnings).or(url_auth), &route, user_urls, warnings);
+    let auth = sent.or_else(|| top_auth_for_scope(scope, &route, routing, warnings));
+    ScopeRoute {
+      route,
+      auth: auth.map(|(auth, source, ..)| (auth, source.to_string())),
+    }
+  }
+
+  /// Keyed by the route each refused credential would have gone to, so a refused request can name its file
+  fn withheld_keys(&self, routing: &Routing, scopes: &BTreeMap<String, ScopeRoute>) -> Vec<(String, String)> {
+    routing
+      .registries
+      .keys()
+      .map(|registry| (Level::Registry(registry), Some(*registry)))
+      .chain(std::iter::once((Level::Top, routing.top_url().map(Url::as_str))))
+      .chain(
+        scopes
+          .iter()
+          .map(|(name, scope)| (Level::Scope(&name[1..]), valid_url(&scope.route).map(Url::as_str))),
+      )
+      .filter_map(|(level, registry)| {
+        self
+          .refused(level)
+          .zip(registry)
+          .map(|(source, registry)| (nerf(registry), source.to_string()))
+      })
+      .collect()
   }
 
   /// The raw text of `key` from the closest layer that sets it, with its source and whether it is trusted
@@ -672,6 +677,91 @@ impl<'a> Rc<'a> {
       (always, source)
     })
   }
+}
+
+/// The top-level credentials a scope with none of its own is sent with: none
+/// when an `npmRegistries` entry covers its registry, and none, with a
+/// warning, when it uses another registry than the default
+fn top_auth_for_scope<'s>(
+  scope: &str,
+  route: &Route,
+  routing: &Routing<'_, 's>,
+  warnings: &mut Vec<ConfigWarning>,
+) -> Option<Credential<'s>> {
+  match valid_url(route) {
+    Some(url) if routing.entry_for(url).is_some() => None,
+    Some(url)
+      if routing
+        .top_url()
+        .is_some_and(|top_url| trim_slash(top_url.as_str()) == trim_slash(url.as_str())) =>
+    {
+      routing.top_auth.clone()
+    }
+    Some(_) => {
+      warnings.extend(routing.top_auth.as_ref().map(|(_, source, path, _)| ConfigWarning {
+        source: source.to_string(),
+        key: path.clone(),
+        message: format!(
+          "is not sent to @{scope}, which uses another registry: set npmScopes.{scope}.npmAuthToken, or add its registry to npmRegistries"
+        ),
+      }));
+      None
+    }
+    None => None,
+  }
+}
+
+/// Warn when `npmAlwaysAuth` and the default registry's credentials disagree
+fn always_auth_warning(
+  always_level: Level,
+  always_auth: Option<(bool, &str)>,
+  unscoped_credential: Option<&Credential>,
+) -> Option<ConfigWarning> {
+  match (always_auth, unscoped_credential) {
+    (Some((true, source)), None) => Some(ConfigWarning {
+      source: source.to_string(),
+      key: always_level.path(&ALWAYS_AUTH),
+      message: "is true, but the default registry has no credentials for npmAlwaysAuth to send".to_string(),
+    }),
+    (Some((false, _)) | None, Some((_, source, path, _))) => Some(ConfigWarning {
+      source: source.to_string(),
+      key: path.clone(),
+      message: always_auth.map_or_else(
+        || {
+          let key = always_level.path(&ALWAYS_AUTH);
+          format!("is sent only to scoped packages: set {key} to true to send it to unscoped packages too")
+        },
+        |(_, setting_source)| format!("is sent only to scoped packages, as npmAlwaysAuth is false in {setting_source}"),
+      ),
+    }),
+    _ => None,
+  }
+}
+
+/// The `npmRegistries` credentials of each route, keyed by the route's own
+/// url, so an entry never reaches a route another key shadows it on. jsr is
+/// a built-in route, so its entry is kept too
+fn exact_auth_entries(routing: &Routing, scopes: &BTreeMap<String, ScopeRoute>) -> Vec<AuthEntry> {
+  let jsr = Url::parse(JSR_REGISTRY).expect("jsr registry url is valid");
+  std::iter::once(routing.default_route)
+    .chain(scopes.values().map(|scope| &scope.route))
+    .filter_map(valid_url)
+    .chain(std::iter::once(&jsr))
+    .filter_map(|url| {
+      routing
+        .entry_for(url)
+        .and_then(|(_, credential)| credential)
+        .map(|credential| (trim_slash(url.as_str()), credential))
+    })
+    .collect::<BTreeMap<_, _>>()
+    .into_iter()
+    .map(|(key, (auth, source, ..))| AuthEntry {
+      key: key.to_string(),
+      rule: MatchRule::Exact,
+      auth: auth.clone(),
+      source: source.to_string(),
+    })
+    .collect()
 }
 
 /// The `//host/path` key `withheld_placeholder` walks to for a registry
