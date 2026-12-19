@@ -96,133 +96,228 @@ impl From<Spelling> for Registry {
 /// Merges the `.npmrc` then bunfig files, lowest first, so later layers win, then applies the env; an untrusted project file never names
 /// a variable to expand
 pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWarning>), (String, String)> {
-  let npmrc: Vec<(&str, &str, bool)> = [(files.user_npmrc, true), (files.project_npmrc, files.project_trusted)]
+  let npmrc = npmrc_files(files);
+  let layers = bunfig_layers(files)?;
+  let mut warnings = vec![];
+  let mut withheld = vec![];
+  let parsed = parse_npmrc_files(&npmrc, env, &mut warnings, &mut withheld);
+  let (npm, npm_warnings) = npmrc::derive_with(&parsed, route);
+  warnings.extend(npm_warnings);
+  let user_urls = user_urls(&npmrc, &parsed, &layers, env);
+  let RegistryConfig { default, scopes, auth, .. } = npm;
+  let lines = RegistryConfig {
+    auth,
+    ..RegistryConfig::default()
+  };
+  let mut merge = Merge {
+    env,
+    lines: &lines,
+    user_urls: &user_urls,
+    warnings: &mut warnings,
+    withheld: &mut withheld,
+  };
+  let default = merge.default_route(&layers, default);
+  let scopes = merge.scope_routes(&layers, scopes, &default.route);
+  let env_registry = env_registry(env);
+  let set_by_project = route_source(&layers, &parsed).filter(|_| env_registry.is_none() && !merge.is_user_named(&default.route));
+  let default = match env_registry {
+    Some((name, value)) => with_env_registry(default, name, value),
+    None => default,
+  };
+  let config = RegistryConfig {
+    default: ScopeRoute {
+      auth: env_token(env, set_by_project, &mut warnings).or(default.auth),
+      ..default
+    },
+    scopes,
+    auth: lines.auth,
+    unscoped_auth: true,
+    withheld_keys: withheld,
+    raw_release_age: release_age(&layers),
+    ..RegistryConfig::default()
+  };
+  drop_replaced_route_warnings(&mut warnings, &config);
+  Ok((config, warnings))
+}
+
+/// The user and project `.npmrc` files, with whether each is trusted
+fn npmrc_files<'a>(files: &Files<'a>) -> Vec<(&'a str, &'a str, bool)> {
+  [(files.user_npmrc, true), (files.project_npmrc, files.project_trusted)]
     .into_iter()
     .filter_map(|(file, trusted)| file.map(|(source, text)| (source, text, trusted)))
-    .collect();
+    .collect()
+}
+
+/// The global then project bunfig files, parsed
+fn bunfig_layers<'a>(files: &Files<'a>) -> Result<Vec<Layer<'a>>, (String, String)> {
   [(files.global_bunfig, true), (files.project_bunfig, false)]
     .into_iter()
     .filter_map(|(file, trusted)| file.map(|(source, text)| parse(source, text, trusted).map_err(|reason| (source.to_string(), reason))))
-    .collect::<Result<Vec<Layer>, _>>()
-    .map(|layers| {
-      let mut warnings = vec![];
-      let mut withheld = vec![];
-      let parsed: Vec<(&str, BTreeMap<String, String>)> = npmrc
-        .iter()
-        .map(|(source, text, trusted)| {
-          let values = npmrc::layer(text, env, *trusted, source, |key| Some(nerf_key(key)), &mut warnings, &mut withheld);
-          (*source, values.into_iter().map(|(key, value)| (nerf_key(key), value)).collect())
-        })
-        .collect();
-      let (npm, npm_warnings) = npmrc::derive_with(&parsed, route);
-      warnings.extend(npm_warnings);
-      let user_urls = user_urls(&npmrc, &parsed, &layers, env);
-      let is_user_named = |route: &Route| !matches!(route, Route::Valid(url) if !user_urls.contains(url));
-      let RegistryConfig { default, scopes, auth, .. } = npm;
-      let lines = RegistryConfig {
-        auth,
-        ..RegistryConfig::default()
-      };
-      // Credentials in an `.npmrc` registry url yield to an `.npmrc` line for that url
-      let yield_to_line = |scope: ScopeRoute| match &scope.route {
-        Route::Valid(url) if lines.url_auth(url, url, None).is_some() => ScopeRoute { auth: None, ..scope },
-        _ => scope,
-      };
-      let mut record_withheld = |registry: &Registry, source: &str, trusted: bool, scope: &ScopeRoute| {
-        if let (false, true, Route::Valid(url)) = (trusted, holds_name(registry), &scope.route) {
-          withheld.push((format!("//{}", nerf_dart(url.as_str())), source.to_string()));
-        }
-      };
-      let default = layers
-        .iter()
-        .filter_map(|layer| layer.registry.as_ref().map(|registry| (layer.source, layer.trusted, registry)))
-        .fold(yield_to_line(default), |kept, (source, trusted, registry)| {
-          let scope = resolve(registry, source, "install.registry", trusted, kept, env, &mut warnings);
-          record_withheld(registry, source, trusted, &scope);
-          scope
-        });
-      let npm_scopes = scopes.into_iter().map(|(name, scope)| (name, yield_to_line(scope))).collect();
-      let unset = Registry::default();
-      let scopes = layers
-        .iter()
-        .flat_map(|layer| {
-          layer
-            .scopes
-            .iter()
-            .map(move |(name, registry)| (name, layer.source, layer.trusted, registry))
-        })
-        .fold(
-          npm_scopes,
-          |mut scopes: BTreeMap<String, ScopeRoute>, (name, source, trusted, registry)| {
-            let key = format!("install.scopes.{name}");
-            let name = format!("@{name}");
-            let kept = scopes.remove(&name);
-            let routed = registry.url.is_some() || kept.is_some();
-            let route = kept.as_ref().map_or(&default.route, |kept| &kept.route);
-            let held = registry.url.is_none() && has_credentials(registry) && !is_user_named(route);
-            if held {
-              warnings.push(ConfigWarning {
-                source: source.to_string(),
-                key: key.clone(),
-                message: "is not sent: a project file set the registry for this scope, and no user file or variable names it".to_string(),
-              });
-            }
-            let unrouted = ScopeRoute {
-              route: default.route.clone(),
-              auth: None,
-            };
-            let registry = if held { &unset } else { registry };
-            let scope = resolve(registry, source, &key, trusted, kept.unwrap_or(unrouted), env, &mut warnings);
-            record_withheld(registry, source, trusted, &scope);
-            // With no route to keep, a scope without credentials counts as having no entry
-            if routed || scope.auth.is_some() {
-              scopes.insert(name, scope);
-            }
-            scopes
-          },
-        );
-      let env_registry = REGISTRY_VARS.into_iter().find_map(|name| {
-        env
-          .get(name)
-          .map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
-          .filter(|value| !value.is_empty())
-          .map(|value| (name, value))
-      });
-      let set_by_project = route_source(&layers, &parsed).filter(|_| env_registry.is_none() && !is_user_named(&default.route));
-      let default = match env_registry {
-        Some((name, value)) => {
-          let (route, auth) = route(value, name, "registry");
-          let kept = default.auth.filter(|_| inherits(&default.route, &route));
-          ScopeRoute {
-            route,
-            auth: auth.map(|auth| (auth, name.to_string())).or(kept),
-          }
-        }
-        None => default,
-      };
-      let config = RegistryConfig {
-        default: ScopeRoute {
-          auth: env_token(env, set_by_project, &mut warnings).or(default.auth),
-          ..default
-        },
-        scopes,
-        auth: lines.auth,
-        unscoped_auth: true,
-        withheld_keys: withheld,
-        raw_release_age: release_age(&layers),
-        ..RegistryConfig::default()
-      };
-      // A `.npmrc` route a bunfig or env registry replaced is never used, so its warning does not apply
-      warnings.retain(|warning| {
-        !npmrc::is_route(&warning.key)
-          || matches!(
-            warning.key.strip_suffix(":registry")
-              .map_or(Some(&config.default.route), |name| config.scopes.get(name).map(|scope| &scope.route)),
-            Some(Route::Invalid { source, key }) if *source == warning.source && *key == warning.key
-          )
-      });
-      (config, warnings)
+    .collect()
+}
+
+/// Each `.npmrc` file's keys, with its credential keys nerfed as Bun reads them
+fn parse_npmrc_files<'a>(
+  npmrc: &[(&'a str, &str, bool)],
+  env: &Env,
+  warnings: &mut Vec<ConfigWarning>,
+  withheld: &mut Vec<(String, String)>,
+) -> Vec<(&'a str, BTreeMap<String, String>)> {
+  npmrc
+    .iter()
+    .map(|(source, text, trusted)| {
+      let values = npmrc::layer(text, env, *trusted, source, |key| Some(nerf_key(key)), warnings, withheld);
+      (*source, values.into_iter().map(|(key, value)| (nerf_key(key), value)).collect())
     })
+    .collect()
+}
+
+/// What the bunfig layers are merged over the `.npmrc` routes with
+struct Merge<'m> {
+  env: &'m Env,
+  /// The `.npmrc` credential lines
+  lines: &'m RegistryConfig,
+  user_urls: &'m [Url],
+  warnings: &'m mut Vec<ConfigWarning>,
+  withheld: &'m mut Vec<(String, String)>,
+}
+
+impl Merge<'_> {
+  /// Whether a user file or variable names the route, which counts for any route that is not a valid url
+  fn is_user_named(&self, route: &Route) -> bool {
+    !matches!(route, Route::Valid(url) if !self.user_urls.contains(url))
+  }
+
+  /// Credentials in an `.npmrc` registry url yield to an `.npmrc` line for that url
+  fn yield_to_line(&self, scope: ScopeRoute) -> ScopeRoute {
+    match &scope.route {
+      Route::Valid(url) if self.lines.url_auth(url, url, None).is_some() => ScopeRoute { auth: None, ..scope },
+      _ => scope,
+    }
+  }
+
+  /// Note the registry an untrusted file named credentials for, as they are not sent there
+  fn record_withheld(&mut self, registry: &Registry, source: &str, trusted: bool, scope: &ScopeRoute) {
+    if let (false, true, Route::Valid(url)) = (trusted, holds_name(registry), &scope.route) {
+      self.withheld.push((format!("//{}", nerf_dart(url.as_str())), source.to_string()));
+    }
+  }
+
+  /// The `.npmrc` default route, then each bunfig's `install.registry` over it
+  fn default_route(&mut self, layers: &[Layer], npm_default: ScopeRoute) -> ScopeRoute {
+    let mut kept = self.yield_to_line(npm_default);
+    for layer in layers {
+      if let Some(registry) = &layer.registry {
+        kept = resolve(
+          registry,
+          layer.source,
+          "install.registry",
+          layer.trusted,
+          kept,
+          self.env,
+          self.warnings,
+        );
+        self.record_withheld(registry, layer.source, layer.trusted, &kept);
+      }
+    }
+    kept
+  }
+
+  /// The `.npmrc` scope routes, then each bunfig's `install.scopes` over them
+  fn scope_routes(
+    &mut self,
+    layers: &[Layer],
+    npm_scopes: BTreeMap<String, ScopeRoute>,
+    default_route: &Route,
+  ) -> BTreeMap<String, ScopeRoute> {
+    let mut scopes = npm_scopes
+      .into_iter()
+      .map(|(name, scope)| (name, self.yield_to_line(scope)))
+      .collect();
+    for layer in layers {
+      for (name, registry) in &layer.scopes {
+        self.merge_scope(&mut scopes, name, layer, registry, default_route);
+      }
+    }
+    scopes
+  }
+
+  fn merge_scope(
+    &mut self,
+    scopes: &mut BTreeMap<String, ScopeRoute>,
+    name: &str,
+    layer: &Layer,
+    registry: &Registry,
+    default_route: &Route,
+  ) {
+    let key = format!("install.scopes.{name}");
+    let name = format!("@{name}");
+    let kept = scopes.remove(&name);
+    let routed = registry.url.is_some() || kept.is_some();
+    let route = kept.as_ref().map_or(default_route, |kept| &kept.route);
+    let held = registry.url.is_none() && has_credentials(registry) && !self.is_user_named(route);
+    if held {
+      self.warnings.push(ConfigWarning {
+        source: layer.source.to_string(),
+        key: key.clone(),
+        message: "is not sent: a project file set the registry for this scope, and no user file or variable names it".to_string(),
+      });
+    }
+    let unrouted = ScopeRoute {
+      route: default_route.clone(),
+      auth: None,
+    };
+    let unset = Registry::default();
+    let registry = if held { &unset } else { registry };
+    let scope = resolve(
+      registry,
+      layer.source,
+      &key,
+      layer.trusted,
+      kept.unwrap_or(unrouted),
+      self.env,
+      self.warnings,
+    );
+    self.record_withheld(registry, layer.source, layer.trusted, &scope);
+    // With no route to keep, a scope without credentials counts as having no entry
+    if routed || scope.auth.is_some() {
+      scopes.insert(name, scope);
+    }
+  }
+}
+
+/// The first registry env var Bun reads which is set, trimmed
+fn env_registry(env: &Env) -> Option<(&'static str, &str)> {
+  REGISTRY_VARS.into_iter().find_map(|name| {
+    env
+      .get(name)
+      .map(|value| value.trim_matches([' ', '\t', '\r', '\n']))
+      .filter(|value| !value.is_empty())
+      .map(|value| (name, value))
+  })
+}
+
+/// The env var's registry replaces the default route, which keeps its
+/// credentials only where the new route inherits them
+fn with_env_registry(default: ScopeRoute, name: &str, value: &str) -> ScopeRoute {
+  let (route, auth) = route(value, name, "registry");
+  let kept = default.auth.filter(|_| inherits(&default.route, &route));
+  ScopeRoute {
+    route,
+    auth: auth.map(|auth| (auth, name.to_string())).or(kept),
+  }
+}
+
+/// A `.npmrc` route a bunfig or env registry replaced is never used, so its warning does not apply
+fn drop_replaced_route_warnings(warnings: &mut Vec<ConfigWarning>, config: &RegistryConfig) {
+  warnings.retain(|warning| {
+    !npmrc::is_route(&warning.key)
+      || matches!(
+        warning.key.strip_suffix(":registry")
+          .map_or(Some(&config.default.route), |name| config.scopes.get(name).map(|scope| &scope.route)),
+        Some(Route::Invalid { source, key }) if *source == warning.source && *key == warning.key
+      )
+  });
 }
 
 /// The valid urls the user's files or npm's default name; a route a project file set gets a user-level credential only when one names it
