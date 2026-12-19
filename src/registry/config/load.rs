@@ -3,8 +3,9 @@
 //! and `pnpm`.
 
 use {
-  super::{ConfigWarning, LoadError, RawReleaseAge, RawSetting, RegistryConfig, YARN_REGISTRY, bunfig, npmrc, pnpm, yarnrc},
+  super::{LoadError, RawReleaseAge, RawSetting, RegistryConfig, YARN_REGISTRY, bunfig, npmrc, pnpm, yarnrc},
   crate::{
+    config_warning::ConfigWarning,
     disk::{DiskIo, PackageManager, YarnFlavour},
     env::Env,
   },

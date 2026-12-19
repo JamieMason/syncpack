@@ -4,8 +4,9 @@ mod bunfig_test;
 
 use {
   crate::{
+    config_warning::ConfigWarning,
     env::Env,
-    registry::config::{Auth, ConfigWarning, RawReleaseAge, RawSetting, RegistryConfig, Route, ScopeRoute, npmrc},
+    registry::config::{Auth, RawReleaseAge, RawSetting, RegistryConfig, Route, ScopeRoute, npmrc},
   },
   base64::{Engine, engine::general_purpose::STANDARD},
   percent_encoding::percent_decode_str,

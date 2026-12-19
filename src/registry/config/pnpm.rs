@@ -4,8 +4,9 @@ mod pnpm_test;
 
 use {
   crate::{
+    config_warning::ConfigWarning,
     env::Env,
-    registry::config::{ConfigWarning, NPM_REGISTRY, RegistryConfig, host_port, npmrc},
+    registry::config::{NPM_REGISTRY, RegistryConfig, host_port, npmrc},
   },
   reqwest::Url,
   serde_json::Value as Json,

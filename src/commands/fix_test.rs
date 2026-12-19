@@ -55,7 +55,7 @@ fn find_package<'a>(ctx: &'a Context, name: &str) -> &'a crate::disk::File<serde
 /// Locate the loaded yaml from disk. Tests that asserted on the v2
 /// `ctx.catalogs` field now reach in here.
 fn pnpm_yaml(ctx: &Context) -> Option<&crate::disk::YamlFile> {
-  ctx.disk.pnpm_workspace.as_ref()
+  ctx.disk.pnpm_workspace.as_ref().map(|workspace| workspace.root())
 }
 
 #[test]
@@ -382,6 +382,34 @@ fn pnpm_fix_writes_yaml_to_disk() {
     writes.iter().any(|p| p.ends_with("pnpm-workspace.yaml")),
     "expected a write to pnpm-workspace.yaml; got {writes:?}"
   );
+}
+
+#[test]
+fn pnpm_fix_refuses_to_edit_a_workspace_file_which_only_reads_with_flow_style_placeholders() {
+  let yaml = "packages:\n  - p1\ncatalog:\n  react: ^19.0.0\nk: [a${A}]\n";
+  let mut ctx = TestBuilder::new()
+    .with_pnpm_catalogs(yaml)
+    .with_packages(vec![json!({
+      "name": "pkg-a",
+      "version": "0.0.0",
+      "dependencies": {"react": "^19.0.0"},
+    })])
+    .with_version_group(json!({
+      "label": "pin react",
+      "dependencies": ["react"],
+      "pinVersion": "19.2.7",
+    }))
+    .build_and_visit_packages();
+  ctx.config.cli.dry_run = false;
+
+  let disk = recording_disk();
+  let err = fix::run(ctx, &SilentReporter, &disk).expect_err("fix must refuse to edit the file");
+
+  let text = format!("{err}");
+  assert!(text.contains("pnpm-workspace.yaml"), "error must name the file: {text}");
+  assert!(text.contains("placeholder"), "error must explain the placeholders: {text}");
+  assert!(!text.contains("not valid YAML"), "error must not call the file invalid: {text}");
+  assert!(disk.recorded_writes().is_empty(), "nothing may be written");
 }
 
 #[test]
@@ -854,7 +882,8 @@ fn fix_pnpm_catalog_creates_yaml_when_absent() {
     .disk
     .pnpm_workspace
     .as_ref()
-    .expect("auto-created yaml must live on disk.pnpm_workspace");
+    .expect("auto-created yaml must live on disk.pnpm_workspace")
+    .root();
   assert!(yaml.is_dirty(), "auto-created yaml should be dirty after insert");
   let inserted = yaml.contents.get("catalog").and_then(|m| m.get("react")).and_then(|v| v.as_str());
   assert_eq!(inserted, Some("^18.0.0"), "react inserted into auto-created yaml");
@@ -892,6 +921,14 @@ impl crate::disk::DiskIo for RecordingDiskIo {
 
   fn path_exists(&self, p: &Path) -> bool {
     self.inner.path_exists(p)
+  }
+
+  fn is_file(&self, p: &Path) -> bool {
+    self.inner.is_file(p)
+  }
+
+  fn canonicalize(&self, p: &Path) -> std::io::Result<PathBuf> {
+    self.inner.canonicalize(p)
   }
 
   fn read_json_file<V: serde::de::DeserializeOwned>(&self, p: &Path) -> Option<Result<crate::disk::File<V>, crate::disk::DiskIoError>> {
