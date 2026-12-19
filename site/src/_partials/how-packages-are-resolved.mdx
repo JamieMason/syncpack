@@ -16,6 +16,8 @@ Patterns are matched as [node-glob](HREF_GLOB) matches them, which is how npm, Y
 - On macOS and Windows, case is ignored.
 - Unlike node-glob, a leading `/` means the root of the project, not of the disk.
 
+A leading `./` and a trailing `/` are ignored. Syncpack warns about a pattern which matches no package.json, and about a directory matched by a pattern ending in `/*` which has none. If not one pattern matches, syncpack exits with an error.
+
 Paths ignored by `.gitignore` are always skipped, even when a pattern matches them, as are `node_modules` and `.git`. Un-ignore a generated workspace package if syncpack should process it.
 
 ### Adding sources without replacing discovery

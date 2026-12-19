@@ -18,6 +18,7 @@ use {
     source_patterns::get_source_patterns,
     sources::Sources,
     tui::Tui,
+    unmatched_sources::report_unmatched_sources,
     visit_formatting::visit_formatting,
     visit_packages::visit_packages,
   },
@@ -50,6 +51,7 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   let source_patterns = get_source_patterns(&config, &disk);
   let package_files = disk.find_package_files(io, &source_patterns);
   let file_paths = package_files.paths;
+  report_unmatched_sources(io, &config, &disk, &file_paths)?;
   disk.add_package_files(package_files.reads);
   let dep_types = CatalogStrategy::of(&disk).dep_types(&disk)?;
   let sources = Sources::from_disk(&disk, &file_paths);

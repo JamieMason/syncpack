@@ -58,6 +58,7 @@ mod yarn_resolution_key_test;
 pub use ::syncpack::specifier::{self, semver_range};
 mod syncpack;
 mod tui;
+mod unmatched_sources;
 mod version_group;
 mod visit_formatting;
 mod visit_packages;

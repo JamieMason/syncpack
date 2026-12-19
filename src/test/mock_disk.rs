@@ -190,6 +190,19 @@ impl DiskIo for MockDiskIo {
     self.record_write(&file.filepath, bytes)
   }
 
+  fn find_child_dirs(&self, dir: &Path) -> Vec<PathBuf> {
+    let children: std::collections::BTreeSet<PathBuf> = self
+      .files
+      .keys()
+      .filter_map(|path| {
+        let mut parts = path.strip_prefix(dir).ok()?.iter();
+        let child = parts.next()?;
+        parts.next().map(|_| dir.join(child))
+      })
+      .collect();
+    children.into_iter().collect()
+  }
+
   fn find_package_jsons(&self, root: &Path, patterns: &[String]) -> Vec<PathBuf> {
     let globs = crate::glob::GlobSet::for_paths(patterns);
     let mut found: Vec<PathBuf> = self

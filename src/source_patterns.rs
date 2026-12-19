@@ -28,16 +28,8 @@ impl<T> DebugNone for Option<T> {
 /// the source glob patterns which should be used to resolve package.json files
 pub fn get_source_patterns(config: &Config, disk: &Disk) -> Vec<String> {
   let source_mode = config.cli.source_mode.unwrap_or(config.rcfile.source_mode);
-  let user_patterns = get_cli_patterns(config)
-    .debug_none("No --source patterns provided")
-    .or_else(|| get_rcfile_patterns(config))
-    .debug_none("No .source patterns in rcfile")
-    .map(normalise_patterns);
-  let discovered = get_package_manager_patterns(disk)
-    .or_else(|| get_lerna_patterns(disk))
-    .debug_none("No packages in lerna.json")
-    .map(append_root_package_json)
-    .map(normalise_patterns);
+  let user_patterns = get_user_patterns(config).map(normalise_patterns);
+  let discovered = get_discovered_patterns(disk).map(append_root_package_json).map(normalise_patterns);
 
   match source_mode {
     SourceMode::Replace => user_patterns
@@ -57,6 +49,34 @@ pub fn get_source_patterns(config: &Config, disk: &Disk) -> Vec<String> {
       }
     },
   }
+}
+
+/// The patterns written by the user or found in the project, as they were
+/// written. Unlike `get_source_patterns`, adds neither the root package.json
+/// nor the defaults, so is empty when nothing was declared.
+pub fn get_declared_patterns(config: &Config, disk: &Disk) -> Vec<String> {
+  let user_patterns = get_user_patterns(config);
+  match config.cli.source_mode.unwrap_or(config.rcfile.source_mode) {
+    SourceMode::Replace => user_patterns.or_else(|| get_discovered_patterns(disk)).unwrap_or_default(),
+    SourceMode::Extend => [get_discovered_patterns(disk), user_patterns]
+      .into_iter()
+      .flatten()
+      .flatten()
+      .collect(),
+  }
+}
+
+fn get_user_patterns(config: &Config) -> Option<Vec<String>> {
+  get_cli_patterns(config)
+    .debug_none("No --source patterns provided")
+    .or_else(|| get_rcfile_patterns(config))
+    .debug_none("No .source patterns in rcfile")
+}
+
+fn get_discovered_patterns(disk: &Disk) -> Option<Vec<String>> {
+  get_package_manager_patterns(disk)
+    .or_else(|| get_lerna_patterns(disk))
+    .debug_none("No packages in lerna.json")
 }
 
 /// Get source patterns provided via the `--source` CLI option

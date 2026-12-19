@@ -44,6 +44,12 @@ pub trait DiskIo: Sync {
   /// use Override semantics: bare globs include, `!`-prefixed globs
   /// exclude. `*` matches a single path segment; `**` spans separators.
   fn find_package_jsons(&self, root: &Path, patterns: &[String]) -> Vec<PathBuf>;
+  /// The directories directly inside `dir` which have something in them,
+  /// leaving out hidden, ignored and `node_modules` directories. None by
+  /// default, for implementations which have no directories.
+  fn find_child_dirs(&self, _dir: &Path) -> Vec<PathBuf> {
+    Vec::new()
+  }
   /// `find_package_jsons`, then read and parse each file found other than
   /// `except`. A file which cannot be read or parsed is not logged: its
   /// outcome is returned for the caller to log.
@@ -71,6 +77,23 @@ impl LiveDiskIo {
 }
 
 impl DiskIo for LiveDiskIo {
+  fn find_child_dirs(&self, dir: &Path) -> Vec<PathBuf> {
+    let children = |dir: &Path| {
+      ignore::WalkBuilder::new(dir)
+        .require_git(false)
+        .max_depth(Some(1))
+        .filter_entry(|entry| entry.file_name() != "node_modules")
+        .sort_by_file_name(Ord::cmp)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.depth() == 1)
+        .map(ignore::DirEntry::into_path)
+    };
+    children(dir)
+      .filter(|path| path.is_dir() && children(path).next().is_some())
+      .collect()
+  }
+
   fn exec_node_command(&self, current_dir: &Path, args: &[&str]) -> Result<String, NodeJsError> {
     nodejs::run(current_dir, args)
   }

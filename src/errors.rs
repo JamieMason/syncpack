@@ -95,6 +95,8 @@ pub enum SyncpackError {
   WriteErrors(#[from] WriteErrors),
   #[error("Deprecated command")]
   DeprecatedCommand,
+  #[error("No package.json files match any of: {}", .0.join(", "))]
+  NoSourcesMatched(Vec<String>),
   #[error("Issues found")]
   IssuesFound,
   #[error("Cancelled, no changes written")]
