@@ -98,7 +98,7 @@ pub(super) const SAME_MINOR_KEYS: &[&str] = &[
   "SemverRangeMismatch",
   "SameMinorOverridesSemverRange",
   "SameMinorOverridesSemverRangeMismatch",
-  "DiffersToReadOnly",
+  "DiffersToReadOnlyMinor",
 ];
 pub(super) const SNAPPED_TO_KEYS: &[&str] = &["DiffersToSnapTarget", "SemverRangeMismatch", "RefuseToSnapLocal"];
 pub(super) const CATALOG_KEYS: &[&str] = &["NotUsingCatalog", "MissingFromCatalog"];

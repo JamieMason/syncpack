@@ -979,6 +979,51 @@ mod read_only_entries {
     ]);
   }
 
+  /// `pkg-a` has `consumer_specifier` in a semver group which prefers `range`
+  fn grouped_with_entry(entry_specifier: &str, consumer_specifier: &str, range: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+      .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .with_semver_group(json!({"packages": ["pkg-a"], "range": range}))
+  }
+
+  #[tokio::test]
+  async fn an_entry_the_group_range_cannot_be_written_onto_is_expected_as_written() {
+    for (entry_specifier, range) in [(">=19.1.0 <20.0.0", "^"), (">=19.1.0 <20.0.0", "~"), (">=19.1.0 <20.0.0", "")] {
+      let ctx = grouped_with_entry(entry_specifier, "^18.0.0", range).run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(
+          InstanceState::fixable(DiffersToReadOnly),
+          "react",
+          "pkg-a",
+          "^18.0.0",
+          entry_specifier,
+        ),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn an_instance_identical_to_an_entry_the_group_range_cannot_be_written_onto_is_identical() {
+    for (entry_specifier, range) in [("*", "*"), (">=19.1.0 <20.0.0", "^")] {
+      let ctx = grouped_with_entry(entry_specifier, entry_specifier, range).run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(
+          InstanceState::valid(IsIdenticalToReadOnly),
+          "react",
+          "pkg-a",
+          entry_specifier,
+          entry_specifier,
+        ),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+      ]);
+    }
+  }
+
   #[tokio::test]
   async fn the_same_range_as_the_entry_is_valid() {
     let ctx = project("^19.0.0").run().await;
@@ -1071,7 +1116,10 @@ mod read_only_entries {
       },
       local("pkg-a"),
       consumer_left_as_is(InstanceState::unfixable(SameRangeMismatch), "ui", "pkg-a", "^1.0.0"),
-      entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "^1.0.0"),
+      ExpectedInstance {
+        expected: Some("2.0.0"),
+        ..entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "^1.0.0")
+      },
     ]);
   }
 
@@ -1093,7 +1141,10 @@ mod read_only_entries {
       },
       local("pkg-b"),
       consumer_left_as_is(InstanceState::suspect(DependsOnStaleReadOnlyEntry), "ui", "pkg-b", "catalog:x"),
-      entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "^1.0.0"),
+      ExpectedInstance {
+        expected: Some("2.0.0"),
+        ..entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "^1.0.0")
+      },
     ]);
   }
 
@@ -1361,5 +1412,102 @@ mod read_only_entries {
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "^19.0.0"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "pol2", "^19.1.0"),
     ]);
+  }
+
+  mod semver_group_range_of_the_entry {
+    use {super::*, crate::instance::SemverGroupAndVersionConflict::*};
+
+    /// `pkg-a` has `consumer_specifier` in a semver group which prefers `range`
+    fn grouped(entry_specifier: &str, consumer_specifier: &str, range: &str) -> TestBuilder {
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+        .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+        .with_semver_group(json!({"packages": ["pkg-a"], "range": range}))
+    }
+
+    fn valid_entry(specifier: &'static str) -> ExpectedInstance {
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", specifier)
+    }
+
+    async fn differs_to_the_entry_as(entry_specifier: &'static str, range: &str, consumer_specifier: &'static str, expected: &'static str) {
+      let ctx = grouped(entry_specifier, consumer_specifier, range).run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(
+          InstanceState::fixable(DiffersToReadOnly),
+          "react",
+          "pkg-a",
+          consumer_specifier,
+          expected,
+        ),
+        valid_entry(entry_specifier),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn an_exact_entry_is_expected_with_the_range_of_the_group() {
+      differs_to_the_entry_as("19.1.0", "^", "~18.0.0", "^19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_ranged_entry_is_expected_with_the_range_of_the_group() {
+      differs_to_the_entry_as("^19.1.0", "~", "^18.0.0", "~19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_ranged_entry_is_expected_exactly_when_the_group_is_exact() {
+      differs_to_the_entry_as("^19.1.0", "", "^18.0.0", "19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_group_expects_a_wildcard() {
+      differs_to_the_entry_as("^19.1.0", "*", "^18.0.0", "*").await;
+    }
+
+    #[tokio::test]
+    async fn a_less_than_group_which_the_instance_matches_conflicts_with_the_entry() {
+      let ctx = grouped("19.1.0", "<18.0.0", "<").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(InstanceState::conflict(MatchConflictsWithReadOnly), "react", "pkg-a", "<18.0.0"),
+        valid_entry("19.1.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_greater_than_group_which_the_instance_mismatches_conflicts_with_the_entry() {
+      let ctx = grouped("19.1.0", "^18.0.0", ">").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(InstanceState::conflict(MismatchConflictsWithReadOnly), "react", "pkg-a", "^18.0.0"),
+        valid_entry("19.1.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn an_entry_with_no_version_is_satisfied_by_any_range_of_a_group() {
+      let ctx = grouped("latest", "^18.0.0", "^").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(InstanceState::valid(SatisfiesSameRangeGroup), "react", "pkg-a", "^18.0.0"),
+        valid_entry("latest"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_entry_is_not_rewritten_with_the_range_of_the_group() {
+      let ctx = grouped("workspace:*", "workspace:*", "^").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(
+          InstanceState::conflict(MismatchConflictsWithReadOnly),
+          "react",
+          "pkg-a",
+          "workspace:*",
+        ),
+        valid_entry("workspace:*"),
+      ]);
+    }
   }
 }

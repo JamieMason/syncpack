@@ -56,7 +56,7 @@ export const KEYS = {
       name: 'SameMinorOverridesSemverRangeMismatch',
       slug: 'same-minor-overrides-semver-range-mismatch',
     },
-    { name: 'DiffersToReadOnly', slug: 'differs-to-read-only' },
+    { name: 'DiffersToReadOnlyMinor', slug: 'differs-to-read-only-minor' },
   ],
   snappedTo: [
     { name: 'DiffersToSnapTarget', slug: 'differs-to-snap-target' },

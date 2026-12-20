@@ -67,7 +67,7 @@ fn visit_read_only(dep: &DependencyCore, ctx: &Context, target: &Rc<Specifier>) 
       instance.mark_valid(ValidInstance::IsIdenticalToReadOnly, target);
     } else if !instance.already_satisfies_all(std::slice::from_ref(target)) {
       debug!("{L3}its specifier does not satisfy the read-only entry");
-      read_only::mark_differs(instance, dep, ctx, target, 4);
+      read_only::mark_differs(instance, dep, ctx, target, read_only::mark_copy_of_entry, 4);
     } else if its_semver_group_would_break_the_overlap(instance, target) {
       debug!("{L3}its semver group prefers a range which does not satisfy the read-only entry");
       read_only::match_to_entry(instance, dep, ctx, target, 4);

@@ -90,3 +90,52 @@ pub(super) fn mark_by_preferred_range(instance: &Instance, wanted_specifier: &Rc
     }
   }
 }
+
+/// Mark an instance whose version differs to `wanted_specifier`: `differs`
+/// with `wanted_specifier` written in the range its semver group prefers,
+/// valid when it already is, or a conflict when that range rules the
+/// wanted version out. With no semver group, or one whose range cannot be
+/// written onto `wanted_specifier`, it is copied as written. Debug lines
+/// start `level` steps in.
+pub(super) fn mark_differs_by_preferred_range(
+  instance: &Instance,
+  wanted_specifier: &Rc<Specifier>,
+  differs: FixableInstance,
+  wanted: &Wanted,
+  level: usize,
+) {
+  let name = wanted.name;
+  let Some(range) = &instance.preferred_semver_range else {
+    debug!("{}it differs to {name}; mark as {differs:?}", indent(level));
+    instance.mark_fixable(differs, wanted_specifier);
+    return;
+  };
+  let Some(ranged) = wanted_specifier.with_range(range) else {
+    debug!("{}its semver group cannot range {name}; mark as {differs:?}", indent(level));
+    instance.mark_fixable(differs, wanted_specifier);
+    return;
+  };
+  if !allows_any_of(&ranged, wanted_specifier) {
+    debug!("{}the range of its semver group rules out {name}", indent(level));
+    let conflict = if instance.matches_preferred_semver_range() {
+      &wanted.match_conflicts
+    } else {
+      &wanted.mismatch_conflicts
+    };
+    instance.mark_conflict(conflict.clone());
+  } else if instance.already_equals(&ranged) {
+    debug!("{}it is {name} in the range its semver group prefers", indent(level));
+    instance.mark_valid(wanted.satisfied.clone(), &ranged);
+  } else {
+    debug!("{}it differs to {name}; mark as {differs:?} ({ranged:?})", indent(level));
+    instance.mark_fixable(differs, &ranged);
+  }
+}
+
+fn allows_any_of(ranged: &Specifier, wanted_specifier: &Specifier) -> bool {
+  match (ranged.get_node_range(), wanted_specifier.get_node_range()) {
+    // node-semver's `allows_any` finds `>1.0.0` and `<1.0.0` overlap, and its `intersect` finds `<1.0.0` and `1.0.0` do one way round only
+    (Some(ranged), Some(wanted)) => ranged.intersect(&wanted).is_some() && wanted.intersect(&ranged).is_some(),
+    _ => false,
+  }
+}

@@ -9,7 +9,7 @@ use {
       DependencyCore,
       catalog::referenced_catalog,
       indent,
-      preferred_range::{Wanted, its_specifier_with_preferred_range, mark_by_preferred_range},
+      preferred_range::{Wanted, its_specifier_with_preferred_range, mark_by_preferred_range, mark_differs_by_preferred_range},
       preferred_semver::{consumers, mark_catalog_user, reference_to, referenced_catalogs},
     },
   },
@@ -25,7 +25,7 @@ pub(super) enum ReadOnlyTarget {
   Mismatch,
 }
 
-const THE_READ_ONLY_ENTRY: Wanted = Wanted {
+pub(super) const THE_READ_ONLY_ENTRY: Wanted = Wanted {
   name: "the read-only entry",
   satisfied: ValidInstance::SatisfiesReadOnly,
   expected_when_satisfied: its_specifier_with_preferred_range,
@@ -35,9 +35,15 @@ const THE_READ_ONLY_ENTRY: Wanted = Wanted {
 
 /// What the read-only entries of `dep` want, `None` when none can be a target
 pub(super) fn target_of(dep: &DependencyCore, arena: &[Instance]) -> Option<ReadOnlyTarget> {
+  target_among(dep, arena, |_| true)
+}
+
+/// What the read-only entries of `dep` whose specifier `counts` want, `None`
+/// when none can be a target
+pub(super) fn target_among(dep: &DependencyCore, arena: &[Instance], counts: impl Fn(&Specifier) -> bool) -> Option<ReadOnlyTarget> {
   let mut specifiers = dep
     .peers(arena)
-    .filter(|instance| can_be_target(instance))
+    .filter(|instance| can_be_target(instance) && counts(&instance.descriptor.specifier))
     .map(|instance| &instance.descriptor.specifier);
   specifiers.next().map(|first| {
     if specifiers.all(|other| other.get_raw() == first.get_raw()) {
@@ -57,6 +63,17 @@ fn can_be_target(instance: &Instance) -> bool {
 /// entry and each `catalog:` user of a read-only entry marked on the way
 /// past. Debug lines start `level` steps in.
 pub(super) fn editable_peers<'a>(dep: &'a DependencyCore, ctx: &'a Context, level: usize) -> impl Iterator<Item = &'a Instance> {
+  editable_peers_among(dep, ctx, level, |_| true)
+}
+
+/// `editable_peers`, a `catalog:` user of a read-only entry whose specifier
+/// does not `count` never marked as stale
+pub(super) fn editable_peers_among<'a>(
+  dep: &'a DependencyCore,
+  ctx: &'a Context,
+  level: usize,
+  counts: impl Fn(&Specifier) -> bool + 'a,
+) -> impl Iterator<Item = &'a Instance> {
   let local_specifier = dep.get_local_specifier(&ctx.instances);
   dep.visit_peers(&ctx.instances, level).filter(move |instance| {
     if instance.is_read_only {
@@ -65,9 +82,25 @@ pub(super) fn editable_peers<'a>(dep: &'a DependencyCore, ctx: &'a Context, leve
     }
     let is_stale = local_specifier
       .as_ref()
-      .is_some_and(|local_specifier| marked_as_stale(instance, dep, ctx, local_specifier));
+      .is_some_and(|local_specifier| uses_entry_which(instance, dep, ctx, &counts) && marked_as_stale(instance, dep, ctx, local_specifier));
     !is_stale && !marked_as_user_of_entry(instance, dep, ctx)
   })
+}
+
+/// Does this `catalog:` instance use a read-only entry whose specifier `counts`?
+fn uses_entry_which(instance: &Instance, dep: &DependencyCore, ctx: &Context, counts: impl Fn(&Specifier) -> bool) -> bool {
+  entry_used_by(instance, dep, ctx).is_some_and(|entry| counts(&entry.descriptor.specifier))
+}
+
+/// Mark a `catalog:` instance which uses a read-only entry whose specifier
+/// does not `count`, returning whether it was marked
+pub(super) fn marked_as_user_of_entry_left_out(
+  instance: &Instance,
+  dep: &DependencyCore,
+  ctx: &Context,
+  counts: impl Fn(&Specifier) -> bool,
+) -> bool {
+  uses_entry_which(instance, dep, ctx, |specifier| !counts(specifier)) && marked_as_user_of_entry(instance, dep, ctx)
 }
 
 /// Mark a `catalog:` instance which uses a read-only entry, returning
@@ -82,43 +115,74 @@ fn marked_as_user_of_entry(instance: &Instance, dep: &DependencyCore, ctx: &Cont
 /// The specifiers the instances of `dep` which are not read-only entries
 /// are compared by
 pub(super) fn specifiers_in_use(dep: &DependencyCore, ctx: &Context) -> Vec<Rc<Specifier>> {
+  specifiers_in_use_among(dep, ctx, |_| true)
+}
+
+/// The specifiers the instances of `dep` which are not read-only entries
+/// are compared by, leaving out each `catalog:` user of a read-only entry
+/// whose specifier does not `count`
+pub(super) fn specifiers_in_use_among(dep: &DependencyCore, ctx: &Context, counts: impl Fn(&Specifier) -> bool) -> Vec<Rc<Specifier>> {
   dep
     .peers(&ctx.instances)
     .filter(|instance| !instance.is_read_only)
-    .map(|instance| specifier_in_use(instance, dep, ctx))
+    .filter_map(|instance| match entry_used_by(instance, dep, ctx) {
+      Some(entry) => counts(&entry.descriptor.specifier).then(|| Rc::clone(&entry.descriptor.specifier)),
+      None => Some(Rc::clone(&instance.descriptor.specifier)),
+    })
     .collect()
 }
 
-/// The specifier `instance` is compared by: that of the read-only entry it
-/// uses, if it uses one, or else its own
-fn specifier_in_use(instance: &Instance, dep: &DependencyCore, ctx: &Context) -> Rc<Specifier> {
-  entry_used_by(instance, dep, ctx)
-    .map_or(&instance.descriptor.specifier, |entry| &entry.descriptor.specifier)
-    .clone()
-}
+/// How a version group marks an instance which is to be fixed to the
+/// read-only entry `target`. Debug lines start `level` steps in.
+pub(super) type MarkCopyOfEntry = fn(instance: &Instance, target: &Rc<Specifier>, level: usize);
 
 /// Mark an instance which differs to the read-only entry `target`: it is
 /// pointed at the read-only catalog the `catalog:` instances of `dep` use,
 /// if that catalog defines it, left as it is when they use several
-/// catalogs, or else fixed to a copy of `target`
-pub(super) fn mark_differs(instance: &Instance, dep: &DependencyCore, ctx: &Context, target: &Rc<Specifier>, level: usize) {
-  match &referenced_catalogs(dep, ctx)[..] {
+/// catalogs, or else marked by `mark_copy`
+pub(super) fn mark_differs(
+  instance: &Instance,
+  dep: &DependencyCore,
+  ctx: &Context,
+  target: &Rc<Specifier>,
+  mark_copy: MarkCopyOfEntry,
+  level: usize,
+) {
+  mark_differs_among(instance, dep, ctx, target, mark_copy, |_| true, level);
+}
+
+/// `mark_differs`, leaving out each catalog whose read-only entry's
+/// specifier does not `count`
+pub(super) fn mark_differs_among(
+  instance: &Instance,
+  dep: &DependencyCore,
+  ctx: &Context,
+  target: &Rc<Specifier>,
+  mark_copy: MarkCopyOfEntry,
+  counts: impl Fn(&Specifier) -> bool,
+  level: usize,
+) {
+  match &referenced_catalogs_among(dep, ctx, counts)[..] {
     [catalog_name] if is_read_only(ctx, catalog_name) && ctx.catalogs_defining(&instance.descriptor.name).contains(catalog_name) => {
       debug!("{}it differs to the read-only catalog its peers use", indent(level));
       instance.mark_fixable(FixableInstance::DiffersToCatalog, &reference_to(catalog_name, dep, &ctx.instances));
     }
     [_, _, ..] => mark_catalogs_disagree(instance, level),
-    _ => {
-      debug!("{}it differs to the read-only entry", indent(level));
-      instance.mark_fixable(FixableInstance::DiffersToReadOnly, target);
-    }
+    _ => mark_copy(instance, target, level),
   }
 }
 
+/// Mark an instance to be fixed to `target` written in the range its
+/// semver group prefers
+pub(super) fn mark_copy_of_entry(instance: &Instance, target: &Rc<Specifier>, level: usize) {
+  mark_differs_by_preferred_range(instance, target, FixableInstance::DiffersToReadOnly, &THE_READ_ONLY_ENTRY, level);
+}
+
 /// Is `instance` written as the read-only entry `target` is, with no
-/// semver group asking for another range?
+/// semver group asking for another range it could be written in?
 pub(super) fn is_identical_to_entry(instance: &Instance, target: &Rc<Specifier>) -> bool {
-  instance.already_equals(target) && !instance.must_match_preferred_semver_range_which_differs_to(target)
+  let its_group_can_range_it = instance.get_specifier_with_preferred_semver_range().is_some();
+  instance.already_equals(target) && !(its_group_can_range_it && instance.must_match_preferred_semver_range_which_differs_to(target))
 }
 
 fn is_read_only(ctx: &Context, catalog_name: &CatalogName) -> bool {
@@ -148,7 +212,7 @@ pub(super) fn match_to_entry(instance: &Instance, dep: &DependencyCore, ctx: &Co
     debug!("{}its semver group prefers a different range to the read-only entry", indent(level));
     mark_by_preferred_range(instance, target, &THE_READ_ONLY_ENTRY, level + 1);
   } else {
-    mark_differs(instance, dep, ctx, target, level);
+    mark_differs(instance, dep, ctx, target, mark_copy_of_entry, level);
   }
 }
 
@@ -185,20 +249,45 @@ pub(super) fn mark_mismatch(instance: &Instance, level: usize) {
 /// Mark each read-only entry of `dep` whose version is not that of the
 /// local package, which only a new version of its config dependency can fix
 pub(super) fn mark_entries_which_differ_to_local(dep: &DependencyCore, arena: &[Instance], local_specifier: &Rc<Specifier>) {
+  mark_entries_which_differ_to_local_among(dep, arena, local_specifier, |_| true);
+}
+
+/// `mark_entries_which_differ_to_local`, leaving out each entry whose
+/// specifier does not `count`
+pub(super) fn mark_entries_which_differ_to_local_among(
+  dep: &DependencyCore,
+  arena: &[Instance],
+  local_specifier: &Rc<Specifier>,
+  counts: impl Fn(&Specifier) -> bool,
+) {
   dep
     .peers(arena)
-    .filter(|instance| instance.is_read_only && differs_to_local(instance, local_specifier))
+    .filter(|instance| instance.is_read_only && counts(&instance.descriptor.specifier) && differs_to_local(instance, local_specifier))
     .for_each(|entry| {
       debug!(
         "read-only entry '{}' differs to the local package; mark as ReadOnlyDiffersToLocal",
         entry.id
       );
-      entry.mark_unfixable(UnfixableInstance::ReadOnlyDiffersToLocal);
+      entry.mark_unfixable_with_expected(UnfixableInstance::ReadOnlyDiffersToLocal, local_specifier);
     });
 }
 
 fn differs_to_local(entry: &Instance, local_specifier: &Rc<Specifier>) -> bool {
   !entry.descriptor.specifier.has_same_version_number_as(local_specifier)
+}
+
+/// The catalogs the `catalog:` instances of `dep` reference, leaving out
+/// each whose read-only entry's specifier does not `count`
+fn referenced_catalogs_among(dep: &DependencyCore, ctx: &Context, counts: impl Fn(&Specifier) -> bool) -> Vec<CatalogName> {
+  let is_left_out = |catalog_name: &CatalogName| {
+    dep
+      .peers(&ctx.instances)
+      .any(|entry| entry.is_read_only && entry.catalog_name() == Some(catalog_name) && !counts(&entry.descriptor.specifier))
+  };
+  referenced_catalogs(dep, ctx)
+    .into_iter()
+    .filter(|catalog_name| !is_left_out(catalog_name))
+    .collect()
 }
 
 /// The read-only entry of `dep` used by this `catalog:` instance, if it uses one
@@ -239,10 +328,16 @@ pub(super) enum Undecided {
 /// Why the `catalog:` instances of `dep` leave its other instances no
 /// version to match, if they do and `dep` has a read-only entry
 pub(super) fn undecided_by_catalogs(dep: &DependencyCore, ctx: &Context) -> Option<Undecided> {
+  undecided_by_catalogs_among(dep, ctx, |_| true)
+}
+
+/// `undecided_by_catalogs`, leaving out each catalog whose read-only
+/// entry's specifier does not `count`
+pub(super) fn undecided_by_catalogs_among(dep: &DependencyCore, ctx: &Context, counts: impl Fn(&Specifier) -> bool) -> Option<Undecided> {
   if !dep.peers(&ctx.instances).any(|instance| instance.is_read_only) {
     return None;
   }
-  match &referenced_catalogs(dep, ctx)[..] {
+  match &referenced_catalogs_among(dep, ctx, counts)[..] {
     [catalog_name] if is_uninstalled(ctx, catalog_name) => Some(Undecided::Uninstalled),
     [_, _, ..] => Some(Undecided::SeveralCatalogs),
     _ => None,

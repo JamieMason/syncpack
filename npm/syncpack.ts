@@ -188,7 +188,7 @@ namespace VersionGroup {
       SemverRangeMismatch?: Severity;
       SameMinorOverridesSemverRange?: Severity;
       SameMinorOverridesSemverRangeMismatch?: Severity;
-      DiffersToReadOnly?: Severity;
+      DiffersToReadOnlyMinor?: Severity;
     };
   }
   export interface Standard extends GroupSelector {
@@ -374,6 +374,7 @@ export type StatusCode =
   | 'DiffersToNpmRegistry'
   | 'DiffersToPin'
   | 'DiffersToReadOnly'
+  | 'DiffersToReadOnlyMinor'
   | 'DiffersToSnapTarget'
   | 'IsBanned'
   | 'MissingFromCatalog'
@@ -389,6 +390,7 @@ export type StatusCode =
   | 'SameRangeMismatch'
   | 'SameMinorMismatch'
   | 'SameMinorHasMajorMismatch'
+  | 'SameMinorBlockedByReadOnly'
   | 'ReadOnlyMismatch'
   | 'ReadOnlyDiffersToLocal'
   | 'NotUsingCatalogAndCatalogUnknown'

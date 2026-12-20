@@ -8,11 +8,15 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 
 ## When this happens
 
+This read-only catalog entry's version differs from the version of the local package with the same name; syncpack cannot change the entry, so a new version of the config dependency must be published with the local package's version.
+
 - ✓ Instance is an entry of a catalog owned by a config dependency
 - ✘ It mismatches the version of the [Local Instance](REF_GLOSSARY#local-instance) of the same name
 - ? Syncpack cannot change it: publish a new version of the config dependency
 
-The local package's version is the target for the other instances in the group.
+Its expected version is the local package's exact version, which is also the target for the other instances in the group.
+
+In a [Same Minor](VERSION_GROUP_SAME_MINOR) version group, an entry which allows more than one MAJOR.MINOR, such as `^19.1.0`, and differs from the local package's version gets this status. Publishing the config dependency with the local package's exact version resolves this and [SameMinorBlockedByReadOnly](STATUS_SAME_MINOR_BLOCKED_BY_READ_ONLY) together. An entry which is a range over the local package's version, such as `^20.0.0` beside a local `20.0.0`, does not differ, so it gets SameMinorBlockedByReadOnly instead. An entry which names no version, such as a tag or `latest`, is left out of the group and is never compared to the local package.
 
 ## Severity
 

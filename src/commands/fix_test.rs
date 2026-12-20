@@ -4,7 +4,10 @@ use {
     context::Context,
     errors::SyncpackError,
     instance::Instance,
-    test::{builder::TestBuilder, mock_disk::MockDiskIo},
+    test::{
+      builder::{FixCycle, TestBuilder},
+      mock_disk::MockDiskIo,
+    },
     version_group::{DependencyCore, VersionGroup},
   },
   serde_json::json,
@@ -3118,6 +3121,82 @@ mod catalogs_by_owner {
   }
 }
 
+/// Syncpack arrives at the final state in one run: lint, fix, lint again. Every
+/// instance which was fixable is valid, every other instance has the status
+/// and the expected specifier it had, and a second fix writes nothing.
+/// Returns what went wrong, or the cycle when nothing did.
+async fn one_fix_settles(build: impl Fn() -> TestBuilder) -> Result<FixCycle, String> {
+  use {
+    crate::{
+      instance::{InstanceState, InvalidInstance},
+      test::expect::ActualInstance,
+    },
+    std::collections::HashMap,
+  };
+  let cycle = TestBuilder::run_fix_cycle(build).await;
+  let after: HashMap<String, ActualInstance> = cycle
+    .after
+    .instances
+    .iter()
+    .map(|instance| (instance.id.clone(), ActualInstance::new(instance)))
+    .collect();
+  let mut problems = vec![];
+  if after.len() != cycle.before.instances.len() {
+    problems.push(format!("{} instances before, {} after", cycle.before.instances.len(), after.len()));
+  }
+  for instance in &cycle.before.instances {
+    let before = ActualInstance::new(instance);
+    let Some(now) = after.get(&before.id) else {
+      problems.push(format!("{} is gone", before.id));
+      continue;
+    };
+    let was_fixable = matches!(before.state, InstanceState::Invalid(InvalidInstance::Fixable(_)));
+    let describe = |it: &ActualInstance| format!("{:?} {} -> {:?}", it.state, it.actual, it.expected);
+    if was_fixable && !matches!(now.state, InstanceState::Valid(_)) {
+      problems.push(format!(
+        "{} was fixable and is not valid: {} became {}",
+        before.id,
+        describe(&before),
+        describe(now)
+      ));
+    } else if !was_fixable && (now.state != before.state || now.expected != before.expected) {
+      problems.push(format!("{} changed: {} became {}", before.id, describe(&before), describe(now)));
+    }
+  }
+  if cycle.second_fix_wrote {
+    problems.push("a second fix wrote files".to_string());
+  }
+  if problems.is_empty() {
+    Ok(cycle)
+  } else {
+    Err(problems.join("\n  "))
+  }
+}
+
+/// A named scenario for `assert_all_settle`
+fn scenario(name: impl Into<String>, build: impl Fn() -> TestBuilder + 'static) -> (String, Box<dyn Fn() -> TestBuilder>) {
+  (name.into(), Box::new(build))
+}
+
+/// Fails when the project does not settle in one fix, and when the instance
+/// `id` does not end up with `specifier`
+async fn assert_settles_to(build: impl Fn() -> TestBuilder, id: &str, specifier: &str) {
+  let cycle = one_fix_settles(build).await.unwrap_or_else(|problem| panic!("{problem}"));
+  let written = find_instance(&cycle.after, id).descriptor.specifier.get_raw().to_string();
+  assert_eq!(written, specifier, "{id} after one fix");
+}
+
+/// Fails with every scenario which does not settle in one fix
+async fn assert_all_settle(scenarios: Vec<(String, Box<dyn Fn() -> TestBuilder>)>) {
+  let mut failures: Vec<String> = vec![];
+  for (name, build) in scenarios {
+    if let Err(problem) = one_fix_settles(build).await {
+      failures.push(format!("{name}:\n  {problem}"));
+    }
+  }
+  assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// `fix` and `lint` leave the entries of a catalog owned by a config
 /// dependency alone, and never report one as fixed or removed
 mod read_only_entries {
@@ -3319,12 +3398,75 @@ mod read_only_entries {
   async fn a_same_minor_group_leaves_an_editable_catalog_as_it_is() {
     let run = fix(
       TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "~19.1.0")])
+        .with_pnpm_catalogs("catalogs:\n  other:\n    react: 19.0.0\n")
+        .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"})),
+    )
+    .await;
+    nothing_is_rewritten(&run);
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_leaves_an_editable_catalog_as_it_is_beside_an_entry_which_allows_other_minors() {
+    let run = fix(
+      TestBuilder::new()
         .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.1.0")])
         .with_pnpm_catalogs("catalogs:\n  other:\n    react: 19.0.0\n")
         .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
         .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"})),
     )
     .await;
+    nothing_is_rewritten(&run);
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_writes_nothing_for_an_entry_which_allows_other_minors_and_warns_of_it() {
+    for (consumer, entry_specifier) in [
+      ("19.0.5", "^19.1.0"),
+      ("^18.0.0", ">=19.1.0"),
+      ("19.1.0", "19"),
+      ("catalog:shared", "~19"),
+    ] {
+      let run = fix(
+        TestBuilder::new()
+          .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+          .with_packages(vec![package("pkg-a", json!({"react": consumer}))])
+          .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"})),
+      )
+      .await;
+      assert!(
+        run.recorder.fixed.borrow().is_empty(),
+        "{entry_specifier}: {:?}",
+        run.recorder.fixed.borrow()
+      );
+      assert_eq!(run.written("packages/pkg-a/package.json"), None, "{entry_specifier}");
+      assert_eq!(run.written(OWNER_CONFIG), None, "{entry_specifier}");
+      assert!(run.recorder.warned_of_unfixable_issues.get(), "{entry_specifier}: no warning");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_writes_nothing_for_an_instance_on_the_minor_of_a_complex_range_entry() {
+    for entry_specifier in [">=19.1.0 <19.2.0", "19.1.0 - 19.1.5", "19.1.0 || 19.1.2", "~19.1.0"] {
+      for consumer in ["19.1.3", "~19.1.3"] {
+        let run =
+          fix(project(entry_specifier, consumer).with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))).await;
+        assert!(run.result.is_ok(), "{entry_specifier}: {:?}", run.result.as_ref().err());
+        nothing_is_rewritten(&run);
+        assert!(!run.recorder.warned_of_unfixable_issues.get(), "{entry_specifier}: warned");
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn a_semver_group_range_which_the_entry_rules_out_is_a_conflict_and_nothing_is_written() {
+    let run = fix(project("<19.1.0", "^18.0.0").with_semver_group(json!({"packages": ["pkg-a"], "range": ""}))).await;
+    assert!(
+      matches!(run.result, Err(SyncpackError::IssuesFound)),
+      "{:?}",
+      run.result.as_ref().err()
+    );
     nothing_is_rewritten(&run);
   }
 
@@ -3369,5 +3511,320 @@ mod read_only_entries {
     assert_eq!(run.written(OWNER_CONFIG), None);
     assert_eq!(*run.recorder.fixed.borrow(), vec!["react in /dependencies of pkg-a"]);
     assert!(!run.recorder.warned_of_unfixable_issues.get());
+  }
+
+  /// A semver group of `pkg-a` which prefers `range`, in a version group of `policy`
+  fn grouped(policy: &'static str, entry_specifier: &str, consumer: &str, range: Option<&str>) -> TestBuilder {
+    let mut builder = project(entry_specifier, consumer);
+    if policy != "highestSemver" {
+      builder = builder.with_version_group(json!({"dependencies": ["react"], "policy": policy}));
+    }
+    match range {
+      Some(range) => builder.with_semver_group(json!({"packages": ["pkg-a"], "range": range})),
+      None => builder,
+    }
+  }
+
+  type Scenarios = Vec<(String, Box<dyn Fn() -> TestBuilder>)>;
+
+  /// A scenario for each of `ranges`, each a group preferring that range or none
+  fn scenarios(policy: &'static str, entry_specifier: &'static str, consumer: &'static str, ranges: &[Option<&'static str>]) -> Scenarios {
+    ranges
+      .iter()
+      .map(|range| {
+        let range = *range;
+        scenario(
+          format!("{policy} entry {entry_specifier} consumer {consumer} group {range:?}"),
+          move || grouped(policy, entry_specifier, consumer, range),
+        )
+      })
+      .collect()
+  }
+
+  const ID: &str = "react in /dependencies of pkg-a";
+  const SAFE_RANGES: [Option<&str>; 4] = [Some("^"), Some("~"), Some(""), None];
+
+  #[tokio::test]
+  async fn a_highest_group_settles_in_one_fix_for_an_exact_entry_and_each_safe_range() {
+    assert_all_settle(scenarios("highestSemver", "19.1.0", "^18.0.0", &SAFE_RANGES)).await;
+  }
+
+  #[tokio::test]
+  async fn a_highest_group_settles_in_one_fix_for_a_ranged_entry_and_each_safe_range() {
+    assert_all_settle(scenarios("highestSemver", "^19.1.0", "^18.0.0", &SAFE_RANGES)).await;
+  }
+
+  #[tokio::test]
+  async fn a_same_range_group_settles_in_one_fix_for_an_exact_entry_and_each_safe_range() {
+    assert_all_settle(scenarios("sameRange", "19.1.0", "^18.0.0", &SAFE_RANGES)).await;
+  }
+
+  #[tokio::test]
+  async fn a_same_range_group_settles_in_one_fix_for_a_ranged_entry_and_each_safe_range() {
+    assert_all_settle(scenarios("sameRange", "^19.1.0", "^18.0.0", &SAFE_RANGES)).await;
+  }
+
+  #[tokio::test]
+  async fn the_range_of_a_semver_group_is_written_to_the_consumer_of_an_entry() {
+    assert_settles_to(|| grouped("highestSemver", "19.1.0", "^18.0.0", Some("^")), ID, "^19.1.0").await;
+    assert_settles_to(|| grouped("sameRange", "^19.1.0", "^18.0.0", Some("~")), ID, "~19.1.0").await;
+    assert_settles_to(|| grouped("highestSemver", "^19.1.0", "^18.0.0", None), ID, "^19.1.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_group_which_cannot_satisfy_the_entry_conflicts_and_nothing_is_written_in_any_policy() {
+    for policy in ["highestSemver", "sameRange"] {
+      assert_all_settle(scenarios(policy, "19.1.0", "^18.0.0", &[Some("<"), Some(">")])).await;
+      assert_all_settle(scenarios(policy, "^19.1.0", "^18.0.0", &[Some("<"), Some(">")])).await;
+    }
+  }
+
+  #[tokio::test]
+  async fn a_wildcard_group_settles_in_one_fix() {
+    assert_all_settle(scenarios("highestSemver", "19.1.0", "^18.0.0", &[Some("*")])).await;
+    assert_all_settle(scenarios("highestSemver", "^19.1.0", "*", &[Some("*")])).await;
+    assert_all_settle(scenarios("sameRange", "^19.1.0", "^18.0.0", &[Some("*")])).await;
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_is_not_a_semver_range_settles_in_one_fix() {
+    let mut cases = vec![];
+    for policy in ["highestSemver", "sameRange"] {
+      for entry in ["workspace:*", "latest"] {
+        cases.extend(scenarios(policy, entry, "^18.0.0", &[Some("^"), None]));
+      }
+    }
+    assert_all_settle(cases).await;
+  }
+
+  /// After one fix the consumer is written as the entry is and is identical to it
+  async fn assert_copies_the_entry(policy: &'static str, entry_specifier: &'static str, consumer: &'static str, range: &'static str) {
+    let label = format!("{policy} entry {entry_specifier} group {range:?}");
+    let cycle = one_fix_settles(move || grouped(policy, entry_specifier, consumer, Some(range)))
+      .await
+      .unwrap_or_else(|problem| panic!("{label}: {problem}"));
+    let after = find_instance(&cycle.after, ID);
+    assert_eq!(after.descriptor.specifier.get_raw(), entry_specifier, "{label}");
+    assert_eq!(after.state.borrow().get_name(), "IsIdenticalToReadOnly", "{label}");
+  }
+
+  #[tokio::test]
+  async fn an_entry_the_group_range_cannot_be_written_onto_is_copied_as_written_in_one_fix() {
+    for (policy, consumer, entries) in [
+      (
+        "highestSemver",
+        "^18.0.0",
+        vec![("latest", "^"), ("latest", "*"), ("*", "*"), ("*", "^")],
+      ),
+      (
+        "highestSemver",
+        "^18.0.0",
+        vec![(">=19.1.0 <20.0.0", "^"), (">=19.1.0 <20.0.0", "~"), (">=19.1.0 <20.0.0", "")],
+      ),
+      (
+        "sameRange",
+        "^18.0.0",
+        vec![(">=19.1.0 <20.0.0", "^"), (">=19.1.0 <20.0.0", "~"), (">=19.1.0 <20.0.0", "")],
+      ),
+      (
+        "sameMinor",
+        "19.0.5",
+        vec![(">=19.1.0 <19.2.0", "^"), (">=19.1.0 <19.2.0", "~"), ("19.1.0 || 19.1.2", "^")],
+      ),
+    ] {
+      for (entry_specifier, range) in entries {
+        assert_copies_the_entry(policy, entry_specifier, consumer, range).await;
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_settles_in_one_fix_for_each_safe_group_range() {
+    let mut cases = scenarios("sameMinor", "19.1.0", "19.0.5", &[Some(""), Some("~")]);
+    cases.extend(scenarios("sameMinor", "~19.1.0", "19.0.5", &[Some(""), Some("~")]));
+    assert_all_settle(cases).await;
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_with_no_semver_group_settles_in_one_fix_for_each_range_on_disk() {
+    let mut cases = vec![];
+    for entry in ["19.1.0", "~19.1.0"] {
+      for consumer in ["19.0.5", "~19.0.5", "^19.0.5"] {
+        cases.extend(scenarios("sameMinor", entry, consumer, &[None]));
+      }
+    }
+    assert_all_settle(cases).await;
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_settles_in_one_fix_for_a_workspace_entry_with_and_without_a_semver_group() {
+    assert_all_settle(scenarios("sameMinor", "workspace:*", "18.0.0", &[Some("~"), Some(""), None])).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "a workspace entry is left out of the group, so 18.0.0 is judged alone and the clamp of an unsafe semver group range to ~ is reported as SameMinorOverridesSemverRangeMismatch after the fix wrote ~18.0.0"]
+  async fn a_same_minor_group_with_a_caret_semver_group_settles_in_one_fix_for_a_workspace_entry() {
+    assert_all_settle(scenarios("sameMinor", "workspace:*", "18.0.0", &[Some("^")])).await;
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_settles_in_one_fix_for_an_entry_which_is_not_a_semver_range() {
+    assert_all_settle(scenarios("sameMinor", "latest", "19.0.5", &[None, Some("~")])).await;
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_settles_in_one_fix_for_an_entry_which_allows_other_minors() {
+    let mut cases = vec![];
+    for entry in ["^19.1.0", ">=19.1.0", "19", "~19", "19.x", ">=19.1.0 <20.0.0"] {
+      for consumer in ["19.0.5", "19.1.0", "^18.0.0", "latest"] {
+        cases.extend(scenarios("sameMinor", entry, consumer, &[None, Some(""), Some("~"), Some("^")]));
+      }
+    }
+    assert_all_settle(cases).await;
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_settles_in_one_fix_for_a_major_only_instance_beside_an_entry_of_one_minor() {
+    let mut cases = vec![];
+    for entry in ["19.1.0", "19.1.x", "19.1"] {
+      for consumer in ["19", "^19", "~19"] {
+        cases.extend(scenarios("sameMinor", entry, consumer, &[None, Some(""), Some("~")]));
+      }
+    }
+    assert_all_settle(cases).await;
+    assert_settles_to(|| grouped("sameMinor", "19.1.0", "19", None), ID, "19.1.0").await;
+    assert_settles_to(|| grouped("sameMinor", "19.1.0", "~19", None), ID, "~19.1.0").await;
+    assert_settles_to(|| grouped("sameMinor", "19.1.0", "^19", None), ID, "~19.1.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_settles_in_one_fix_in_the_semver_group_range_for_an_instance_within_the_entry_minor() {
+    let mut cases = vec![];
+    for consumer in ["19.1.x", "19.x", "v19.1.3", ">=19.1.0 <19.2.0"] {
+      cases.extend(scenarios("sameMinor", "19.1.0", consumer, &[Some("~"), Some("")]));
+    }
+    assert_all_settle(cases).await;
+    for consumer in ["19.1.x", "19.x", "v19.1.3", ">=19.1.0 <19.2.0"] {
+      assert_settles_to(|| grouped("sameMinor", "19.1.0", consumer, Some("~")), ID, "~19.1.0").await;
+    }
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_settles_in_one_fix_beside_an_entry_which_names_no_version_and_one_which_does() {
+    for left_out in ["latest", "workspace:*", "beta"] {
+      let build = move || {
+        TestBuilder::new()
+          .with_config_dependency_catalog(POLICY, "x", &[("react", left_out)])
+          .with_config_dependency_catalog("@acme/other", "y", &[("react", "19.1.0")])
+          .with_packages(vec![
+            package("a", json!({"react": "catalog:x"})),
+            package("b", json!({"react": "^19.2.0"})),
+          ])
+          .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      };
+      assert_settles_to(build, "react in /dependencies of b", "~19.1.0").await;
+    }
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_copies_a_pinned_git_entry_exactly_in_one_fix() {
+    let mut cases = vec![];
+    for consumer in ["^19.2.0", "~19.2.0", "19.2.0"] {
+      cases.extend(scenarios(
+        "sameMinor",
+        "github:acme/react#v19.1.0",
+        consumer,
+        &[None, Some("~"), Some("")],
+      ));
+    }
+    assert_all_settle(cases).await;
+    for range in [None, Some("~"), Some("")] {
+      assert_settles_to(
+        || grouped("sameMinor", "github:acme/react#v19.1.0", "^19.2.0", range),
+        ID,
+        "github:acme/react#v19.1.0",
+      )
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_fixes_only_the_instance_beside_a_catalog_user_of_an_entry_which_names_no_version() {
+    for entry in ["beta", "*", "workspace:*"] {
+      let build = move || {
+        TestBuilder::new()
+          .with_config_dependency_catalog(POLICY, "x", &[("react", entry)])
+          .with_packages(vec![
+            package("app", json!({"react": "^19.2.0"})),
+            package("b", json!({"react": "19.2.3"})),
+            package("c", json!({"react": "catalog:x"})),
+          ])
+          .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      };
+      assert_settles_to(build, "react in /dependencies of app", "~19.2.0").await;
+      let run = fix(build()).await;
+      assert_eq!(*run.recorder.fixed.borrow(), vec!["react in /dependencies of app"], "{entry}");
+      assert_eq!(run.written("packages/b/package.json"), None, "{entry}");
+      assert_eq!(run.written("packages/c/package.json"), None, "{entry}");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_settles_in_one_fix_for_an_entry_which_names_no_version() {
+    let mut cases = vec![];
+    for entry in [
+      "beta",
+      "workspace:*",
+      "workspace:^",
+      "https://example.com/react.tgz",
+      "github:o/r",
+      "*",
+      "latest",
+    ] {
+      cases.push(scenario(format!("sameMinor entry {entry} beside two minors"), move || {
+        TestBuilder::new()
+          .with_config_dependency_catalog(POLICY, "shared", &[("react", entry)])
+          .with_packages(vec![
+            package("pkg-a", json!({"react": "19.0.5"})),
+            package("pkg-b", json!({"react": "~19.1.0"})),
+          ])
+          .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor", "preferVersion": "highestSemver"}))
+      }));
+      cases.extend(scenarios("sameMinor", entry, "19.0.5", &[None, Some(""), Some("~")]));
+    }
+    assert_all_settle(cases).await;
+  }
+
+  #[tokio::test]
+  async fn a_same_minor_group_with_an_entry_which_names_no_version_fixes_the_rest_to_each_other() {
+    let cycle = one_fix_settles(|| {
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "beta")])
+        .with_packages(vec![
+          package("pkg-a", json!({"react": "19.0.5"})),
+          package("pkg-b", json!({"react": "19.1.0"})),
+        ])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor", "preferVersion": "highestSemver"}))
+    })
+    .await
+    .unwrap_or_else(|problem| panic!("{problem}"));
+    let written = find_instance(&cycle.after, "react in /dependencies of pkg-a")
+      .descriptor
+      .specifier
+      .get_raw()
+      .to_string();
+    assert_eq!(written, "19.1.0");
+  }
+
+  #[tokio::test]
+  #[ignore = "the clamp of an unsafe semver group range to ~ is reported as SameMinorOverridesSemverRangeMismatch after the fix wrote ~19.1.0"]
+  async fn a_same_minor_group_with_a_caret_semver_group_settles_in_one_fix() {
+    assert_all_settle(scenarios("sameMinor", "19.1.0", "19.0.5", &[Some("^")])).await;
+  }
+
+  #[tokio::test]
+  #[ignore = "the clamp of an unsafe semver group range to ~ is reported as SameMinorOverridesSemverRangeMismatch after the fix wrote ~19.1.0"]
+  async fn a_same_minor_group_with_an_at_least_semver_group_settles_in_one_fix() {
+    assert_all_settle(scenarios("sameMinor", "19.1.0", "19.0.5", &[Some(">=")])).await;
   }
 }

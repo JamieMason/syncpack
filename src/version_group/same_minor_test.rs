@@ -2220,7 +2220,7 @@ mod read_only_entries {
     let ctx = project("19.0.5").run().await;
     expect(&ctx).to_have_instances(vec![
       local("pkg-a"),
-      consumer(InstanceState::fixable(DiffersToReadOnly), "react", "pkg-a", "19.0.5", "~19.1.0"),
+      consumer(InstanceState::fixable(DiffersToReadOnlyMinor), "react", "pkg-a", "19.0.5", "19.1.0"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "~19.1.0"),
     ]);
   }
@@ -2283,7 +2283,7 @@ mod read_only_entries {
   #[tokio::test]
   async fn an_editable_catalog_entry_is_not_rewritten_to_match_the_entry() {
     let ctx = TestBuilder::new()
-      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.1.0")])
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "~19.1.0")])
       .with_pnpm_catalogs("catalogs:\n  other:\n    react: 19.0.0\n")
       .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
       .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
@@ -2292,7 +2292,36 @@ mod read_only_entries {
     expect(&ctx).to_have_instances(vec![
       local("pkg-a"),
       consumer(InstanceState::valid(SatisfiesSameMinorGroup), "react", "pkg-a", "19.1.0", "19.1.0"),
-      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.1.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "~19.1.0"),
+      entry(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "pnpm-workspace.yaml",
+        "other",
+        "19.0.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_editable_catalog_entry_is_not_rewritten_beside_an_entry_which_allows_other_minors() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.1.0")])
+      .with_pnpm_catalogs("catalogs:\n  other:\n    react: 19.0.0\n")
+      .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-a", "19.1.0"),
+      entry(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        POLICY,
+        "shared",
+        "^19.1.0",
+      ),
       entry(
         InstanceState::valid(IsCatalogDefinition),
         "react",
@@ -2321,7 +2350,10 @@ mod read_only_entries {
       },
       local("pkg-a"),
       consumer_left_as_is(InstanceState::unfixable(SameMinorMismatch), "ui", "pkg-a", "~1.0.0"),
-      entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "~1.0.0"),
+      ExpectedInstance {
+        expected: Some("1.2.0"),
+        ..entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "~1.0.0")
+      },
     ]);
   }
 
@@ -2343,7 +2375,10 @@ mod read_only_entries {
       },
       local("pkg-b"),
       consumer_left_as_is(InstanceState::suspect(DependsOnStaleReadOnlyEntry), "ui", "pkg-b", "catalog:x"),
-      entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "~1.0.0"),
+      ExpectedInstance {
+        expected: Some("1.2.0"),
+        ..entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "ui", POLICY, "x", "~1.0.0")
+      },
     ]);
   }
 
@@ -2392,8 +2427,93 @@ mod read_only_entries {
     ]);
   }
 
+  /// Entries which name no version, left out like a `link:` entry is
+  const ENTRIES_WHICH_NAME_NO_VERSION: [&str; 9] = [
+    "beta",
+    "https://example.com/react.tgz",
+    "github:o/r",
+    "workspace:*",
+    "workspace:^",
+    "npm:react",
+    "*",
+    "latest",
+    "file:../vendor/react",
+  ];
+
+  fn project_of(entry_specifier: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+  }
+
   #[tokio::test]
-  async fn non_semver_entries_which_mismatch_leave_the_other_instances_unfixable() {
+  async fn an_entry_which_names_no_version_is_left_out_of_the_group() {
+    for entry_specifier in ENTRIES_WHICH_NAME_NO_VERSION {
+      for strict in [false, true] {
+        let ctx = project_of(entry_specifier)
+          .with_strict(strict)
+          .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
+          .run()
+          .await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer(InstanceState::valid(SatisfiesSameMinorGroup), "react", "pkg-a", "19.1.0", "19.1.0"),
+          entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+        ]);
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn the_instances_beside_an_entry_which_names_no_version_are_judged_among_themselves() {
+    for entry_specifier in ENTRIES_WHICH_NAME_NO_VERSION {
+      let ctx = project_of(entry_specifier)
+        .with_packages(vec![
+          package("pkg-a", json!({"react": "19.1.0"})),
+          package("pkg-b", json!({"react": "19.2.0"})),
+        ])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        local("pkg-b"),
+        consumer_left_as_is(InstanceState::unfixable(SameMinorMismatch), "react", "pkg-a", "19.1.0"),
+        consumer_left_as_is(InstanceState::unfixable(SameMinorMismatch), "react", "pkg-b", "19.2.0"),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn the_instances_beside_an_entry_which_names_no_version_are_fixed_to_each_other() {
+    for entry_specifier in ENTRIES_WHICH_NAME_NO_VERSION {
+      let ctx = TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor", "preferVersion": "highestSemver"}))
+        .with_packages(vec![
+          package("pkg-a", json!({"react": "19.1.0"})),
+          package("pkg-b", json!({"react": "19.2.0"})),
+        ])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        local("pkg-b"),
+        consumer(
+          InstanceState::fixable(DiffersToHighestOrLowestSemverMinor),
+          "react",
+          "pkg-a",
+          "19.1.0",
+          "19.2.0",
+        ),
+        consumer(InstanceState::valid(SatisfiesSameMinorGroup), "react", "pkg-b", "19.2.0", "19.2.0"),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn entries_which_name_no_version_and_mismatch_leave_the_other_instances_valid() {
     let ctx = TestBuilder::new()
       .with_config_dependency_catalog(POLICY, "shared", &[("next", "beta")])
       .with_config_dependency_catalog("@acme/other", "extra", &[("next", "canary")])
@@ -2403,24 +2523,41 @@ mod read_only_entries {
       .await;
     expect(&ctx).to_have_instances(vec![
       local("pkg-a"),
-      consumer_left_as_is(InstanceState::unfixable(ReadOnlyMismatch), "next", "pkg-a", "19.1.0"),
+      consumer(InstanceState::valid(SatisfiesSameMinorGroup), "next", "pkg-a", "19.1.0", "19.1.0"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "next", POLICY, "shared", "beta"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "next", "@acme/other", "extra", "canary"),
     ]);
   }
 
   #[tokio::test]
-  async fn a_single_non_semver_entry_is_the_target() {
+  async fn an_entry_which_names_no_version_does_not_mismatch_an_entry_which_does() {
     let ctx = TestBuilder::new()
       .with_config_dependency_catalog(POLICY, "shared", &[("next", "beta")])
-      .with_packages(vec![package("pkg-a", json!({"next": "19.1.0"}))])
+      .with_config_dependency_catalog("@acme/other", "extra", &[("next", "~19.1.0")])
+      .with_packages(vec![package("pkg-a", json!({"next": "19.0.5"}))])
       .with_version_group(json!({"dependencies": ["next"], "policy": "sameMinor"}))
       .run()
       .await;
     expect(&ctx).to_have_instances(vec![
       local("pkg-a"),
-      consumer(InstanceState::fixable(DiffersToReadOnly), "next", "pkg-a", "19.1.0", "beta"),
+      consumer(InstanceState::fixable(DiffersToReadOnlyMinor), "next", "pkg-a", "19.0.5", "19.1.0"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "next", POLICY, "shared", "beta"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "next", "@acme/other", "extra", "~19.1.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_names_no_version_leaves_a_catalog_user_of_it_as_it_is() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "tags", &[("next", "beta")])
+      .with_packages(vec![package("pkg-a", json!({"next": "catalog:tags"}))])
+      .with_version_group(json!({"dependencies": ["next"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::valid(IsCatalog), "next", "pkg-a", "catalog:tags", "catalog:tags"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "next", POLICY, "tags", "beta"),
     ]);
   }
 
@@ -2646,5 +2783,1062 @@ mod read_only_entries {
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "^19.0.0"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "pol2", "^19.1.0"),
     ]);
+  }
+
+  /// Entries which allow a version of more than one MAJOR.MINOR
+  const ENTRIES_WHICH_ALLOW_OTHER_MINORS: [&str; 11] = [
+    "^19.1.0",
+    ">=19.1.0",
+    ">19.1.0",
+    "<19.1.0",
+    "<=19.1.0",
+    "19",
+    "~19",
+    "^19",
+    "19.x",
+    "19.1.0 || 19.2.0",
+    ">=19.1.0 <20.0.0",
+  ];
+
+  #[tokio::test]
+  async fn an_entry_which_allows_other_minors_blocks_the_entry_and_a_direct_instance() {
+    for entry_specifier in ENTRIES_WHICH_ALLOW_OTHER_MINORS {
+      let ctx = project_of(entry_specifier)
+        .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-a", "19.1.0"),
+        entry(
+          InstanceState::unfixable(SameMinorBlockedByReadOnly),
+          "react",
+          POLICY,
+          "shared",
+          entry_specifier,
+        ),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_allows_other_minors_blocks_a_direct_instance_of_another_major_and_one_at_another_minor() {
+    for consumer_specifier in ["^18.0.0", "19.0.5", "~19.2.0", "latest"] {
+      let ctx = project_of("^19.1.0")
+        .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(
+          InstanceState::unfixable(SameMinorBlockedByReadOnly),
+          "react",
+          "pkg-a",
+          consumer_specifier,
+        ),
+        entry(
+          InstanceState::unfixable(SameMinorBlockedByReadOnly),
+          "react",
+          POLICY,
+          "shared",
+          "^19.1.0",
+        ),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn an_instance_identical_to_an_entry_which_allows_other_minors_is_blocked_not_identical() {
+    let ctx = project_of("^19.1.0")
+      .with_packages(vec![package("pkg-a", json!({"react": "^19.1.0"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-a", "^19.1.0"),
+      entry(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        POLICY,
+        "shared",
+        "^19.1.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_allows_other_minors_blocks_a_catalog_user_of_it() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "react19", &[("react", "^19.1.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "catalog:react19"}))])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        "pkg-a",
+        "catalog:react19",
+      ),
+      entry(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        POLICY,
+        "react19",
+        "^19.1.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_allows_other_minors_blocks_a_direct_instance_beside_a_catalog_user_of_it() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "^19.1.0")])
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:pol"})),
+        package("pkg-b", json!({"react": "19.0.5"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer_left_as_is(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        "pkg-a",
+        "catalog:pol",
+      ),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-b", "19.0.5"),
+      entry(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        POLICY,
+        "pol",
+        "^19.1.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_semver_group_makes_no_difference_to_an_entry_which_allows_other_minors() {
+    for range in ["", "~", "^", ">=", "*"] {
+      let ctx = project_of("^19.1.0")
+        .with_packages(vec![package("pkg-a", json!({"react": "19.0.5"}))])
+        .with_semver_group(json!({"packages": ["pkg-a"], "range": range}))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-a", "19.0.5"),
+        entry(
+          InstanceState::unfixable(SameMinorBlockedByReadOnly),
+          "react",
+          POLICY,
+          "shared",
+          "^19.1.0",
+        ),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn entries_which_mismatch_are_reported_as_a_mismatch_even_when_they_allow_other_minors() {
+    let ctx = project_of("^19.1.0")
+      .with_config_dependency_catalog("@acme/other", "extra", &[("react", "^19.2.0")])
+      .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(ReadOnlyMismatch), "react", "pkg-a", "19.1.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.1.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "extra", "^19.2.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_allows_other_minors_beside_several_catalogs_is_left_to_the_catalogs() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "^19.1.0")])
+      .with_pnpm_catalogs("catalogs:\n  mine:\n    react: ~19.1.0\n")
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:pol"})),
+        package("pkg-b", json!({"react": "catalog:mine"})),
+        package("pkg-c", json!({"react": "19.0.5"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      local("pkg-c"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-a", "catalog:pol", "catalog:pol"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-b", "catalog:mine", "catalog:mine"),
+      consumer_left_as_is(
+        InstanceState::unfixable(DiffersToCatalogAndCatalogsDisagree),
+        "react",
+        "pkg-c",
+        "19.0.5",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "^19.1.0"),
+      entry(
+        InstanceState::valid(IsCatalogDefinition),
+        "react",
+        "pnpm-workspace.yaml",
+        "mine",
+        "~19.1.0",
+      ),
+    ]);
+  }
+
+  /// The local version matches the entry, so the entry does not differ to it
+  #[tokio::test]
+  async fn an_entry_which_allows_other_minors_blocks_a_local_package_too() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "x", &[("ui", "^1.0.0")])
+      .with_packages(vec![
+        json!({"name": "ui", "version": "1.0.0"}),
+        package("pkg-a", json!({"ui": "~1.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["ui"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        ..local_at("ui", "1.0.0")
+      },
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "ui", "pkg-a", "~1.0.0"),
+      entry(InstanceState::unfixable(SameMinorBlockedByReadOnly), "ui", POLICY, "x", "^1.0.0"),
+    ]);
+  }
+
+  /// Entries which allow one MAJOR.MINOR, each with the `~` or exact version
+  /// at its floor
+  #[tokio::test]
+  async fn an_entry_which_allows_one_minor_is_the_target_without_padding_its_version() {
+    for entry_specifier in ["19.1", "~19.1"] {
+      for (consumer_specifier, range, expected) in [
+        ("19.0.5", None, "19.1.0"),
+        ("~19.0.5", None, "~19.1.0"),
+        ("^19.0.5", None, "~19.1.0"),
+        ("19.0.5", Some("~"), "~19.1.0"),
+        ("19.0.5", Some(""), "19.1.0"),
+        ("19.0.5", Some("^"), "~19.1.0"),
+      ] {
+        let mut builder = project_of(entry_specifier).with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))]);
+        if let Some(range) = range {
+          builder = builder.with_semver_group(json!({"packages": ["pkg-a"], "range": range}));
+        }
+        let ctx = builder.run().await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer(
+            InstanceState::fixable(DiffersToReadOnlyMinor),
+            "react",
+            "pkg-a",
+            consumer_specifier,
+            expected,
+          ),
+          entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+        ]);
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn an_instance_at_the_minor_of_a_shorthand_entry_is_left_to_the_same_minor_policy() {
+    for entry_specifier in ["19.1", "~19.1"] {
+      let ctx = project_of(entry_specifier)
+        .with_packages(vec![package("pkg-a", json!({"react": "19.1.7"}))])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(InstanceState::valid(SatisfiesSameMinorGroup), "react", "pkg-a", "19.1.7", "19.1.7"),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_allows_one_minor_by_a_complex_range_is_copied_as_written() {
+    for entry_specifier in [">=19.1.0 <19.2.0", "19.1.0 || 19.1.2", ">=19.1.0 <19.1.5"] {
+      let ctx = project_of(entry_specifier)
+        .with_packages(vec![package("pkg-a", json!({"react": "19.0.5"}))])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(
+          InstanceState::fixable(DiffersToReadOnlyMinor),
+          "react",
+          "pkg-a",
+          "19.0.5",
+          entry_specifier,
+        ),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+      ]);
+    }
+  }
+
+  /// Shorthands of one minor, like `19.1` and `19.1.0`, as opposed to complex ranges
+  const SHORTHANDS_OF_ONE_MINOR: [(&str, &str, &str); 4] = [
+    ("19.1.x", "19.0.5", "19.1.7"),
+    ("19.1.*", "19.0.5", "19.1.7"),
+    ("v19.1.0", "19.0.5", "19.1.7"),
+    ("0.1.x", "0.0.5", "0.1.7"),
+  ];
+
+  #[tokio::test]
+  async fn a_shorthand_entry_of_one_minor_leaves_an_instance_at_that_minor_alone() {
+    for (entry_specifier, _, at_minor) in SHORTHANDS_OF_ONE_MINOR {
+      let ctx = project_of(entry_specifier)
+        .with_packages(vec![package("pkg-a", json!({"react": at_minor}))])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(InstanceState::valid(SatisfiesSameMinorGroup), "react", "pkg-a", at_minor, at_minor),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn a_shorthand_entry_of_one_minor_is_the_target_at_its_floor_in_the_range_of_the_instance() {
+    for (entry_specifier, other_minor, _) in SHORTHANDS_OF_ONE_MINOR {
+      let floor: &'static str = if entry_specifier.starts_with('0') { "0.1.0" } else { "19.1.0" };
+      let tilde: &'static str = if entry_specifier.starts_with('0') { "~0.1.0" } else { "~19.1.0" };
+      for (consumer_specifier, range, expected) in [
+        (other_minor, None, floor),
+        (other_minor, Some(""), floor),
+        (other_minor, Some("~"), tilde),
+        (other_minor, Some("^"), tilde),
+      ] {
+        let mut builder = project_of(entry_specifier).with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))]);
+        if let Some(range) = range {
+          builder = builder.with_semver_group(json!({"packages": ["pkg-a"], "range": range}));
+        }
+        let ctx = builder.run().await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer(
+            InstanceState::fixable(DiffersToReadOnlyMinor),
+            "react",
+            "pkg-a",
+            consumer_specifier,
+            expected,
+          ),
+          entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+        ]);
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn a_shorthand_entry_of_one_minor_pulls_a_range_of_a_higher_minor_down_to_its_floor() {
+    for entry_specifier in ["19.1.x", "19.1.*", "v19.1.0"] {
+      for (range, expected) in [(Some(""), "19.1.0"), (None, "~19.1.0")] {
+        let mut builder = project_of(entry_specifier).with_packages(vec![package("pkg-a", json!({"react": "^19.2.0"}))]);
+        if let Some(range) = range {
+          builder = builder.with_semver_group(json!({"packages": ["pkg-a"], "range": range}));
+        }
+        let ctx = builder.run().await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer(
+            InstanceState::fixable(DiffersToReadOnlyMinor),
+            "react",
+            "pkg-a",
+            "^19.2.0",
+            expected,
+          ),
+          entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+        ]);
+      }
+    }
+  }
+
+  /// Like an entry of `19.1` or `~19.1`, an entry of one minor is never
+  /// written across majors
+  #[tokio::test]
+  async fn an_entry_which_allows_one_minor_by_any_spelling_is_not_written_across_majors() {
+    for entry_specifier in [
+      ">=19.1.0 <19.2.0",
+      "19.1.0 - 19.1.9",
+      "19.1.x",
+      "19.1.*",
+      "v19.1.0",
+      ">=19.1.0 <19.1.5",
+      "19.1.0 || 19.1.2",
+    ] {
+      for consumer_specifier in ["^18.0.0", "0.1.5"] {
+        let ctx = project_of(entry_specifier)
+          .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+          .run()
+          .await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer_left_as_is(
+            InstanceState::unfixable(SameMinorHasMajorMismatch),
+            "react",
+            "pkg-a",
+            consumer_specifier,
+          ),
+          entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+        ]);
+      }
+    }
+  }
+
+  /// `beta` names no version, so the entry and the users of it are left out
+  /// and the other instances are judged among themselves
+  #[tokio::test]
+  async fn a_catalog_user_of_an_entry_which_names_no_version_does_not_drag_the_other_instances_in() {
+    for entry_specifier in ["beta", "*", "workspace:*"] {
+      let ctx = project_of(entry_specifier)
+        .with_packages(vec![
+          package("app", json!({"react": "^19.2.0"})),
+          package("b", json!({"react": "19.2.3"})),
+          package("c", json!({"react": "catalog:shared"})),
+        ])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local("b"),
+        local("c"),
+        consumer(
+          InstanceState::fixable(SameMinorOverridesSemverRange),
+          "react",
+          "app",
+          "^19.2.0",
+          "~19.2.0",
+        ),
+        consumer(InstanceState::valid(SatisfiesSameMinorGroup), "react", "b", "19.2.3", "19.2.3"),
+        consumer(InstanceState::valid(IsCatalog), "react", "c", "catalog:shared", "catalog:shared"),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+      ]);
+    }
+  }
+
+  #[tokio::test]
+  async fn a_zero_major_caret_entry_is_the_target_of_an_instance_at_another_minor() {
+    let ctx = project_of("^0.1.0")
+      .with_packages(vec![package("pkg-a", json!({"react": "0.0.5"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(InstanceState::fixable(DiffersToReadOnlyMinor), "react", "pkg-a", "0.0.5", "0.1.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^0.1.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_prerelease_entry_is_the_target_of_an_instance_at_another_minor() {
+    let ctx = project_of("19.1.0-rc.1")
+      .with_packages(vec![package("pkg-a", json!({"react": "19.0.5"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        "react",
+        "pkg-a",
+        "19.0.5",
+        "19.1.0-rc.1",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "19.1.0-rc.1"),
+    ]);
+  }
+
+  /// Dropping `npm:` would install a different package
+  #[tokio::test]
+  async fn a_pinned_alias_entry_is_copied_in_the_form_it_is_written() {
+    let ctx = project_of("npm:react@19.1.0")
+      .with_packages(vec![package("pkg-a", json!({"react": "19.0.5"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        "react",
+        "pkg-a",
+        "19.0.5",
+        "npm:react@19.1.0",
+      ),
+      entry(
+        InstanceState::valid(IsReadOnlyAndValid),
+        "react",
+        POLICY,
+        "shared",
+        "npm:react@19.1.0",
+      ),
+    ]);
+  }
+
+  /// Dropping the git source would install a different package
+  #[tokio::test]
+  async fn a_pinned_git_entry_is_copied_in_the_form_it_is_written() {
+    let ctx = project_of("github:o/r#v19.1.0")
+      .with_packages(vec![package("pkg-a", json!({"react": "19.0.5"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        "react",
+        "pkg-a",
+        "19.0.5",
+        "github:o/r#v19.1.0",
+      ),
+      entry(
+        InstanceState::valid(IsReadOnlyAndValid),
+        "react",
+        POLICY,
+        "shared",
+        "github:o/r#v19.1.0",
+      ),
+    ]);
+  }
+
+  /// Wherever the entry is written, a major-only instance is rewritten to a
+  /// full version at the entry's MAJOR.MINOR in the range it keeps
+  #[tokio::test]
+  async fn a_major_only_instance_is_fixed_to_the_floor_of_a_one_minor_entry() {
+    for entry_specifier in ["19.1.0", "19.1.x", "19.1"] {
+      for (consumer_specifier, expected) in [("19", "19.1.0"), ("^19", "~19.1.0"), ("~19", "~19.1.0")] {
+        let ctx = project_of(entry_specifier)
+          .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+          .run()
+          .await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer(
+            InstanceState::fixable(DiffersToReadOnlyMinor),
+            "react",
+            "pkg-a",
+            consumer_specifier,
+            expected,
+          ),
+          entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+        ]);
+      }
+    }
+  }
+
+  /// A `~` group range wins over what is on disk, so lint expects what fix writes
+  #[tokio::test]
+  async fn an_instance_within_the_entry_minor_is_expected_in_the_range_of_its_semver_group() {
+    for consumer_specifier in ["19.1.x", "19.x", "v19.1.3", ">=19.1.0 <19.2.0"] {
+      let ctx = project_of("19.1.0")
+        .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+        .with_semver_group(json!({"packages": ["pkg-a"], "range": "~"}))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(
+          InstanceState::fixable(DiffersToReadOnlyMinor),
+          "react",
+          "pkg-a",
+          consumer_specifier,
+          "~19.1.0",
+        ),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "19.1.0"),
+      ]);
+    }
+  }
+
+  /// `latest` names no version, so it and its `catalog:` users decide nothing
+  #[tokio::test]
+  async fn an_entry_which_names_no_version_and_its_catalog_user_do_not_decide_beside_another_entry() {
+    for left_out in ["latest", "workspace:*", "beta"] {
+      let ctx = TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "x", &[("react", left_out)])
+        .with_config_dependency_catalog("@acme/other", "y", &[("react", "19.1.0")])
+        .with_packages(vec![
+          package("a", json!({"react": "catalog:x"})),
+          package("b", json!({"react": "^19.2.0"})),
+        ])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("a"),
+        local("b"),
+        consumer(InstanceState::valid(IsCatalog), "react", "a", "catalog:x", "catalog:x"),
+        consumer(InstanceState::fixable(DiffersToReadOnlyMinor), "react", "b", "^19.2.0", "~19.1.0"),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "x", left_out),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "y", "19.1.0"),
+      ]);
+    }
+  }
+
+  /// The entry is the one thing to change, in the config dependency; the
+  /// local package and the consumer are held back by it
+  #[tokio::test]
+  async fn a_blocking_entry_which_differs_to_a_local_package_is_expected_to_be_its_version() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "x", &[("react", "^19.1.0")])
+      .with_packages(vec![
+        json!({"name": "react", "version": "20.0.0"}),
+        package("pkg-a", json!({"react": "^19.2.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        ..local_at("react", "20.0.0")
+      },
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-a", "^19.2.0"),
+      ExpectedInstance {
+        expected: Some("20.0.0"),
+        ..entry(InstanceState::unfixable(ReadOnlyDiffersToLocal), "react", POLICY, "x", "^19.1.0")
+      },
+    ]);
+  }
+
+  /// A read-only entry is judged by its minor, whichever way it is written
+  #[tokio::test]
+  async fn an_instance_on_the_minor_of_a_complex_range_entry_satisfies_the_group() {
+    for entry_specifier in [">=19.1.0 <19.2.0", "19.1.0 - 19.1.5", "19.1.0 || 19.1.2", "~19.1.0"] {
+      for consumer_specifier in ["19.1.3", "~19.1.3"] {
+        let ctx = project_of(entry_specifier)
+          .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+          .run()
+          .await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer(
+            InstanceState::valid(SatisfiesSameMinorGroup),
+            "react",
+            "pkg-a",
+            consumer_specifier,
+            consumer_specifier,
+          ),
+          entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
+        ]);
+      }
+    }
+  }
+
+  /// `left_out` names no version, so it is left out of the group and the
+  /// entries and users of it stay as they are, with or without a local package
+  #[tokio::test]
+  async fn an_entry_left_out_of_the_group_is_not_compared_to_a_local_package() {
+    for left_out in ["latest", "github:acme/react", "*", "beta", "workspace:*"] {
+      for local_version in ["19.1.0", "20.0.0"] {
+        let ctx = project_of(left_out)
+          .with_packages(vec![
+            json!({"name": "react", "version": local_version}),
+            package("pkg-a", json!({"react": "catalog:shared"})),
+          ])
+          .run()
+          .await;
+        expect(&ctx).to_have_instances(vec![
+          ExpectedInstance {
+            state: InstanceState::valid(SatisfiesSameMinorGroup),
+            ..local_at("react", local_version)
+          },
+          local("pkg-a"),
+          consumer(
+            InstanceState::valid(IsCatalog),
+            "react",
+            "pkg-a",
+            "catalog:shared",
+            "catalog:shared",
+          ),
+          entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", left_out),
+        ]);
+      }
+    }
+  }
+
+  /// A range which allows a prerelease of the next minor reaches beyond one minor
+  #[tokio::test]
+  async fn an_entry_which_allows_a_prerelease_of_the_next_minor_blocks_the_group() {
+    let ctx = project_of(">=19.1.0 <=19.2.0-rc.1")
+      .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-a", "19.1.0"),
+      entry(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        POLICY,
+        "shared",
+        ">=19.1.0 <=19.2.0-rc.1",
+      ),
+    ]);
+  }
+
+  /// Every `||` alternative of an entry must stay on one minor, and on the same one
+  #[tokio::test]
+  async fn an_entry_with_alternatives_on_different_minors_blocks_the_group() {
+    let ctx = project_of("19.1.0 || 20.1.0")
+      .with_packages(vec![package("pkg-a", json!({"react": "19.1.0"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-a", "19.1.0"),
+      entry(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        POLICY,
+        "shared",
+        "19.1.0 || 20.1.0",
+      ),
+    ]);
+  }
+
+  /// A blocked group does not drag a left-out entry into it, though its users are held back like the rest
+  #[tokio::test]
+  async fn a_left_out_entry_beside_a_blocking_entry_stays_valid() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "x", &[("react", "^19.1.0")])
+      .with_config_dependency_catalog("@acme/other", "y", &[("react", "latest")])
+      .with_packages(vec![
+        package("a", json!({"react": "catalog:y"})),
+        package("c", json!({"react": "19.1.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("a"),
+      local("c"),
+      consumer(InstanceState::valid(IsCatalog), "react", "a", "catalog:y", "catalog:y"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "c", "19.1.0"),
+      entry(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        POLICY,
+        "x",
+        "^19.1.0",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "y", "latest"),
+    ]);
+  }
+
+  /// Dropping the git source would install a different package, and a range
+  /// would turn the pinned tag into a tag range
+  #[tokio::test]
+  async fn a_pinned_git_entry_is_copied_exactly_whatever_range_the_instance_or_its_group_has() {
+    for (consumer_specifier, range) in [("^19.2.0", None), ("~19.2.0", None), ("19.2.0", Some("~")), ("^19.2.0", Some("~"))] {
+      let mut builder = project_of("github:acme/react#v19.1.0").with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))]);
+      if let Some(range) = range {
+        builder = builder.with_semver_group(json!({"packages": ["pkg-a"], "range": range}));
+      }
+      let ctx = builder.run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(
+          InstanceState::fixable(DiffersToReadOnlyMinor),
+          "react",
+          "pkg-a",
+          consumer_specifier,
+          "github:acme/react#v19.1.0",
+        ),
+        entry(
+          InstanceState::valid(IsReadOnlyAndValid),
+          "react",
+          POLICY,
+          "shared",
+          "github:acme/react#v19.1.0",
+        ),
+      ]);
+    }
+  }
+
+  /// An alias keeps following the range priority, with the `npm:` name kept
+  #[tokio::test]
+  async fn a_pinned_alias_entry_is_copied_in_the_range_priority_of_the_instance() {
+    let ctx = project_of("npm:preact@19.1.0")
+      .with_packages(vec![package("pkg-a", json!({"react": "^19.2.0"}))])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer(
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        "react",
+        "pkg-a",
+        "^19.2.0",
+        "npm:preact@~19.1.0",
+      ),
+      entry(
+        InstanceState::valid(IsReadOnlyAndValid),
+        "react",
+        POLICY,
+        "shared",
+        "npm:preact@19.1.0",
+      ),
+    ]);
+  }
+
+  mod range_of_the_expected_specifier {
+    use super::*;
+
+    fn valid_entry(specifier: &'static str) -> ExpectedInstance {
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", specifier)
+    }
+
+    /// `pkg-a` is on another minor than the entry, `consumer_specifier` in
+    /// a semver group which prefers `range` when there is one
+    fn project(entry_specifier: &str, consumer_specifier: &str, range: Option<&str>) -> TestBuilder {
+      let builder = TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", entry_specifier)])
+        .with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}));
+      match range {
+        Some(range) => builder.with_semver_group(json!({"packages": ["pkg-a"], "range": range})),
+        None => builder,
+      }
+    }
+
+    async fn is_expected_as(entry_specifier: &'static str, consumer_specifier: &'static str, range: Option<&str>, expected: &'static str) {
+      let ctx = project(entry_specifier, consumer_specifier, range).run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(
+          InstanceState::fixable(DiffersToReadOnlyMinor),
+          "react",
+          "pkg-a",
+          consumer_specifier,
+          expected,
+        ),
+        valid_entry(entry_specifier),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn an_exact_group_expects_the_entry_version_exactly() {
+      is_expected_as("~19.1.0", "19.0.5", Some(""), "19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_tilde_group_expects_the_entry_version_with_a_tilde() {
+      is_expected_as("19.1.0", "19.0.5", Some("~"), "~19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_caret_group_is_unsafe_so_a_tilde_is_expected() {
+      is_expected_as("19.1.0", "19.0.5", Some("^"), "~19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_gte_group_is_unsafe_so_a_tilde_is_expected() {
+      is_expected_as("19.1.0", "19.0.5", Some(">="), "~19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn with_no_group_an_exact_instance_stays_exact() {
+      is_expected_as("~19.1.0", "19.0.5", None, "19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn with_no_group_a_tilde_instance_stays_tilde() {
+      is_expected_as("19.1.0", "~19.0.5", None, "~19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn with_no_group_a_caret_instance_is_unsafe_so_a_tilde_is_expected() {
+      is_expected_as("19.1.0", "^19.0.5", None, "~19.1.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_complex_entry_which_a_group_range_cannot_be_written_onto_is_expected_as_written() {
+      for entry_specifier in [">=19.1.0 <19.2.0", "19.1.0 || 19.1.2"] {
+        for consumer_specifier in ["19.0.5", "^19.0.5"] {
+          is_expected_as(entry_specifier, consumer_specifier, Some("^"), entry_specifier).await;
+        }
+      }
+    }
+
+    #[tokio::test]
+    async fn an_instance_identical_to_an_entry_the_group_range_cannot_be_written_onto_is_identical() {
+      for entry_specifier in [">=19.1.0 <19.2.0", "19.1.0 || 19.1.2"] {
+        let ctx = project(entry_specifier, entry_specifier, Some("^")).run().await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer(
+            InstanceState::valid(IsIdenticalToReadOnly),
+            "react",
+            "pkg-a",
+            entry_specifier,
+            entry_specifier,
+          ),
+          valid_entry(entry_specifier),
+        ]);
+      }
+    }
+
+    #[tokio::test]
+    async fn a_workspace_entry_is_left_out_so_the_semver_group_applies_to_the_instance_alone() {
+      let ctx = project("workspace:*", "18.0.0", Some("~")).run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer(InstanceState::fixable(SemverRangeMismatch), "react", "pkg-a", "18.0.0", "~18.0.0"),
+        valid_entry("workspace:*"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn with_no_group_an_entry_which_names_no_version_leaves_the_instance_as_it_is() {
+      for entry_specifier in ["beta", "workspace:*"] {
+        let ctx = project(entry_specifier, "19.1.0", None).run().await;
+        expect(&ctx).to_have_instances(vec![
+          local("pkg-a"),
+          consumer(InstanceState::valid(SatisfiesSameMinorGroup), "react", "pkg-a", "19.1.0", "19.1.0"),
+          valid_entry(entry_specifier),
+        ]);
+      }
+    }
+  }
+}
+
+/// Whether every version a specifier allows is on one MAJOR.MINOR
+mod allows_only_one_minor {
+  use {super::super::allows_only_one_minor, crate::specifier::Specifier};
+
+  fn answers(specifiers: &[&str], expected: bool) {
+    let wrong: Vec<&&str> = specifiers
+      .iter()
+      .filter(|specifier| allows_only_one_minor(&Specifier::new(specifier)) != expected)
+      .collect();
+    assert!(wrong.is_empty(), "expected {expected} for {wrong:?}");
+  }
+
+  #[test]
+  fn an_exact_version_does() {
+    answers(&["19.1.0", "19.1.7", "0.1.0", "0.0.1"], true);
+  }
+
+  #[test]
+  fn a_tilde_range_to_the_patch_does() {
+    answers(&["~19.1.0", "~19.1.5", "~0.1.0"], true);
+  }
+
+  #[test]
+  fn a_range_of_a_minor_does() {
+    answers(&["19.1", "~19.1", "19.1.x", "0.1"], true);
+  }
+
+  #[test]
+  fn a_prerelease_does() {
+    answers(&["19.1.0-rc.1", "~19.1.0-rc.1"], true);
+  }
+
+  #[test]
+  fn a_caret_range_of_a_zero_major_does() {
+    answers(&["^0.1.0", "^0.1.5", "^0.0.1", "^0.0.0", "^0.0", "^0.1", "~0.0"], true);
+  }
+
+  #[test]
+  fn a_range_bounded_inside_one_minor_does() {
+    answers(
+      &[
+        ">=19.1.0 <19.2.0",
+        ">=19.1.0 <19.1.5",
+        ">=19.1.5 <19.2.0",
+        ">19.1.0 <19.2.0",
+        ">=19.1.0 <=19.1.9",
+      ],
+      true,
+    );
+  }
+
+  #[test]
+  fn the_order_of_the_bounds_makes_no_difference() {
+    answers(&["<19.2.0 >=19.1.0", "<19.1.5 >=19.1.0", "<19.2.0 >=19.1.5"], true);
+    answers(&["<20.0.0 >=19.1.0", "<19.2.0 >19.0.9", "<19.3.0 >=19.1.0"], false);
+  }
+
+  #[test]
+  fn a_union_inside_one_minor_does() {
+    answers(
+      &["19.1.0 || 19.1.2", "~19.1.0 || 19.1.9", ">=19.1.0 <19.1.5 || >=19.1.7 <19.2.0"],
+      true,
+    );
+  }
+
+  #[test]
+  fn a_range_which_reaches_another_minor_does_not() {
+    answers(
+      &[
+        "^19.1.0",
+        "^19.1.5",
+        ">=19.1.0",
+        ">19.1.0",
+        "<19.1.0",
+        "<=19.1.0",
+        ">=19.1.0 <20.0.0",
+        ">19.0.9 <19.2.0",
+        ">=19.0.0 <19.2.0",
+        "^1.0.0",
+      ],
+      false,
+    );
+  }
+
+  #[test]
+  fn a_range_of_a_major_does_not() {
+    answers(&["19", "~19", "^19", "19.x", "19.*", "~0", "^0", "0", "0.x"], false);
+  }
+
+  #[test]
+  fn a_union_which_spans_minors_does_not() {
+    answers(
+      &[
+        "19.1.0 || 19.2.0",
+        "~19.1.0 || ~19.2.0",
+        ">=19.1.0 <19.2.0 || >=19.2.0 <19.3.0",
+        "^18.0.0 || ~19.1.0",
+      ],
+      false,
+    );
+  }
+
+  #[test]
+  fn a_shorthand_range_which_reaches_the_next_minor_does_not() {
+    answers(&["^19.1", ">=19.1", "~0.1 || ~0.2"], false);
+  }
+
+  #[test]
+  fn a_specifier_which_is_not_a_version_does_not() {
+    answers(
+      &[
+        "latest",
+        "*",
+        "workspace:*",
+        "workspace:^",
+        "beta",
+        "https://example.com/react.tgz",
+        "github:o/r",
+        "link:../x",
+        "file:../x",
+        "catalog:",
+        "catalog:react19",
+      ],
+      false,
+    );
   }
 }

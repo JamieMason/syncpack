@@ -1,0 +1,24 @@
+---
+title: SameMinorBlockedByReadOnly
+status: unfixable
+description: A read-only entry in a same-minor version group allows versions outside one MAJOR.MINOR
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ A catalog owned by a config dependency defines this dependency in its group
+- ✘ That read-only entry allows versions of more than one MAJOR.MINOR, such as `^19.1.0`, `>=19.1.0` or `~19`
+- ? Syncpack cannot change it, so the group cannot be held to a single MAJOR.MINOR
+
+Every instance in the group gets this status: the entry, direct instances, a local package and `catalog:` users. The one exception is the blocking entry itself when its version also differs from the local package's, such as `^19.1.0` beside a local `20.0.0`. That entry is [ReadOnlyDiffersToLocal](STATUS_READ_ONLY_DIFFERS_TO_LOCAL) instead, with the local package's exact version as its expected version, and every other instance keeps this status. An entry which is a range over the local package's version, such as `^20.0.0` beside `20.0.0`, does not differ, so it keeps this status. Nothing is written and semver groups make no difference. Editable catalog definitions are not affected.
+
+## How to resolve it
+
+Either publish the config dependency with an entry on one MAJOR.MINOR, such as `~19.1.0` or `19.1.0` (the local package's exact version fixes both this and ReadOnlyDiffersToLocal), or move the dependency out of the Same Minor group.
+
+## Severity
+
+<SeverityUnfixable />

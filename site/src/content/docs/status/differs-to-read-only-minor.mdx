@@ -1,0 +1,37 @@
+---
+title: DiffersToReadOnlyMinor
+status: fixable
+description: Same-minor dependency version differs from the MAJOR.MINOR of the entry of a catalog owned by a config dependency
+---
+
+import SeverityTable from "@partials/severity/table-fixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ A catalog owned by a config dependency defines this dependency in its group, with an entry which allows only one MAJOR.MINOR
+- ✘ Instance's MAJOR.MINOR differs from the entry's MAJOR.MINOR
+
+When the entry allows more than one MAJOR.MINOR, such as `^19.1.0`, every instance is [SameMinorBlockedByReadOnly](STATUS_SAME_MINOR_BLOCKED_BY_READ_ONLY) instead. Entries which name no version, such as `beta`, `latest`, `*` or `workspace:*`, are left out of the group and never decide it, and neither do the `catalog:` instances which use them.
+
+A read-only entry wins, like a local package's version. Syncpack never changes the entry itself.
+
+When the `catalog:` instances in the group use exactly one read-only catalog which defines the dependency, the instance is [DiffersToCatalog](STATUS_DIFFERS_TO_CATALOG) instead and is rewritten to `catalog:`. When they use several catalogs it is [DiffersToCatalogAndCatalogsDisagree](STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE).
+
+## How it's fixed
+
+The instance is updated to the MAJOR.MINOR of the read-only entry. The range selection follows this priority:
+
+1. If instance has a [With Range](SEMVER_GROUP_WITH_RANGE) semver group with a preferred range which will not allow a version outside of the MAJOR.MINOR range to be installed, then use the preferred range
+2. If instance has no semver group and on-disk range does not allow a version outside of the MAJOR.MINOR range to be installed, then preserve the on-disk range
+3. Otherwise use `~` (Same Minor policy wins over unsafe ranges)
+
+Safe ranges are `""` (Exact) and `~` (Patch). The instance is written with the entry's lowest allowed MAJOR.MINOR, so `19` is written as `19.1.0` and `19.1.x` in a group preferring `~` is written as `~19.1.0`. An entry with a range such as `^19` or `~19` gives `~19.1.0`, because `^` is not safe. An alias such as `npm:preact@19.1.0` takes the same range selection (`npm:preact@~19.1.0`). A git entry which names one version, such as `github:acme/react#v19.1.0`, is copied exactly as written and never given a range. A complex range such as `>=19.1.0 <19.2.0` is copied as written to an instance on the same major, and an instance on another major is [SameMinorHasMajorMismatch](STATUS_SAME_MINOR_HAS_MAJOR_MISMATCH).
+
+## Severity
+
+<SeverityTable fixEffect="Rewrite the instance to the read-only entry's MAJOR.MINOR.">
+
+Configurable via [`severity`](REF_SEVERITY) on a [Same Minor](VERSION_GROUP_SAME_MINOR) version group.
+
+</SeverityTable>

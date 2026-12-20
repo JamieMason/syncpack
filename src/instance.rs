@@ -229,6 +229,12 @@ impl Instance {
     self.set_state(InstanceState::Invalid(InvalidInstance::Unfixable(state)), &specifier)
   }
 
+  /// Like `mark_unfixable` but records the specifier the instance should have,
+  /// which syncpack cannot write
+  pub fn mark_unfixable_with_expected(&self, state: UnfixableInstance, expected_specifier: &Rc<Specifier>) -> &Self {
+    self.set_state(InstanceState::Invalid(InvalidInstance::Unfixable(state)), expected_specifier)
+  }
+
   pub fn is_valid(&self) -> bool {
     self.state.borrow().is_valid()
   }

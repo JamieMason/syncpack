@@ -14,6 +14,10 @@ import Details from "@site/components/details.astro";
 
 Loosen requirements to only ensure that the `MAJOR.MINOR.x` version number should match for all members of this group, allowing different patch versions. The only semver ranges allowed are exact and `~` as others will allow versions to be installed outside of this range.
 
+Read-only entries of catalogs owned by config dependencies, which syncpack cannot change, follow the same contract. An entry satisfies it when every version it allows is on one MAJOR.MINOR, such as `19.1.0`, `~19.1.0`, `19.1.x` or `>=19.1.0 <19.2.0`. The group's other instances are updated to the entry's MAJOR.MINOR ([DiffersToReadOnlyMinor](STATUS_DIFFERS_TO_READ_ONLY_MINOR)). An entry such as `^19.1.0`, `>=19.1.0` or `~19` breaks it, and every instance in the group is [SameMinorBlockedByReadOnly](STATUS_SAME_MINOR_BLOCKED_BY_READ_ONLY).
+
+Read-only entries which name no version, such as tags, URLs, unpinned git specifiers, `workspace:` specifiers, `*` and `latest`, are left out of the group like `link:` and `file:` entries. They stay [IsReadOnlyAndValid](STATUS_IS_READ_ONLY_AND_VALID), their `catalog:` users stay [IsCatalog](STATUS_IS_CATALOG), even beside a local package of the same name, and the other instances are judged among themselves.
+
 Consider whether you need this behaviour because it will result in another copy of the same dependency being installed for every patch version number which is not the same. Usually we're trying to reduce the number of variables in our system and increase confidence, so most people won't need this.
 
 One use case where a Same Minor group can help is when using a [dependency group](CONFIG_DEPENDENCY_GROUPS) to alias multiple related packages such as `@aws-sdk/**` into one, each package in the set may not have identical version numbers, but they should fall within the same minor.
@@ -105,7 +109,7 @@ Setting a `preferVersion` loosens this requirement, but beware of dependencies w
 
 </SeverityGroupSection>
 
-`SameMinorMismatch`, `SameMinorHasMajorMismatch`, and `NonSemverMismatch` are unfixable. They are always reported as errors and cannot be tuned via `severity`.
+`SameMinorMismatch`, `SameMinorHasMajorMismatch`, `SameMinorBlockedByReadOnly`, and `NonSemverMismatch` are unfixable. They are always reported as errors and cannot be tuned via `severity`.
 
 ## Status Codes
 
@@ -128,12 +132,13 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 - [SameMinorOverridesSemverRange](STATUS_SAME_MINOR_OVERRIDES_SEMVER_RANGE)
 - [SameMinorOverridesSemverRangeMismatch](STATUS_SAME_MINOR_OVERRIDES_SEMVER_RANGE_MISMATCH)
 - [SemverRangeMismatch](STATUS_SEMVER_RANGE_MISMATCH)
-- [DiffersToReadOnly](STATUS_DIFFERS_TO_READ_ONLY)
+- [DiffersToReadOnlyMinor](STATUS_DIFFERS_TO_READ_ONLY_MINOR)
 
 ### Unfixable
 
 - [SameMinorHasMajorMismatch](STATUS_SAME_MINOR_HAS_MAJOR_MISMATCH)
 - [SameMinorMismatch](STATUS_SAME_MINOR_MISMATCH)
+- [SameMinorBlockedByReadOnly](STATUS_SAME_MINOR_BLOCKED_BY_READ_ONLY)
 - [NonSemverMismatch](STATUS_NON_SEMVER_MISMATCH)
 - [ReadOnlyMismatch](STATUS_READ_ONLY_MISMATCH)
 - [ReadOnlyDiffersToLocal](STATUS_READ_ONLY_DIFFERS_TO_LOCAL)

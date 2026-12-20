@@ -252,8 +252,17 @@ pub enum FixableInstance {
   DiffersToLocal,
   /// - ✓ A catalog owned by a config dependency defines this dependency in its group
   /// - ✘ Instance mismatches that read-only entry
-  /// - ! Fix: replace the specifier with the read-only entry's
+  /// - ! Fix: replace the specifier with the read-only entry's, in the range of its semver group if it has one
   DiffersToReadOnly,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✓ A catalog owned by a config dependency defines this dependency in its group
+  /// - ✘ Instance's MAJOR.MINOR mismatches that read-only entry
+  /// - ! Fix: update to the read-only entry's version, or copy it as written when it has none
+  /// - ! Range selection (in priority order):
+  ///     1. If instance has a semver group with a safe preferred range → use preferred range
+  ///     2. If instance has no semver group and on-disk range is safe → preserve on-disk range
+  ///     3. Otherwise → force ~ (sameMinor policy wins over unsafe ranges)
+  DiffersToReadOnlyMinor,
   /// - ✘ Instance mismatches highest/lowest semver in its group
   DiffersToHighestOrLowestSemver,
   /// - ✘ Instance is older than highest semver published to the registry
@@ -321,6 +330,11 @@ pub enum UnfixableInstance {
   /// - ? Crossing a major version boundary is unsafe
   /// - ? We cannot know which MAJOR the user wants and have to ask them
   SameMinorHasMajorMismatch,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✓ A catalog owned by a config dependency defines this dependency in its group
+  /// - ✘ That read-only entry allows versions of more than one MAJOR.MINOR
+  /// - ? Syncpack cannot change it: the config dependency must narrow its range
+  SameMinorBlockedByReadOnly,
   /// - ✓ Catalogs owned by two or more config dependencies define this dependency in its group
   /// - ✘ Those read-only entries do not match each other
   /// - ? Syncpack cannot change them and cannot know which one the user wants

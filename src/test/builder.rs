@@ -96,7 +96,40 @@ pub struct CommandRun {
   pub disk: MockDiskIo,
 }
 
+/// What lint, fix, lint and fix again leave behind, all on one disk
+pub struct FixCycle {
+  /// The `Context` of the first lint
+  pub before: Context,
+  /// The `Context` of the lint which follows the first fix
+  pub after: Context,
+  /// Whether the second fix wrote anything
+  pub second_fix_wrote: bool,
+}
+
 impl TestBuilder {
+  /// Lint the project the `build` function describes, fix it, lint what the
+  /// fix wrote, then fix again. `build` is called once per command.
+  pub async fn run_fix_cycle(build: impl Fn() -> TestBuilder) -> FixCycle {
+    let mut disk = build().mock_disk();
+    let lint = || build().with_subcommand("lint");
+    let before = lint().try_run_in(&disk).await.expect("the project loads").0;
+    Self::fix_in(&build, &disk).await;
+    disk.commit_writes();
+    let after = lint().try_run_in(&disk).await.expect("the project loads").0;
+    Self::fix_in(&build, &disk).await;
+    FixCycle {
+      before,
+      after,
+      second_fix_wrote: disk.has_writes(),
+    }
+  }
+
+  /// Run `fix`, ignoring the issues it reports as unfixable
+  async fn fix_in(build: &impl Fn() -> TestBuilder, disk: &MockDiskIo) {
+    let (ctx, registry_updates) = build().with_subcommand("fix").try_run_in(disk).await.expect("the project loads");
+    let _ = crate::syncpack::run(ctx, registry_updates, disk, &MockTui::select_all());
+  }
+
   pub fn new() -> Self {
     Self {
       config: json!({}),
