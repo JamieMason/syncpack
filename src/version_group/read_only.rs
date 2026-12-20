@@ -107,10 +107,7 @@ pub(super) fn mark_differs(instance: &Instance, dep: &DependencyCore, ctx: &Cont
       debug!("{}it differs to the read-only catalog its peers use", indent(level));
       instance.mark_fixable(FixableInstance::DiffersToCatalog, &reference_to(catalog_name, dep, &ctx.instances));
     }
-    [_, _, ..] => {
-      debug!("{}it differs to the several catalogs its peers use", indent(level));
-      instance.mark_unfixable(UnfixableInstance::DiffersToCatalogAndCatalogsDisagree);
-    }
+    [_, _, ..] => mark_catalogs_disagree(instance, level),
     _ => {
       debug!("{}it differs to the read-only entry", indent(level));
       instance.mark_fixable(FixableInstance::DiffersToReadOnly, target);
@@ -227,6 +224,43 @@ pub(super) fn marked_as_stale(instance: &Instance, dep: &DependencyCore, ctx: &C
 /// Is `catalog_name` owned by a config dependency which is not installed?
 pub(super) fn is_uninstalled(ctx: &Context, catalog_name: &CatalogName) -> bool {
   workspace(ctx).is_some_and(|workspace| workspace.catalog_is_unavailable(catalog_name).is_some())
+}
+
+/// Why the `catalog:` instances of `dep` leave its other instances no
+/// version to match, as when the `catalog:` protocol decides
+#[derive(Clone, Copy)]
+pub(super) enum Undecided {
+  /// They all reference one catalog whose config dependency is not installed
+  Uninstalled,
+  /// They reference several catalogs
+  SeveralCatalogs,
+}
+
+/// Why the `catalog:` instances of `dep` leave its other instances no
+/// version to match, if they do and `dep` has a read-only entry
+pub(super) fn undecided_by_catalogs(dep: &DependencyCore, ctx: &Context) -> Option<Undecided> {
+  if !dep.peers(&ctx.instances).any(|instance| instance.is_read_only) {
+    return None;
+  }
+  match &referenced_catalogs(dep, ctx)[..] {
+    [catalog_name] if is_uninstalled(ctx, catalog_name) => Some(Undecided::Uninstalled),
+    [_, _, ..] => Some(Undecided::SeveralCatalogs),
+    _ => None,
+  }
+}
+
+/// Mark an instance which the `catalog:` instances of its dependency leave
+/// no version to match. Debug lines start `level` steps in.
+pub(super) fn mark_undecided(instance: &Instance, reason: Undecided, level: usize) {
+  match reason {
+    Undecided::Uninstalled => mark_unwritable(instance, Unwritable::Uninstalled, level),
+    Undecided::SeveralCatalogs => mark_catalogs_disagree(instance, level),
+  }
+}
+
+fn mark_catalogs_disagree(instance: &Instance, level: usize) {
+  debug!("{}it differs to the several catalogs its peers use", indent(level));
+  instance.mark_unfixable(UnfixableInstance::DiffersToCatalogAndCatalogsDisagree);
 }
 
 /// Why syncpack cannot add a dependency to a catalog which lacks it

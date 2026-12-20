@@ -21,15 +21,25 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
   for dep in dependencies.values() {
     debug!("visit same range version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
-    let local_specifier = dep.get_local_specifier(arena);
-    match read_only::target_of(dep, arena).filter(|_| local_specifier.is_none()) {
-      Some(ReadOnlyTarget::Specifier(target)) => visit_read_only(dep, ctx, &target),
-      Some(ReadOnlyTarget::Mismatch) => read_only::direct_peers(dep, ctx, 2).for_each(|instance| read_only::mark_mismatch(instance, 3)),
-      None => visit_ranges(dep, ctx),
+    match dep.get_local_specifier(arena) {
+      Some(local_specifier) => {
+        visit_ranges(dep, ctx);
+        read_only::mark_entries_which_differ_to_local(dep, arena, &local_specifier);
+      }
+      None => visit_without_local(dep, ctx),
     }
-    if let Some(local_specifier) = local_specifier {
-      read_only::mark_entries_which_differ_to_local(dep, arena, &local_specifier);
-    }
+  }
+}
+
+fn visit_without_local(dep: &DependencyCore, ctx: &Context) {
+  if let Some(reason) = read_only::undecided_by_catalogs(dep, ctx) {
+    debug!("{L1}its catalog users leave it no version to match");
+    return read_only::direct_peers(dep, ctx, 2).for_each(|instance| read_only::mark_undecided(instance, reason, 3));
+  }
+  match read_only::target_of(dep, &ctx.instances) {
+    Some(ReadOnlyTarget::Specifier(target)) => visit_read_only(dep, ctx, &target),
+    Some(ReadOnlyTarget::Mismatch) => read_only::direct_peers(dep, ctx, 2).for_each(|instance| read_only::mark_mismatch(instance, 3)),
+    None => visit_ranges(dep, ctx),
   }
 }
 

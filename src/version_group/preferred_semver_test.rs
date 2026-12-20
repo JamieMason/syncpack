@@ -6118,6 +6118,37 @@ mod read_only_entries {
       .run()
       .await;
   }
+
+  #[tokio::test]
+  async fn a_direct_range_beside_an_uninstalled_catalog_user_and_a_file_entry_depends_on_the_uninstalled_catalog() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "file:../vendor/react")])
+      .with_uninstalled_config_dependency_catalog("@acme/missing", "miss")
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:miss"})),
+        package("pkg-b", json!({"react": "^18.0.0"})),
+      ])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer_left_as_is(
+        InstanceState::suspect(DependsOnUninstalledCatalog),
+        "react",
+        "pkg-a",
+        "catalog:miss",
+      ),
+      consumer_left_as_is(InstanceState::suspect(DependsOnUninstalledCatalog), "react", "pkg-b", "^18.0.0"),
+      entry(
+        InstanceState::valid(IsReadOnlyAndValid),
+        "react",
+        POLICY,
+        "shared",
+        "file:../vendor/react",
+      ),
+    ]);
+  }
 }
 
 mod read_only_dependency_expected_specifier {

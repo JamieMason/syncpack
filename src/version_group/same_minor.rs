@@ -62,8 +62,14 @@ pub(super) fn visit(dependencies: &Dependencies, prefer_version: &Option<PreferV
 
 fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore, ctx: &Context) {
   let arena = &ctx.instances;
-  if let Some(target) = read_only::target_of(dep, arena).filter(|_| dep.get_local_specifier(arena).is_none()) {
-    return visit_read_only(dep, ctx, &target);
+  if dep.get_local_specifier(arena).is_none() {
+    if let Some(reason) = read_only::undecided_by_catalogs(dep, ctx) {
+      debug!("{L2}its catalog users leave it no version to match");
+      return read_only::direct_peers(dep, ctx, 3).for_each(|instance| read_only::mark_undecided(instance, reason, 3));
+    }
+    if let Some(target) = read_only::target_of(dep, arena) {
+      return visit_read_only(dep, ctx, &target);
+    }
   }
   let specifiers = read_only::specifiers_in_use(dep, ctx);
   if !specifiers.iter().any(|specifier| specifier.get_node_version().is_some()) {

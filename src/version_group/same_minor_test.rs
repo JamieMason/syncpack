@@ -2525,4 +2525,126 @@ mod read_only_entries {
       ),
     ]);
   }
+
+  #[tokio::test]
+  async fn a_direct_range_of_another_major_beside_an_uninstalled_catalog_user_and_an_unrelated_entry_depends_on_the_uninstalled_catalog() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "~19.1.0")])
+      .with_uninstalled_config_dependency_catalog("@acme/missing", "miss")
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:miss"})),
+        package("pkg-b", json!({"react": "^18.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer_left_as_is(
+        InstanceState::suspect(DependsOnUninstalledCatalog),
+        "react",
+        "pkg-a",
+        "catalog:miss",
+      ),
+      consumer_left_as_is(InstanceState::suspect(DependsOnUninstalledCatalog), "react", "pkg-b", "^18.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "~19.1.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_range_of_another_major_beside_an_uninstalled_catalog_user_and_a_file_entry_depends_on_the_uninstalled_catalog() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "file:../vendor/react")])
+      .with_uninstalled_config_dependency_catalog("@acme/missing", "miss")
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:miss"})),
+        package("pkg-b", json!({"react": "^18.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer_left_as_is(
+        InstanceState::suspect(DependsOnUninstalledCatalog),
+        "react",
+        "pkg-a",
+        "catalog:miss",
+      ),
+      consumer_left_as_is(InstanceState::suspect(DependsOnUninstalledCatalog), "react", "pkg-b", "^18.0.0"),
+      entry(
+        InstanceState::valid(IsReadOnlyAndValid),
+        "react",
+        POLICY,
+        "shared",
+        "file:../vendor/react",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_range_of_another_major_beside_users_of_an_uninstalled_and_a_read_only_catalog_differs_to_catalogs_which_disagree() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "^19.0.0")])
+      .with_uninstalled_config_dependency_catalog("@acme/missing", "miss")
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:miss"})),
+        package("pkg-b", json!({"react": "^18.0.0"})),
+        package("pkg-c", json!({"react": "catalog:pol"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      local("pkg-c"),
+      consumer_left_as_is(
+        InstanceState::suspect(DependsOnUninstalledCatalog),
+        "react",
+        "pkg-a",
+        "catalog:miss",
+      ),
+      consumer_left_as_is(
+        InstanceState::unfixable(DiffersToCatalogAndCatalogsDisagree),
+        "react",
+        "pkg-b",
+        "^18.0.0",
+      ),
+      consumer_left_as_is(InstanceState::valid(IsCatalog), "react", "pkg-c", "catalog:pol"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_range_beside_users_of_two_read_only_catalogs_which_mismatch_differs_to_catalogs_which_disagree() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "^19.0.0")])
+      .with_config_dependency_catalog("@acme/other", "pol2", &[("react", "^19.1.0")])
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "catalog:pol"})),
+        package("pkg-b", json!({"react": "^18.0.0"})),
+        package("pkg-c", json!({"react": "catalog:pol2"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameMinor"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      local("pkg-c"),
+      consumer_left_as_is(InstanceState::valid(IsCatalog), "react", "pkg-a", "catalog:pol"),
+      consumer_left_as_is(
+        InstanceState::unfixable(DiffersToCatalogAndCatalogsDisagree),
+        "react",
+        "pkg-b",
+        "^18.0.0",
+      ),
+      consumer_left_as_is(InstanceState::valid(IsCatalog), "react", "pkg-c", "catalog:pol2"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "^19.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "pol2", "^19.1.0"),
+    ]);
+  }
 }
