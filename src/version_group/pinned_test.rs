@@ -819,7 +819,10 @@ mod read_only_entries {
     expect(&ctx).to_have_instances(vec![
       local("pkg-a"),
       consumer(InstanceState::fixable(DiffersToPin), "react", "pkg-a", "^17.0.0", "18.0.0"),
-      entry(InstanceState::suspect(RefuseToPinReadOnly), "react", POLICY, "shared", "^19.0.0"),
+      ExpectedInstance {
+        expected: Some("18.0.0"),
+        ..entry(InstanceState::suspect(RefuseToPinReadOnly), "react", POLICY, "shared", "^19.0.0")
+      },
     ]);
   }
 

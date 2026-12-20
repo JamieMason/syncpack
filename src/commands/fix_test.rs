@@ -3277,6 +3277,50 @@ mod read_only_entries {
     assert!(!run.recorder.warned_of_unfixable_issues.get());
   }
 
+  /// The entry differs from the pin or snap target, fix cannot change it, and
+  /// lint after fix reports the same status with the target expected
+  async fn assert_entry_stays_suspect_with_the_target(group: serde_json::Value, status: &'static str, target: &'static str) {
+    let id = "react in /catalogs/shared of @acme/policy";
+    let cycle = one_fix_settles(|| {
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+        .with_packages(vec![
+          package("leader", json!({"react": "^18.0.0"})),
+          package("follower", json!({"react": "^17.0.0"})),
+        ])
+        .with_version_group(group.clone())
+    })
+    .await
+    .unwrap_or_else(|problem| panic!("{problem}"));
+    for ctx in [&cycle.before, &cycle.after] {
+      let entry = find_instance(ctx, id);
+      assert_eq!(entry.state.borrow().get_name(), status);
+      assert_eq!(entry.descriptor.specifier.get_raw(), "^19.0.0");
+      let expected = entry.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
+      assert_eq!(expected.as_deref(), Some(target), "expected specifier of {id}");
+    }
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_differs_from_the_pin_stays_suspect_with_the_pin_expected_after_one_fix() {
+    assert_entry_stays_suspect_with_the_target(
+      json!({"dependencies": ["react"], "pinVersion": "18.0.0"}),
+      "RefuseToPinReadOnly",
+      "18.0.0",
+    )
+    .await;
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_differs_from_the_snap_target_stays_suspect_with_the_target_expected_after_one_fix() {
+    assert_entry_stays_suspect_with_the_target(
+      json!({"dependencies": ["react"], "packages": ["follower", POLICY], "snapTo": ["leader"]}),
+      "RefuseToSnapReadOnly",
+      "^18.0.0",
+    )
+    .await;
+  }
+
   #[tokio::test]
   async fn a_direct_range_beside_catalog_users_of_the_entry_is_rewritten_to_the_reference() {
     let run = fix(

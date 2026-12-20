@@ -224,8 +224,8 @@ pub(super) fn mark_entry_valid(instance: &Instance, level: usize) {
 }
 
 /// Mark a read-only entry which a version group wants to be `target`: valid
-/// when it already is, or else `refusal` as only the user's config can
-/// change. Debug lines start `level` steps in.
+/// when it already is, or else `refusal` with `target` expected, as only the
+/// user's config can change it. Debug lines start `level` steps in.
 pub(super) fn valid_only_if_equal(instance: &Instance, target: &Rc<Specifier>, refusal: SuspectInstance, level: usize) {
   if instance.already_equals(target) {
     debug!("{}it is a read-only entry identical to the target", indent(level));
@@ -235,7 +235,7 @@ pub(super) fn valid_only_if_equal(instance: &Instance, target: &Rc<Specifier>, r
       "{}it is a read-only entry; refuse to change it, user should change their config",
       indent(level)
     );
-    instance.mark_suspect(refusal);
+    instance.mark_suspect_with_expected(refusal, target);
   }
 }
 

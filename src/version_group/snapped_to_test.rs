@@ -1453,7 +1453,10 @@ mod read_only_entries {
         "^17.0.0",
         "^18.0.0",
       ),
-      entry(InstanceState::suspect(RefuseToSnapReadOnly), "react", POLICY, "shared", "^19.0.0"),
+      ExpectedInstance {
+        expected: Some("^18.0.0"),
+        ..entry(InstanceState::suspect(RefuseToSnapReadOnly), "react", POLICY, "shared", "^19.0.0")
+      },
     ]);
   }
 

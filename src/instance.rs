@@ -201,10 +201,8 @@ impl Instance {
     self.set_state(InstanceState::Suspect(state), &specifier)
   }
 
-  /// Like `mark_suspect` but records an expected specifier so a user can opt
-  /// into routing the instance through the fix path via `severity: { ...: "fix" }`.
-  /// Used by `RefuseToPinLocal` and `RefuseToSnapLocal` — both rewrite a local
-  /// package's `/version` to a target specifier.
+  /// Like `mark_suspect` but records the pin or snap target as the expected
+  /// specifier. Used by `RefuseToPin*` and `RefuseToSnap*`.
   pub fn mark_suspect_with_expected(&self, state: SuspectInstance, expected_specifier: &Rc<Specifier>) -> &Self {
     self.set_state(InstanceState::Suspect(state), expected_specifier)
   }
