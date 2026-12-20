@@ -10,7 +10,7 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 
 - ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Same Range](VERSION_GROUP_SAME_RANGE) or [Same Minor](VERSION_GROUP_SAME_MINOR) version group
 - ✓ Instance matches its [With Range](SEMVER_GROUP_WITH_RANGE) semver group
-- ✘ The Semver Range preferred by its [With Range](SEMVER_GROUP_WITH_RANGE) semver group does not allow the version of the read-only entry of its group
+- ✘ The Semver Range preferred by its [With Range](SEMVER_GROUP_WITH_RANGE) semver group does not allow the version of a read-only entry of its group, or in a [Same Range](VERSION_GROUP_SAME_RANGE) group would no longer overlap it
 - ? We can't know whether the incompatible range matters or not and have to ask
 
 ## Severity

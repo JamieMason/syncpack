@@ -1,7 +1,8 @@
 use {
   super::{
     Dependencies, DependencyCore, L1, L3, L4, L5,
-    read_only::{self, ReadOnlyTarget, editable_peers},
+    preferred_range::mark_by_preferred_range,
+    read_only::{self, ReadOnlyEntries, THE_READ_ONLY_ENTRY, editable_peers},
   },
   crate::{
     context::Context,
@@ -36,10 +37,58 @@ fn visit_without_local(dep: &DependencyCore, ctx: &Context) {
     debug!("{L1}its catalog users leave it no version to match");
     return read_only::direct_peers(dep, ctx, 2).for_each(|instance| read_only::mark_undecided(instance, reason, 3));
   }
-  match read_only::target_of(dep, &ctx.instances) {
-    Some(ReadOnlyTarget::Specifier(target)) => visit_read_only(dep, ctx, &target),
-    Some(ReadOnlyTarget::Mismatch) => read_only::direct_peers(dep, ctx, 2).for_each(|instance| read_only::mark_mismatch(instance, 3)),
+  match read_only::entries_among(dep, &ctx.instances, |_| true, overlap) {
+    Some(ReadOnlyEntries::Agree(entries)) => visit_agreeing_entries(dep, ctx, &entries),
+    Some(ReadOnlyEntries::Mismatch) => read_only::direct_peers(dep, ctx, 2).for_each(|instance| read_only::mark_mismatch(instance, 3)),
     None => visit_ranges(dep, ctx),
+  }
+}
+
+/// Do `a` and `b` allow a version in common? Compared as written when
+/// either names no versions
+fn overlap(a: &Specifier, b: &Specifier) -> bool {
+  match (a.get_node_range(), b.get_node_range()) {
+    (Some(a), Some(b)) => a.allows_any(&b),
+    _ => read_only::is_same_text(a, b),
+  }
+}
+
+/// A single entry, or the entry of the one catalog in use, decides. Several
+/// entries which overlap are no single authority to fix to.
+fn visit_agreeing_entries(dep: &DependencyCore, ctx: &Context, entries: &[Rc<Specifier>]) {
+  let one_entry = match entries {
+    [target] => Some(Rc::clone(target)),
+    _ => read_only::entry_of_the_catalog_in_use(dep, ctx),
+  };
+  match one_entry {
+    Some(target) => visit_read_only(dep, ctx, &target),
+    None => visit_overlapping_entries(dep, ctx, entries),
+  }
+}
+
+/// A range which overlaps every read-only entry and every other instance,
+/// and still will once its semver group is followed, is left as it is. No
+/// other can be fixed.
+fn visit_overlapping_entries(dep: &DependencyCore, ctx: &Context, entries: &[Rc<Specifier>]) {
+  debug!("{L1}it has read-only entries which overlap each other");
+  let peer_specifiers = read_only::specifiers_in_use(dep, ctx);
+  for instance in read_only::direct_peers(dep, ctx, 2) {
+    if let Some(entry) = entries.iter().find(|entry| read_only::is_identical_to_entry(instance, entry)) {
+      debug!("{L3}it is identical to one of the read-only entries");
+      instance.mark_valid(ValidInstance::IsIdenticalToReadOnly, entry);
+    } else if !instance.already_satisfies_all(entries) || !instance.already_satisfies_all(&peer_specifiers) {
+      debug!("{L3}its specifier does not satisfy every read-only entry and every other instance");
+      instance.mark_unfixable(UnfixableInstance::SameRangeMismatch);
+    } else if let Some(entry) = entries
+      .iter()
+      .find(|entry| its_semver_group_would_break_the_overlap(instance, entry))
+    {
+      debug!("{L3}its semver group prefers a range which does not satisfy a read-only entry");
+      mark_by_preferred_range(instance, entry, &THE_READ_ONLY_ENTRY, 4);
+    } else {
+      debug!("{L3}its specifier satisfies every read-only entry");
+      mark_satisfying(instance);
+    }
   }
 }
 

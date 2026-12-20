@@ -4,7 +4,7 @@ use {
     dependency_core::all_identical,
     indent,
     preferred_range::{mark_differs_by_preferred_range, mark_unless_its_range_mismatches},
-    read_only::{self, ReadOnlyTarget, THE_READ_ONLY_ENTRY},
+    read_only::{self, ReadOnlyEntries, THE_READ_ONLY_ENTRY},
   },
   crate::{
     context::Context,
@@ -111,12 +111,78 @@ pub(super) fn visit(dependencies: &Dependencies, prefer_version: &Option<PreferV
   }
 }
 
-/// The read-only entry of `dep` which allows other minors, which a sameMinor
-/// group cannot be held to
-fn blocking_entry_of(dep: &DependencyCore, arena: &[Instance]) -> Option<Rc<Specifier>> {
-  match read_only::target_among(dep, arena, names_a_version) {
-    Some(ReadOnlyTarget::Specifier(entry)) if !allows_only_one_minor(&entry) => Some(entry),
+/// Whether the read-only entries of `dep` which name a version share one
+/// MAJOR.MINOR
+fn entries_of(dep: &DependencyCore, arena: &[Instance]) -> Option<ReadOnlyEntries> {
+  let is_of_the_dependency = |specifier: &Specifier| !aliases_another_package(specifier, dep, arena);
+  read_only::entries_among(dep, arena, names_a_version, |a, b| {
+    is_of_the_dependency(a) && is_of_the_dependency(b) && share_a_minor(a, b)
+  })
+}
+
+/// Is `specifier` an `npm:` alias of a package other than `dep`?
+fn aliases_another_package(specifier: &Specifier, dep: &DependencyCore, arena: &[Instance]) -> bool {
+  match specifier {
+    Specifier::Alias(alias) => !dep.peers(arena).any(|instance| *instance.descriptor.name == alias.name),
+    _ => false,
+  }
+}
+
+fn share_a_minor(a: &Specifier, b: &Specifier) -> bool {
+  match (floor_of(a), floor_of(b)) {
+    (Some(a), Some(b)) => a.major == b.major && a.minor == b.minor,
+    _ => false,
+  }
+}
+
+/// The read-only entry which allows other minors, which a sameMinor group
+/// cannot be held to
+fn blocking_entry_of(entries: Option<&ReadOnlyEntries>) -> Option<Rc<Specifier>> {
+  match entries {
+    Some(ReadOnlyEntries::Agree(entries)) => entries.iter().find(|entry| !allows_only_one_minor(entry)).cloned(),
     _ => None,
+  }
+}
+
+/// What to fix an instance on another minor to: the highest or lowest floor
+/// of the entries as the group prefers, or the lowest, as a plain version or
+/// under the name of a lone alias entry
+fn entry_to_fix_to(entries: &[Rc<Specifier>], prefer_version: &Option<PreferVersion>) -> Rc<Specifier> {
+  floor_to_fix_to(entries, prefer_version)
+    .map(|floor| written_as(lone_alias_name(entries), &floor))
+    .unwrap_or_else(|| Rc::clone(&entries[0]))
+}
+
+/// The package name of the only entry, when it is an `npm:` alias
+fn lone_alias_name(entries: &[Rc<Specifier>]) -> Option<&str> {
+  match entries {
+    [entry] => match &**entry {
+      Specifier::Alias(alias) => Some(&alias.name),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+/// `version` as a plain version, or as an `npm:` alias of `alias_name`
+fn written_as(alias_name: Option<&str>, version: &Version) -> Rc<Specifier> {
+  match alias_name {
+    Some(name) => Specifier::new(&format!("npm:{name}@{version}")),
+    None => Specifier::new(&version.to_string()),
+  }
+}
+
+/// The highest or lowest floor of `entries` as the group prefers, or else
+/// the lowest, a prerelease chosen only when every floor is one
+fn floor_to_fix_to(entries: &[Rc<Specifier>], prefer_version: &Option<PreferVersion>) -> Option<Version> {
+  let all_floors: Vec<Version> = entries.iter().filter_map(|entry| floor_of(entry)).collect();
+  let has_a_stable_floor = all_floors.iter().any(|floor| floor.pre_release.is_empty());
+  let floors = all_floors
+    .into_iter()
+    .filter(|floor| !has_a_stable_floor || floor.pre_release.is_empty());
+  match prefer_version {
+    Some(PreferVersion::HighestSemver) => floors.max(),
+    _ => floors.min(),
   }
 }
 
@@ -127,11 +193,12 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
     debug!("{L2}its catalog users leave it no version to match");
     return read_only::direct_peers(dep, ctx, 3).for_each(|instance| read_only::mark_undecided(instance, reason, 3));
   }
-  if let Some(entry) = blocking_entry_of(dep, arena) {
+  let entries = entries_of(dep, arena);
+  if let Some(entry) = blocking_entry_of(entries.as_ref()) {
     return mark_all_blocked(dep, ctx, &entry);
   }
-  if !has_local && let Some(target) = read_only::target_among(dep, arena, names_a_version) {
-    return visit_read_only(dep, ctx, &target);
+  if !has_local && let Some(entries) = entries {
+    return visit_read_only(dep, ctx, &entries, prefer_version);
   }
   let specifiers = read_only::specifiers_in_use_among(dep, ctx, names_a_version);
   if !specifiers.iter().any(|specifier| specifier.get_node_version().is_some()) {
@@ -178,22 +245,26 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
 }
 
 /// Catalog users and catalog definitions are left as they are. When the
-/// read-only entries agree on a target, an instance at its major and minor
+/// read-only entries agree on a minor, an instance at that major and minor
 /// is left to the same minor policy, and any other is fixed to it.
-fn visit_read_only(dep: &DependencyCore, ctx: &Context, target: &ReadOnlyTarget) {
+fn visit_read_only(dep: &DependencyCore, ctx: &Context, entries: &ReadOnlyEntries, prefer_version: &Option<PreferVersion>) {
   debug!("{L2}it has read-only entries");
   let direct: Vec<&Instance> = read_only::direct_peers(dep, ctx, 3).collect();
-  match target {
-    ReadOnlyTarget::Mismatch => direct.into_iter().for_each(|instance| read_only::mark_mismatch(instance, 3)),
-    ReadOnlyTarget::Specifier(specifier) if crosses_a_major(&direct, specifier) => {
-      debug!("{L3}instances have differing MAJOR versions");
-      for instance in direct {
-        instance.mark_unfixable(UnfixableInstance::SameMinorHasMajorMismatch);
+  match entries {
+    ReadOnlyEntries::Mismatch => direct.into_iter().for_each(|instance| read_only::mark_mismatch(instance, 3)),
+    ReadOnlyEntries::Agree(entries) => {
+      let target = entry_to_fix_to(entries, prefer_version);
+      if crosses_a_major(&direct, &target) {
+        debug!("{L3}instances have differing MAJOR versions");
+        for instance in direct {
+          instance.mark_unfixable(UnfixableInstance::SameMinorHasMajorMismatch);
+        }
+      } else {
+        direct
+          .into_iter()
+          .for_each(|instance| match_to_entry(instance, dep, ctx, entries, &target));
       }
     }
-    ReadOnlyTarget::Specifier(specifier) => direct
-      .into_iter()
-      .for_each(|instance| match_to_entry(instance, dep, ctx, specifier)),
   }
 }
 
@@ -234,12 +305,10 @@ fn all_versions_agree(specifiers: &[Rc<Specifier>], agrees: impl Fn(&Version, &V
   }
 }
 
-fn match_to_entry(instance: &Instance, dep: &DependencyCore, ctx: &Context, target: &Rc<Specifier>) {
-  // A git entry is copied exactly, so no semver group can range it
-  let is_copy_of_git_entry = matches!(&**target, Specifier::Git(_)) && instance.already_equals(target);
-  if is_copy_of_git_entry || read_only::is_identical_to_entry(instance, target) {
+fn match_to_entry(instance: &Instance, dep: &DependencyCore, ctx: &Context, entries: &[Rc<Specifier>], target: &Rc<Specifier>) {
+  if let Some(entry) = entries.iter().find(|entry| is_identical_to(instance, entry)) {
     debug!("{L4}it is identical to the read-only entry");
-    instance.mark_valid(ValidInstance::IsIdenticalToReadOnly, target);
+    instance.mark_valid(ValidInstance::IsIdenticalToReadOnly, entry);
   } else if shares_minor_with(instance, target) {
     debug!("{L4}it has the major and minor of the read-only entry");
     visit_instance_at_correct_minor(instance, &instance.descriptor.specifier);
@@ -248,34 +317,45 @@ fn match_to_entry(instance: &Instance, dep: &DependencyCore, ctx: &Context, targ
   }
 }
 
-/// Mark an instance to be fixed to the version of the read-only entry
-/// `target` in a range which keeps it to that minor, or, when `target` has
-/// no version, as the read-only entry is when its semver group allows it
+fn is_identical_to(instance: &Instance, entry: &Rc<Specifier>) -> bool {
+  // A git entry is copied exactly, so no semver group can range it
+  let is_copy_of_git_entry = matches!(&**entry, Specifier::Git(_)) && instance.already_equals(entry);
+  is_copy_of_git_entry || read_only::is_identical_to_entry(instance, entry)
+}
+
+/// Mark an instance to be fixed to the version `target` in the form of the
+/// instance and a range which keeps it to that minor, or, when `target`
+/// has no version, as it is written when its semver group allows it
 fn mark_copy_of_entry_minor(instance: &Instance, target: &Rc<Specifier>, level: usize) {
-  if version_of_entry(target).is_none() {
-    return mark_differs_by_preferred_range(
+  let expected = match &**target {
+    // Dropping the `npm:` name would install a different package
+    Specifier::Alias(_) => target.with_range(&safe_range_for(instance, &instance.descriptor.specifier)),
+    _ => target.get_node_version().and_then(|version| in_the_form_of(instance, &version)),
+  };
+  match expected {
+    Some(expected) => {
+      debug!("{}it differs to the read-only entry; mark as DiffersToReadOnlyMinor", indent(level));
+      instance.mark_fixable(FixableInstance::DiffersToReadOnlyMinor, &expected);
+    }
+    None => mark_differs_by_preferred_range(
       instance,
       target,
       FixableInstance::DiffersToReadOnlyMinor,
       &THE_READ_ONLY_ENTRY,
       level,
-    );
+    ),
   }
-  debug!("{}it differs to the read-only entry; mark as DiffersToReadOnlyMinor", indent(level));
-  let expected = entry_at_floor(target, &safe_range_for(instance, &instance.descriptor.specifier)).unwrap_or_else(|| Rc::clone(target));
-  instance.mark_fixable(FixableInstance::DiffersToReadOnlyMinor, &expected);
 }
 
-/// The read-only entry `target` at the lowest version it allows, written in
-/// `range`
-fn entry_at_floor(target: &Rc<Specifier>, range: &SemverRange) -> Option<Rc<Specifier>> {
-  match &**target {
-    // A range would turn a pinned tag into a tag range
-    Specifier::Git(_) => Some(Rc::clone(target)),
-    // Dropping the `npm:` name would install a different package
-    Specifier::Alias(_) => target.with_range(range),
-    _ => floor_of(target).and_then(|floor| Specifier::new(&floor.to_string()).with_range(range)),
-  }
+/// `version` written in the form of `instance` and the range it should have
+/// in a sameMinor group, or as a plain version when that form cannot hold it
+fn in_the_form_of(instance: &Instance, version: &Version) -> Option<Rc<Specifier>> {
+  let actual_specifier = &instance.descriptor.specifier;
+  let in_its_form = actual_specifier
+    .with_node_version(version)
+    .filter(|specifier| specifier.get_node_version().as_deref() == Some(version));
+  with_safe_range(instance, actual_specifier, in_its_form)
+    .or_else(|| Specifier::new(&version.to_string()).with_range(&safe_range_for(instance, actual_specifier)))
 }
 
 /// The MAJOR of `specifier`, read from the lowest version it allows when
@@ -290,16 +370,6 @@ fn major_of(specifier: &Specifier) -> Option<u64> {
 /// The lowest version `specifier` allows, when it names any
 fn floor_of(specifier: &Specifier) -> Option<Version> {
   node_range_of(specifier).and_then(|range| range.min_version())
-}
-
-/// The version a read-only entry stands for: its own, or the floor of a
-/// shorthand such as `19.1.x` which syncpack does not parse. A complex
-/// range stands for none.
-fn version_of_entry(target: &Specifier) -> Option<Version> {
-  match target {
-    Specifier::Unsupported(_) => floor_of(target),
-    _ => target.get_node_version().map(|version| (*version).clone()),
-  }
 }
 
 fn shares_minor_with(instance: &Instance, target: &Rc<Specifier>) -> bool {

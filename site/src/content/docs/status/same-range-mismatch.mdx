@@ -11,7 +11,10 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 - ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
 - ✘ Instance mismatches its [Same Range](VERSION_GROUP_SAME_RANGE) version group
 - ? Instance does not belong to a [With Range](SEMVER_GROUP_WITH_RANGE) semver group
+- ? When several read-only entries overlap each other, the instance's range does not overlap every entry and every other instance
 - ? We can't know what range the user wants and have to ask them
+
+Beside several overlapping read-only entries which no single catalog in use decides between, syncpack never picks one entry to fix to. A direct instance which overlaps every entry and every other instance is [SatisfiesSameRangeGroup](STATUS_SATISFIES_SAME_RANGE_GROUP). One which does not is this status, and fix writes nothing.
 
 ## Severity
 

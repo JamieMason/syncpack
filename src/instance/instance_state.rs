@@ -337,7 +337,8 @@ pub enum UnfixableInstance {
   /// - ? Syncpack cannot change it: the config dependency must narrow its range
   SameMinorBlockedByReadOnly,
   /// - ✓ Catalogs owned by two or more config dependencies define this dependency in its group
-  /// - ✘ Those read-only entries do not match each other
+  /// - ✘ Those read-only entries disagree by the rule of the version group: their text differs, their ranges do not all overlap
+  ///   (sameRange), or they are not all on one MAJOR.MINOR (sameMinor)
   /// - ? Syncpack cannot change them and cannot know which one the user wants
   ReadOnlyMismatch,
   /// - ✓ Instance is an entry of a catalog owned by a config dependency

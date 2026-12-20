@@ -6075,6 +6075,25 @@ mod read_only_entries {
     ]);
   }
 
+  #[tokio::test]
+  async fn entries_which_overlap_but_are_not_equal_still_mismatch_in_a_highest_or_lowest_group() {
+    for prefer in [None, Some("lowestSemver")] {
+      let mut builder = builder("^19.1.0")
+        .with_config_dependency_catalog("@acme/other", "extra", &[("react", "~19.1.0")])
+        .with_packages(vec![package("pkg-a", json!({"react": "^19.1.2"}))]);
+      if let Some(prefer) = prefer {
+        builder = builder.with_version_group(json!({"dependencies": ["react"], "preferVersion": prefer}));
+      }
+      let ctx = builder.run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(InstanceState::unfixable(ReadOnlyMismatch), "react", "pkg-a", "^19.1.2"),
+        valid_entry("^19.1.0"),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "extra", "~19.1.0"),
+      ]);
+    }
+  }
+
   /// Runs the scenario in a default group and in a lowestSemver group
   async fn highest_and_lowest(scenario: impl Fn() -> TestBuilder, check: impl Fn(&crate::Context)) {
     for prefer in [None, Some("lowestSemver")] {

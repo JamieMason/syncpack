@@ -979,6 +979,43 @@ mod read_only_entries {
     ]);
   }
 
+  /// A package `pkg-a`, `pkg-b`, ... depending on `react` at each of `directs`
+  fn direct_packages(directs: &[&str]) -> Vec<serde_json::Value> {
+    directs
+      .iter()
+      .enumerate()
+      .map(|(index, direct)| package(&format!("pkg-{}", (b'a' + index as u8) as char), json!({"react": direct})))
+      .collect()
+  }
+
+  /// Directs `^19.0.0` entry beside the given directs, one package each
+  fn entry_beside(directs: &[&str]) -> TestBuilder {
+    let packages = direct_packages(directs);
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_packages(packages)
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+  }
+
+  fn valid_shared_entry() -> ExpectedInstance {
+    entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0")
+  }
+
+  #[tokio::test]
+  async fn a_semver_group_range_which_keeps_every_instance_overlapping_the_entry_is_not_fixed_to_it() {
+    let ctx = entry_beside(&["^19.5.0", "^19.1.0"])
+      .with_semver_group(json!({"packages": ["pkg-a"], "range": "~"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer(InstanceState::fixable(SemverRangeMismatch), "react", "pkg-a", "^19.5.0", "~19.5.0"),
+      consumer_left_as_is(InstanceState::valid(SatisfiesSameRangeGroup), "react", "pkg-b", "^19.1.0"),
+      valid_shared_entry(),
+    ]);
+  }
+
   /// `pkg-a` has `consumer_specifier` in a semver group which prefers `range`
   fn grouped_with_entry(entry_specifier: &str, consumer_specifier: &str, range: &str) -> TestBuilder {
     TestBuilder::new()
@@ -1045,6 +1082,78 @@ mod read_only_entries {
       consumer_left_as_is(InstanceState::unfixable(ReadOnlyMismatch), "react", "pkg-a", "^18.0.0"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "extra", "^20.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_range_which_overlaps_only_one_agreeing_entry_is_unfixable() {
+    let ctx = two_entries_beside("^19.0.0", "~19.1.0", &["~19.0.0"]).run().await;
+    let [first, second] = both_pol_entries_valid("^19.0.0", "~19.1.0");
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameRangeMismatch), "react", "pkg-a", "~19.0.0"),
+      first,
+      second,
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_instance_identical_to_one_of_the_agreeing_entries_is_identical() {
+    let ctx = two_entries_beside("^19.1.0", "~19.1.0", &["~19.1.0"]).run().await;
+    let [first, second] = both_pol_entries_valid("^19.1.0", "~19.1.0");
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::valid(IsIdenticalToReadOnly), "react", "pkg-a", "~19.1.0"),
+      first,
+      second,
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_range_beside_entries_which_do_not_all_overlap_is_a_read_only_mismatch() {
+    let ctx = two_entries_beside("^19.0.0", "~18.3.0", &["^19.1.0"]).run().await;
+    let [first, second] = both_pol_entries_valid("^19.0.0", "~18.3.0");
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(ReadOnlyMismatch), "react", "pkg-a", "^19.1.0"),
+      first,
+      second,
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_third_entry_which_overlaps_two_entries_that_do_not_overlap_each_other_is_a_read_only_mismatch() {
+    let ctx = two_entries_beside("~19.0.0", "~19.1.0", &["^19.0.0"])
+      .with_config_dependency_catalog("@acme/third", "third", &[("react", ">=19.0.0 <19.2.0")])
+      .run()
+      .await;
+    let [first, second] = both_pol_entries_valid("~19.0.0", "~19.1.0");
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(ReadOnlyMismatch), "react", "pkg-a", "^19.0.0"),
+      first,
+      second,
+      entry(
+        InstanceState::valid(IsReadOnlyAndValid),
+        "react",
+        "@acme/third",
+        "third",
+        ">=19.0.0 <19.2.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_range_beside_catalog_users_of_one_of_several_agreeing_entries_is_pointed_at_that_catalog() {
+    let ctx = two_entries_beside("^19.1.0", "~19.1.0", &["catalog:pol", "^18.0.0"]).run().await;
+    let [first, second] = both_pol_entries_valid("^19.1.0", "~19.1.0");
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer(InstanceState::valid(IsCatalog), "react", "pkg-a", "catalog:pol", "catalog:pol"),
+      consumer(InstanceState::fixable(DiffersToCatalog), "react", "pkg-b", "^18.0.0", "catalog:pol"),
+      first,
+      second,
     ]);
   }
 
@@ -1412,6 +1521,91 @@ mod read_only_entries {
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "^19.0.0"),
       entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "pol2", "^19.1.0"),
     ]);
+  }
+
+  /// A catalog of each of two config dependencies with an entry for `react`,
+  /// and a package of each of `directs`
+  fn two_entries_beside(first: &str, second: &str, directs: &[&str]) -> TestBuilder {
+    let packages = direct_packages(directs);
+    TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", first)])
+      .with_config_dependency_catalog("@acme/other", "pol2", &[("react", second)])
+      .with_packages(packages)
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+  }
+
+  fn both_pol_entries_valid(first: &'static str, second: &'static str) -> [ExpectedInstance; 2] {
+    [
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", first),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", "@acme/other", "pol2", second),
+    ]
+  }
+
+  #[tokio::test]
+  async fn directs_which_overlap_every_entry_but_not_each_other_are_a_mismatch() {
+    let ctx = two_entries_beside("^19.0.0", ">=19.0.0", &["~19.1.0", "~19.3.0"]).run().await;
+    let [first, second] = both_pol_entries_valid("^19.0.0", ">=19.0.0");
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer_left_as_is(InstanceState::unfixable(SameRangeMismatch), "react", "pkg-a", "~19.1.0"),
+      consumer_left_as_is(InstanceState::unfixable(SameRangeMismatch), "react", "pkg-b", "~19.3.0"),
+      first,
+      second,
+    ]);
+  }
+
+  #[tokio::test]
+  async fn directs_which_overlap_every_entry_and_each_other_are_valid() {
+    let ctx = two_entries_beside("^19.0.0", ">=19.0.0", &["~19.1.0", "^19.1.0"]).run().await;
+    let [first, second] = both_pol_entries_valid("^19.0.0", ">=19.0.0");
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer_left_as_is(InstanceState::valid(SatisfiesSameRangeGroup), "react", "pkg-a", "~19.1.0"),
+      consumer_left_as_is(InstanceState::valid(SatisfiesSameRangeGroup), "react", "pkg-b", "^19.1.0"),
+      first,
+      second,
+    ]);
+  }
+
+  #[tokio::test]
+  async fn directs_which_overlap_a_single_entry_and_each_other_are_valid() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "pol", &[("react", "^19.0.0")])
+      .with_packages(vec![
+        package("pkg-a", json!({"react": "~19.1.0"})),
+        package("pkg-b", json!({"react": "^19.1.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      local("pkg-b"),
+      consumer_left_as_is(InstanceState::valid(SatisfiesSameRangeGroup), "react", "pkg-a", "~19.1.0"),
+      consumer_left_as_is(InstanceState::valid(SatisfiesSameRangeGroup), "react", "pkg-b", "^19.1.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "pol", "^19.0.0"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_semver_group_range_which_breaks_the_overlap_with_one_of_several_entries_conflicts() {
+    use crate::instance::SemverGroupAndVersionConflict::MismatchConflictsWithReadOnly;
+    // `~` makes ^19.0.0 and >=19.0.0 into ~19.0.0, which leaves ~19.2.0
+    for direct in ["^19.0.0", ">=19.0.0"] {
+      let ctx = two_entries_beside("^19.0.0", "~19.2.0", &[direct])
+        .with_semver_group(json!({"packages": ["pkg-a"], "range": "~"}))
+        .run()
+        .await;
+      let [first, second] = both_pol_entries_valid("^19.0.0", "~19.2.0");
+      expect(&ctx).to_have_instances(vec![
+        local("pkg-a"),
+        consumer_left_as_is(InstanceState::conflict(MismatchConflictsWithReadOnly), "react", "pkg-a", direct),
+        first,
+        second,
+      ]);
+    }
   }
 
   mod semver_group_range_of_the_entry {

@@ -10,8 +10,16 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 
 - ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Same Range](VERSION_GROUP_SAME_RANGE) or [Same Minor](VERSION_GROUP_SAME_MINOR) version group
 - ✓ Catalogs owned by two or more config dependencies define this dependency in the group
-- ✘ Those read-only entries do not match each other
+- ✘ Those read-only entries disagree by the rule of the version group
 - ? Syncpack cannot change them and cannot know which one the user wants
+
+Entries written the same way count once. What counts as disagreeing depends on the group:
+
+- **Highest Semver and Lowest Semver**: the entries' text differs, so `^19.1.0` and `~19.1.0` mismatch
+- **Same Range**: some pair of entries does not overlap, so `^19.1.0` and `~19.1.0` agree
+- **Same Minor**: the lowest versions of the entries are on different MAJOR.MINOR, so `19.1.0`, `~19.1.0` and `npm:react@19.1.2` agree
+
+An entry which aliases another package, such as `npm:preact@19.1.0` for `react`, never agrees with entries for the dependency itself.
 
 ## Severity
 

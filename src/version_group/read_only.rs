@@ -33,25 +33,72 @@ pub(super) const THE_READ_ONLY_ENTRY: Wanted = Wanted {
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithReadOnly,
 };
 
-/// What the read-only entries of `dep` want, `None` when none can be a target
-pub(super) fn target_of(dep: &DependencyCore, arena: &[Instance]) -> Option<ReadOnlyTarget> {
-  target_among(dep, arena, |_| true)
+/// The read-only entries of a dependency, by a version group's rule of
+/// which entries agree
+pub(super) enum ReadOnlyEntries {
+  /// Each distinct specifier of the entries which can be a target, every
+  /// one agreeing with every other
+  Agree(Vec<Rc<Specifier>>),
+  /// Two of the entries which can be a target do not agree
+  Mismatch,
 }
 
-/// What the read-only entries of `dep` whose specifier `counts` want, `None`
-/// when none can be a target
-pub(super) fn target_among(dep: &DependencyCore, arena: &[Instance], counts: impl Fn(&Specifier) -> bool) -> Option<ReadOnlyTarget> {
-  let mut specifiers = dep
+/// What the read-only entries of `dep` want, `None` when none can be a target
+pub(super) fn target_of(dep: &DependencyCore, arena: &[Instance]) -> Option<ReadOnlyTarget> {
+  entries_among(dep, arena, |_| true, is_same_text).map(|entries| match entries {
+    // `is_same_text` dedupes to one specifier per text, so an `Agree` holds exactly one
+    ReadOnlyEntries::Agree(specifiers) => ReadOnlyTarget::Specifier(Rc::clone(&specifiers[0])),
+    ReadOnlyEntries::Mismatch => ReadOnlyTarget::Mismatch,
+  })
+}
+
+/// Are `a` and `b` written the same?
+pub(super) fn is_same_text(a: &Specifier, b: &Specifier) -> bool {
+  a.get_raw() == b.get_raw()
+}
+
+/// Whether the read-only entries of `dep` whose specifier `counts` each
+/// `agree` with the others, `None` when none can be a target
+pub(super) fn entries_among(
+  dep: &DependencyCore,
+  arena: &[Instance],
+  counts: impl Fn(&Specifier) -> bool,
+  agree: impl Fn(&Specifier, &Specifier) -> bool,
+) -> Option<ReadOnlyEntries> {
+  let distinct = dep
     .peers(arena)
     .filter(|instance| can_be_target(instance) && counts(&instance.descriptor.specifier))
-    .map(|instance| &instance.descriptor.specifier);
-  specifiers.next().map(|first| {
-    if specifiers.all(|other| other.get_raw() == first.get_raw()) {
-      ReadOnlyTarget::Specifier(Rc::clone(first))
-    } else {
-      ReadOnlyTarget::Mismatch
-    }
+    .map(|instance| &instance.descriptor.specifier)
+    .fold(Vec::<Rc<Specifier>>::new(), |mut distinct, specifier| {
+      if !distinct.iter().any(|seen| is_same_text(seen, specifier)) {
+        distinct.push(Rc::clone(specifier));
+      }
+      distinct
+    });
+  if distinct.is_empty() {
+    return None;
+  }
+  let every_pair_agrees = distinct
+    .iter()
+    .enumerate()
+    .all(|(index, a)| distinct[index + 1..].iter().all(|b| agree(a, b)));
+  Some(if every_pair_agrees {
+    ReadOnlyEntries::Agree(distinct)
+  } else {
+    ReadOnlyEntries::Mismatch
   })
+}
+
+/// The read-only entry of `dep` its `catalog:` instances use, when they
+/// all reference one catalog which has one
+pub(super) fn entry_of_the_catalog_in_use(dep: &DependencyCore, ctx: &Context) -> Option<Rc<Specifier>> {
+  match &referenced_catalogs(dep, ctx)[..] {
+    [catalog_name] => dep
+      .peers(&ctx.instances)
+      .find(|entry| can_be_target(entry) && entry.catalog_name() == Some(catalog_name))
+      .map(|entry| Rc::clone(&entry.descriptor.specifier)),
+    _ => None,
+  }
 }
 
 /// A path is relative to the config dependency, so it cannot be copied into a package

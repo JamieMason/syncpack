@@ -2960,6 +2960,322 @@ mod read_only_entries {
     ]);
   }
 
+  const ENTRY_OWNERS: [(&str, &str); 3] = [(POLICY, "shared"), ("@acme/other", "extra"), ("@acme/third", "third")];
+
+  /// One catalog for each of `specifiers`, each owned by another config dependency
+  fn entries_of(specifiers: &[&str], group: serde_json::Value, direct: &str) -> TestBuilder {
+    let mut builder = TestBuilder::new()
+      .with_packages(vec![package("pkg-a", json!({"react": direct}))])
+      .with_version_group(group);
+    for ((owner, catalog), specifier) in ENTRY_OWNERS.iter().zip(specifiers) {
+      builder = builder.with_config_dependency_catalog(owner, catalog, &[("react", specifier)]);
+    }
+    builder
+  }
+
+  fn valid_entries(specifiers: &[&'static str]) -> Vec<ExpectedInstance> {
+    ENTRY_OWNERS
+      .iter()
+      .zip(specifiers)
+      .map(|((owner, catalog), specifier)| entry(InstanceState::valid(IsReadOnlyAndValid), "react", owner, catalog, specifier))
+      .collect()
+  }
+
+  fn same_minor() -> serde_json::Value {
+    json!({"dependencies": ["react"], "policy": "sameMinor"})
+  }
+
+  fn same_minor_preferring(prefer: &str) -> serde_json::Value {
+    json!({"dependencies": ["react"], "policy": "sameMinor", "preferVersion": prefer})
+  }
+
+  /// `direct` beside entries which agree on their minor is `state` and should be `expected`
+  async fn agreeing_entries_judge(
+    specifiers: &[&'static str],
+    group: serde_json::Value,
+    direct: &'static str,
+    state: InstanceState,
+    expected: &'static str,
+  ) {
+    let ctx = entries_of(specifiers, group, direct).run().await;
+    let mut instances = vec![local("pkg-a"), consumer(state, "react", "pkg-a", direct, expected)];
+    instances.extend(valid_entries(specifiers));
+    expect(&ctx).to_have_instances(instances);
+  }
+
+  #[tokio::test]
+  async fn entries_which_agree_on_the_minor_leave_instances_on_that_minor_valid_whatever_their_patch() {
+    for direct in ["19.1.3", "~19.1.9"] {
+      agreeing_entries_judge(
+        &["19.1.0", "19.1.5"],
+        same_minor(),
+        direct,
+        InstanceState::valid(SatisfiesSameMinorGroup),
+        direct,
+      )
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  async fn an_instance_identical_to_one_of_the_entries_which_agree_on_the_minor_is_identical() {
+    agreeing_entries_judge(
+      &["19.1.0", "19.1.5"],
+      same_minor(),
+      "19.1.5",
+      InstanceState::valid(IsIdenticalToReadOnly),
+      "19.1.5",
+    )
+    .await;
+  }
+
+  #[tokio::test]
+  async fn another_minor_is_fixed_to_the_lowest_entry_when_the_group_has_no_preferred_version() {
+    agreeing_entries_judge(
+      &["19.1.5", "~19.1.0"],
+      same_minor(),
+      "19.0.3",
+      InstanceState::fixable(DiffersToReadOnlyMinor),
+      "19.1.0",
+    )
+    .await;
+  }
+
+  #[tokio::test]
+  async fn another_minor_is_fixed_to_the_highest_or_lowest_entry_as_the_group_prefers() {
+    for (prefer, expected) in [("highestSemver", "19.1.5"), ("lowestSemver", "19.1.0")] {
+      agreeing_entries_judge(
+        &["19.1.0", "19.1.5"],
+        same_minor_preferring(prefer),
+        "19.0.3",
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        expected,
+      )
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  async fn the_fix_to_entries_which_agree_on_the_minor_keeps_the_form_of_the_instance() {
+    for (direct, expected) in [
+      ("19.0.3", "19.1.0"),
+      ("~19.0.3", "~19.1.0"),
+      ("^19.0.3", "~19.1.0"),
+      ("npm:react@19.0.3", "npm:react@19.1.0"),
+      ("^19", "~19.1.0"),
+      ("19", "19.1.0"),
+    ] {
+      agreeing_entries_judge(
+        &["19.1.0", "19.1.5"],
+        same_minor(),
+        direct,
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        expected,
+      )
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  async fn the_fix_to_entries_which_agree_on_the_minor_follows_the_range_of_the_semver_group() {
+    for (range, expected) in [("", "19.1.0"), ("~", "~19.1.0"), ("^", "~19.1.0")] {
+      let ctx = entries_of(&["19.1.0", "19.1.5"], same_minor(), "19.0.3")
+        .with_semver_group(json!({"packages": ["pkg-a"], "range": range}))
+        .run()
+        .await;
+      let mut instances = vec![
+        local("pkg-a"),
+        consumer(InstanceState::fixable(DiffersToReadOnlyMinor), "react", "pkg-a", "19.0.3", expected),
+      ];
+      instances.extend(valid_entries(&["19.1.0", "19.1.5"]));
+      expect(&ctx).to_have_instances(instances);
+    }
+  }
+
+  #[tokio::test]
+  async fn entries_in_different_forms_which_agree_on_the_minor_are_one_target() {
+    let specifiers = ["19.1.0", "npm:react@19.1.2", "github:acme/react#v19.1.0"];
+    agreeing_entries_judge(
+      &specifiers,
+      same_minor(),
+      "^19.2.0",
+      InstanceState::fixable(DiffersToReadOnlyMinor),
+      "~19.1.0",
+    )
+    .await;
+    agreeing_entries_judge(
+      &specifiers,
+      same_minor(),
+      "19.1.4",
+      InstanceState::valid(SatisfiesSameMinorGroup),
+      "19.1.4",
+    )
+    .await;
+  }
+
+  #[tokio::test]
+  async fn the_fix_does_not_depend_on_which_config_dependency_holds_which_entry() {
+    for specifiers in [["npm:react@19.1.0", "19.1.0"], ["19.1.0", "npm:react@19.1.0"]] {
+      agreeing_entries_judge(
+        &specifiers,
+        same_minor(),
+        "19.0.3",
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        "19.1.0",
+      )
+      .await;
+    }
+    for specifiers in [[">=19.1.0 <19.2.0", "19.1.0"], ["19.1.0", ">=19.1.0 <19.2.0"]] {
+      agreeing_entries_judge(
+        &specifiers,
+        same_minor(),
+        "19.0.3",
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        "19.1.0",
+      )
+      .await;
+    }
+    for specifiers in [["19.1.0", ">=19.1.0 <19.2.0"], [">=19.1.0 <19.2.0", "19.1.0"]] {
+      agreeing_entries_judge(
+        &specifiers,
+        same_minor_preferring("highestSemver"),
+        "npm:react@19.0.3",
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        "npm:react@19.1.0",
+      )
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  async fn a_complex_entry_beside_other_entries_is_never_copied_over_the_form_of_the_instance() {
+    for (direct, expected) in [("19.0.3", "19.1.0"), ("~19.0.3", "~19.1.0")] {
+      agreeing_entries_judge(
+        &["19.1.0 || 19.1.3", "19.1.2"],
+        same_minor(),
+        direct,
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        expected,
+      )
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  async fn a_single_complex_entry_is_fixed_to_its_floor_in_the_form_of_the_instance() {
+    for (direct, expected) in [("19.0.3", "19.1.1"), ("npm:react@^19.0.3", "npm:react@~19.1.1")] {
+      agreeing_entries_judge(
+        &[">=19.1.1 <19.2.0"],
+        same_minor(),
+        direct,
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        expected,
+      )
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  async fn an_alias_of_another_package_never_agrees_with_entries_for_the_dependency_itself() {
+    for specifiers in [["19.1.5", "npm:preact@19.1.9"], ["npm:preact@19.1.9", "19.1.5"]] {
+      for group in [
+        same_minor(),
+        same_minor_preferring("highestSemver"),
+        same_minor_preferring("lowestSemver"),
+      ] {
+        agreeing_entries_judge(&specifiers, group, "19.0.3", InstanceState::unfixable(ReadOnlyMismatch), "19.0.3").await;
+      }
+    }
+  }
+
+  #[tokio::test]
+  async fn an_alias_of_the_same_package_agrees_with_entries_for_the_dependency_itself() {
+    agreeing_entries_judge(
+      &["19.1.5", "npm:react@19.1.9"],
+      same_minor_preferring("highestSemver"),
+      "19.0.3",
+      InstanceState::fixable(DiffersToReadOnlyMinor),
+      "19.1.9",
+    )
+    .await;
+  }
+
+  #[tokio::test]
+  async fn a_single_ranged_alias_of_another_package_is_fixed_to_with_its_name_kept() {
+    agreeing_entries_judge(
+      &["npm:preact@>=19.1.0 <19.2.0"],
+      same_minor(),
+      "19.0.3",
+      InstanceState::fixable(DiffersToReadOnlyMinor),
+      "npm:preact@19.1.0",
+    )
+    .await;
+  }
+
+  #[tokio::test]
+  async fn prereleases_are_skipped_when_choosing_among_entries_unless_every_entry_is_one() {
+    let cases: [(&[&str; 2], serde_json::Value, &str); 5] = [
+      (&["19.1.0-rc.1", "19.1.4"], same_minor(), "19.1.4"),
+      (&["19.1.4", "19.1.0-rc.1"], same_minor_preferring("lowestSemver"), "19.1.4"),
+      (&["19.1.4", "19.1.5-rc.0"], same_minor_preferring("highestSemver"), "19.1.4"),
+      (&["19.1.0-rc.1", "19.1.0-rc.2"], same_minor(), "19.1.0-rc.1"),
+      (
+        &["19.1.0-rc.1", "19.1.0-rc.2"],
+        same_minor_preferring("highestSemver"),
+        "19.1.0-rc.2",
+      ),
+    ];
+    for (specifiers, group, expected) in cases {
+      agreeing_entries_judge(
+        specifiers,
+        group,
+        "19.0.3",
+        InstanceState::fixable(DiffersToReadOnlyMinor),
+        expected,
+      )
+      .await;
+    }
+  }
+
+  #[tokio::test]
+  async fn an_entry_which_allows_other_minors_blocks_the_group_when_listed_after_an_entry_on_the_same_minor() {
+    let ctx = entries_of(&["~19.1.0", "^19.1.0"], same_minor(), "19.1.0").run().await;
+    expect(&ctx).to_have_instances(vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorBlockedByReadOnly), "react", "pkg-a", "19.1.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "~19.1.0"),
+      entry(
+        InstanceState::unfixable(SameMinorBlockedByReadOnly),
+        "react",
+        "@acme/other",
+        "extra",
+        "^19.1.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn another_major_is_not_fixed_to_entries_which_agree_on_the_minor() {
+    let ctx = entries_of(&["19.1.0", "19.1.5"], same_minor(), "18.3.1").run().await;
+    let mut instances = vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(SameMinorHasMajorMismatch), "react", "pkg-a", "18.3.1"),
+    ];
+    instances.extend(valid_entries(&["19.1.0", "19.1.5"]));
+    expect(&ctx).to_have_instances(instances);
+  }
+
+  #[tokio::test]
+  async fn entries_on_different_minors_leave_the_instance_unfixable() {
+    let ctx = entries_of(&["19.1.0", "19.2.0"], same_minor(), "19.0.3").run().await;
+    let mut instances = vec![
+      local("pkg-a"),
+      consumer_left_as_is(InstanceState::unfixable(ReadOnlyMismatch), "react", "pkg-a", "19.0.3"),
+    ];
+    instances.extend(valid_entries(&["19.1.0", "19.2.0"]));
+    expect(&ctx).to_have_instances(instances);
+  }
+
   #[tokio::test]
   async fn an_entry_which_allows_other_minors_beside_several_catalogs_is_left_to_the_catalogs() {
     let ctx = TestBuilder::new()
@@ -3068,7 +3384,7 @@ mod read_only_entries {
   }
 
   #[tokio::test]
-  async fn an_entry_which_allows_one_minor_by_a_complex_range_is_copied_as_written() {
+  async fn an_entry_which_allows_one_minor_by_a_complex_range_is_fixed_to_its_floor_in_the_form_of_the_instance() {
     for entry_specifier in [">=19.1.0 <19.2.0", "19.1.0 || 19.1.2", ">=19.1.0 <19.1.5"] {
       let ctx = project_of(entry_specifier)
         .with_packages(vec![package("pkg-a", json!({"react": "19.0.5"}))])
@@ -3076,13 +3392,7 @@ mod read_only_entries {
         .await;
       expect(&ctx).to_have_instances(vec![
         local("pkg-a"),
-        consumer(
-          InstanceState::fixable(DiffersToReadOnlyMinor),
-          "react",
-          "pkg-a",
-          "19.0.5",
-          entry_specifier,
-        ),
+        consumer(InstanceState::fixable(DiffersToReadOnlyMinor), "react", "pkg-a", "19.0.5", "19.1.0"),
         entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", entry_specifier),
       ]);
     }
@@ -3287,22 +3597,16 @@ mod read_only_entries {
     ]);
   }
 
-  /// Dropping the git source would install a different package
+  /// The git source of an entry is never written to an instance
   #[tokio::test]
-  async fn a_pinned_git_entry_is_copied_in_the_form_it_is_written() {
+  async fn a_pinned_git_entry_is_fixed_to_as_a_plain_version() {
     let ctx = project_of("github:o/r#v19.1.0")
       .with_packages(vec![package("pkg-a", json!({"react": "19.0.5"}))])
       .run()
       .await;
     expect(&ctx).to_have_instances(vec![
       local("pkg-a"),
-      consumer(
-        InstanceState::fixable(DiffersToReadOnlyMinor),
-        "react",
-        "pkg-a",
-        "19.0.5",
-        "github:o/r#v19.1.0",
-      ),
+      consumer(InstanceState::fixable(DiffersToReadOnlyMinor), "react", "pkg-a", "19.0.5", "19.1.0"),
       entry(
         InstanceState::valid(IsReadOnlyAndValid),
         "react",
@@ -3538,11 +3842,18 @@ mod read_only_entries {
     ]);
   }
 
-  /// Dropping the git source would install a different package, and a range
-  /// would turn the pinned tag into a tag range
+  /// The git source of an entry is never written to an instance, which gets
+  /// the version of the tag in the range priority of its own form
   #[tokio::test]
-  async fn a_pinned_git_entry_is_copied_exactly_whatever_range_the_instance_or_its_group_has() {
-    for (consumer_specifier, range) in [("^19.2.0", None), ("~19.2.0", None), ("19.2.0", Some("~")), ("^19.2.0", Some("~"))] {
+  async fn a_pinned_git_entry_is_fixed_to_as_a_plain_version_in_the_range_priority_of_the_instance() {
+    for (consumer_specifier, range, expected) in [
+      ("^19.2.0", None, "~19.1.0"),
+      ("~19.2.0", None, "~19.1.0"),
+      ("19.2.0", None, "19.1.0"),
+      ("19.2.0", Some("~"), "~19.1.0"),
+      ("^19.2.0", Some("~"), "~19.1.0"),
+      ("^19.2.0", Some(""), "19.1.0"),
+    ] {
       let mut builder = project_of("github:acme/react#v19.1.0").with_packages(vec![package("pkg-a", json!({"react": consumer_specifier}))]);
       if let Some(range) = range {
         builder = builder.with_semver_group(json!({"packages": ["pkg-a"], "range": range}));
@@ -3555,7 +3866,7 @@ mod read_only_entries {
           "react",
           "pkg-a",
           consumer_specifier,
-          "github:acme/react#v19.1.0",
+          expected,
         ),
         entry(
           InstanceState::valid(IsReadOnlyAndValid),
@@ -3665,10 +3976,10 @@ mod read_only_entries {
     }
 
     #[tokio::test]
-    async fn a_complex_entry_which_a_group_range_cannot_be_written_onto_is_expected_as_written() {
+    async fn a_complex_entry_which_a_group_range_cannot_be_written_onto_expects_its_floor_with_a_tilde() {
       for entry_specifier in [">=19.1.0 <19.2.0", "19.1.0 || 19.1.2"] {
         for consumer_specifier in ["19.0.5", "^19.0.5"] {
-          is_expected_as(entry_specifier, consumer_specifier, Some("^"), entry_specifier).await;
+          is_expected_as(entry_specifier, consumer_specifier, Some("^"), "~19.1.0").await;
         }
       }
     }

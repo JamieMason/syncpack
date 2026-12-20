@@ -38,6 +38,10 @@ This is the loosest version group policy. It does **not** enforce identical vers
 - `>=1.0.0` and `<1.0.0` ✗
 - `~1.0.0` and `1.4.2` ✗ (`~1.0.0` covers 1.0.x, the exact version 1.4.2 is outside it)
 
+Read-only entries of catalogs owned by config dependencies, which syncpack cannot change, must overlap each other too. When some pair of entries does not overlap, they are a [ReadOnlyMismatch](STATUS_READ_ONLY_MISMATCH), so `^19.1.0` and `~19.1.0` agree. With a single entry, or when the `catalog:` instances use one read-only catalog, that entry is the target: an instance which does not overlap it is fixed to it ([DiffersToReadOnly](STATUS_DIFFERS_TO_READ_ONLY)) and one which does is left as it is.
+
+With several agreeing entries and no single catalog in use, syncpack never picks one. An instance identical to an entry is [IsIdenticalToReadOnly](STATUS_IS_IDENTICAL_TO_READ_ONLY). One whose range overlaps every entry and every other instance is valid. Any other is a [SameRangeMismatch](STATUS_SAME_RANGE_MISMATCH) which fix does not change.
+
 Mismatches in a Same Range group are **unfixable**. Syncpack cannot auto-fix them because it doesn't know which range should change. You'll need to resolve these manually.
 
 ## Configuration
