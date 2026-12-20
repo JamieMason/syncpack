@@ -6075,38 +6075,113 @@ mod read_only_entries {
     ]);
   }
 
+  /// Runs the scenario in a default group and in a lowestSemver group
+  async fn highest_and_lowest(scenario: impl Fn() -> TestBuilder, check: impl Fn(&crate::Context)) {
+    for prefer in [None, Some("lowestSemver")] {
+      let mut builder = scenario();
+      if let Some(prefer) = prefer {
+        builder = builder.with_version_group(json!({"dependencies": ["react"], "preferVersion": prefer}));
+      }
+      check(&builder.run().await);
+    }
+  }
+
   #[tokio::test]
   async fn the_version_of_a_local_package_still_decides_first() {
-    let ctx = builder("^19.0.0")
-      .with_packages(vec![
-        json!({"name": "react", "version": "18.3.1"}),
-        package("pkg-a", json!({"react": "17.0.0"})),
-        package("pkg-b", json!({"react": "catalog:shared"})),
-      ])
-      .run()
-      .await;
-    expect(&ctx).to_have_instances(vec![
-      local_at("react", "18.3.1"),
-      local("pkg-a"),
-      local("pkg-b"),
-      consumer(InstanceState::fixable(DiffersToLocal), "react", "pkg-a", "17.0.0", "18.3.1"),
-      consumer_left_as_is(
-        InstanceState::suspect(DependsOnStaleReadOnlyEntry),
-        "react",
-        "pkg-b",
-        "catalog:shared",
-      ),
-      ExpectedInstance {
-        expected: Some("18.3.1"),
-        ..entry(
-          InstanceState::unfixable(ReadOnlyDiffersToLocal),
-          "react",
-          POLICY,
-          "shared",
-          "^19.0.0",
-        )
+    highest_and_lowest(
+      || {
+        builder("^19.0.0").with_packages(vec![
+          json!({"name": "react", "version": "18.3.1"}),
+          package("pkg-a", json!({"react": "17.0.0"})),
+          package("pkg-b", json!({"react": "catalog:shared"})),
+        ])
       },
-    ]);
+      |ctx| {
+        expect(ctx).to_have_instances(vec![
+          local_at("react", "18.3.1"),
+          local("pkg-a"),
+          local("pkg-b"),
+          consumer(InstanceState::fixable(DiffersToLocal), "react", "pkg-a", "17.0.0", "18.3.1"),
+          consumer_left_as_is(
+            InstanceState::suspect(DependsOnStaleReadOnlyEntry),
+            "react",
+            "pkg-b",
+            "catalog:shared",
+          ),
+          ExpectedInstance {
+            expected: Some("18.3.1"),
+            ..entry(
+              InstanceState::unfixable(ReadOnlyDiffersToLocal),
+              "react",
+              POLICY,
+              "shared",
+              "^19.0.0",
+            )
+          },
+        ]);
+      },
+    )
+    .await;
+  }
+
+  mod local_package_beside_an_entry {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_catalog_user_of_an_entry_equal_to_the_local_version_is_in_the_catalog() {
+      highest_and_lowest(
+        || {
+          builder("19.0.0").with_packages(vec![
+            json!({"name": "react", "version": "19.0.0"}),
+            package("pkg-a", json!({"react": "catalog:shared"})),
+          ])
+        },
+        |ctx| {
+          expect(ctx).to_have_instances(vec![
+            local_at("react", "19.0.0"),
+            local("pkg-a"),
+            consumer(
+              InstanceState::valid(IsCatalog),
+              "react",
+              "pkg-a",
+              "catalog:shared",
+              "catalog:shared",
+            ),
+            valid_entry("19.0.0"),
+          ]);
+        },
+      )
+      .await;
+    }
+
+    #[tokio::test]
+    async fn an_entry_beside_an_invalid_local_version_is_valid_and_other_instances_depend_on_the_invalid_local_package() {
+      highest_and_lowest(
+        || {
+          builder("^19.0.0").with_packages(vec![
+            json!({"name": "react", "version": "not-a-version"}),
+            package("pkg-a", json!({"react": "^18.0.0"})),
+          ])
+        },
+        |ctx| {
+          expect(ctx).to_have_instances(vec![
+            ExpectedInstance {
+              state: InstanceState::suspect(InvalidLocalVersion),
+              dependency_name: "react",
+              id: "react in /version of react",
+              actual: "not-a-version",
+              expected: Some("not-a-version"),
+              overridden: None,
+              severity: None,
+            },
+            local("pkg-a"),
+            consumer_left_as_is(InstanceState::unfixable(DependsOnInvalidLocalPackage), "react", "pkg-a", "^18.0.0"),
+            valid_entry("^19.0.0"),
+          ]);
+        },
+      )
+      .await;
+    }
   }
 
   /// Writing the entry in the range of the group would give `19.1.0`, which

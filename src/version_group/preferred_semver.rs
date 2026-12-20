@@ -152,7 +152,9 @@ fn is_not_a_catalog_definition(instance: &Instance, level: usize) -> bool {
 fn visit_invalid_local_package(dep: &DependencyCore, arena: &[Instance]) {
   debug!("{L2}it has an invalid local instance");
   for instance in dep.visit_peers(arena, 3) {
-    if instance.is_local_instance {
+    if instance.is_read_only {
+      read_only::mark_entry_valid(instance, 4);
+    } else if instance.is_local_instance {
       debug!("{L4}it is the invalid local instance");
       debug!("{L5}mark as suspect");
       instance.mark_suspect(SuspectInstance::InvalidLocalVersion);
@@ -180,7 +182,7 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
     return;
   }
   debug!("{L4}it depends on the local instance");
-  if read_only::marked_as_stale(instance, dep, ctx, local_specifier) {
+  if read_only::marked_as_stale(instance, dep, ctx, local_specifier) || read_only::marked_as_user_of_entry(instance, dep, ctx) {
     return;
   }
   if instance.descriptor.specifier.is_link() {

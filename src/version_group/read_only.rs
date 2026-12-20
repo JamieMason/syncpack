@@ -105,7 +105,7 @@ pub(super) fn marked_as_user_of_entry_left_out(
 
 /// Mark a `catalog:` instance which uses a read-only entry, returning
 /// whether it was marked
-fn marked_as_user_of_entry(instance: &Instance, dep: &DependencyCore, ctx: &Context) -> bool {
+pub(super) fn marked_as_user_of_entry(instance: &Instance, dep: &DependencyCore, ctx: &Context) -> bool {
   entry_used_by(instance, dep, ctx)
     .and_then(Instance::catalog_name)
     .map(|catalog_name| mark_catalog_user(instance, ctx, catalog_name))

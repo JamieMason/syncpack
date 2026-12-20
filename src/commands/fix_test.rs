@@ -3277,6 +3277,24 @@ mod read_only_entries {
     assert!(!run.recorder.warned_of_unfixable_issues.get());
   }
 
+  #[tokio::test]
+  async fn a_catalog_user_of_an_entry_equal_to_the_local_version_stays_on_the_catalog() {
+    let run = fix(
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "19.0.0")])
+        .with_packages(vec![
+          json!({"name": "react", "version": "19.0.0"}),
+          package("pkg-a", json!({"react": "catalog:shared"})),
+        ]),
+    )
+    .await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    assert_eq!(run.written_react(), None);
+    assert_eq!(run.written(OWNER_CONFIG), None);
+    assert_eq!(run.written("pnpm-workspace.yaml"), None);
+    assert!(run.recorder.fixed.borrow().is_empty(), "{:?}", run.recorder.fixed.borrow());
+  }
+
   /// The entry differs from the pin or snap target, fix cannot change it, and
   /// lint after fix reports the same status with the target expected
   async fn assert_entry_stays_suspect_with_the_target(group: serde_json::Value, status: &'static str, target: &'static str) {
