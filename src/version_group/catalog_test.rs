@@ -3826,6 +3826,150 @@ mod read_only_catalogs {
   }
 
   #[tokio::test]
+  async fn a_direct_dependency_beside_a_user_of_a_stale_entry_is_blocked_and_the_user_depends_on_a_stale_entry() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_packages(vec![
+        json!({"name": "react", "version": "18.3.1"}),
+        package("pkg-a", json!({"react": "^18.0.0"})),
+        package("pkg-b", json!({"react": "catalog:shared"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::suspect(RefuseToCatalogLocal),
+        dependency_name: "react",
+        id: "react in /version of react",
+        actual: "18.3.1",
+        expected: Some("18.3.1"),
+        overridden: None,
+        severity: None,
+      },
+      local("pkg-a"),
+      local("pkg-b"),
+      ExpectedInstance {
+        state: InstanceState::unfixable(NotUsingCatalogBlockedByStaleEntry),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^18.0.0",
+        expected: Some("catalog:shared"),
+        overridden: None,
+        severity: None,
+      },
+      consumer_left_as_is(
+        InstanceState::suspect(DependsOnStaleReadOnlyEntry),
+        "react",
+        "pkg-b",
+        "catalog:shared",
+      ),
+      ExpectedInstance {
+        state: InstanceState::unfixable(ReadOnlyDiffersToLocal),
+        dependency_name: "react",
+        id: "react in /catalogs/shared of @acme/policy",
+        actual: "^19.0.0",
+        expected: Some("18.3.1"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_dependency_is_blocked_when_only_the_read_only_catalog_of_several_defines_it() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+      .with_pnpm_catalogs("catalogs:\n  other:\n    lodash: ^4.0.0\n")
+      .with_packages(vec![
+        json!({"name": "react", "version": "18.3.1"}),
+        package("pkg-a", json!({"react": "^18.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    let state = ctx
+      .instances
+      .iter()
+      .find(|i| i.id == "react in /dependencies of pkg-a")
+      .map(|i| i.state.borrow().get_name().to_string());
+    assert_eq!(state.as_deref(), Some("NotUsingCatalogBlockedByStaleEntry"));
+  }
+
+  #[tokio::test]
+  async fn a_direct_dependency_is_still_moved_onto_an_entry_equal_to_the_local_version() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "18.3.1")])
+      .with_packages(vec![
+        json!({"name": "react", "version": "18.3.1"}),
+        package("pkg-a", json!({"react": "^18.0.0"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::suspect(RefuseToCatalogLocal),
+        dependency_name: "react",
+        id: "react in /version of react",
+        actual: "18.3.1",
+        expected: Some("18.3.1"),
+        overridden: None,
+        severity: None,
+      },
+      local("pkg-a"),
+      ExpectedInstance {
+        state: InstanceState::fixable(NotUsingCatalog(CatalogName::Named("shared".to_string()))),
+        dependency_name: "react",
+        id: "react in /dependencies of pkg-a",
+        actual: "^18.0.0",
+        expected: Some("catalog:shared"),
+        overridden: None,
+        severity: None,
+      },
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "18.3.1"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_direct_dependency_is_still_moved_onto_an_entry_when_the_local_version_is_invalid() {
+    for version in [None, Some("banana"), Some("^18.3.1")] {
+      let mut local_package = json!({"name": "react"});
+      if let Some(v) = version {
+        local_package["version"] = json!(v);
+      }
+      let ctx = TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+        .with_packages(vec![local_package, package("pkg-a", json!({"react": "^18.0.0"}))])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        ExpectedInstance {
+          state: InstanceState::suspect(RefuseToCatalogLocal),
+          dependency_name: "react",
+          id: "react in /version of react",
+          actual: version.unwrap_or(""),
+          expected: Some(version.unwrap_or("")),
+          overridden: None,
+          severity: None,
+        },
+        local("pkg-a"),
+        ExpectedInstance {
+          state: InstanceState::fixable(NotUsingCatalog(CatalogName::Named("shared".to_string()))),
+          dependency_name: "react",
+          id: "react in /dependencies of pkg-a",
+          actual: "^18.0.0",
+          expected: Some("catalog:shared"),
+          overridden: None,
+          severity: None,
+        },
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
+      ]);
+    }
+  }
+
+  #[tokio::test]
   async fn a_catalog_user_of_an_entry_equal_to_the_local_version_stays_on_the_catalog() {
     let ctx = TestBuilder::new()
       .with_config_dependency_catalog(POLICY, "shared", &[("react", "18.3.1")])

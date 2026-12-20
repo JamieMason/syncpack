@@ -9,7 +9,7 @@ import SeverityTable from "@partials/severity/table-fixable.mdx";
 ## When this happens
 
 - ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group
-- ✓ Instance's dependency is defined in exactly one catalog
+- ✓ Instance's dependency is defined in exactly one catalog, unless that catalog is owned by a config dependency and its entry differs from the local package's version ([NotUsingCatalogBlockedByStaleEntry](STATUS_NOT_USING_CATALOG_BLOCKED_BY_STALE_ENTRY))
 - ✘ Instance does not use the `catalog:` protocol
 - ! Fix: replace specifier with `catalog:` or `catalog:{name}`
 

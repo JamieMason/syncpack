@@ -147,6 +147,7 @@ export function linkAliases() {
     STATUS_NON_SEMVER_MISMATCH: '/status/non-semver-mismatch/',
     STATUS_NOT_USING_CATALOG: '/status/not-using-catalog/',
     STATUS_NOT_USING_CATALOG_AND_CATALOG_UNKNOWN: '/status/not-using-catalog-and-catalog-unknown/',
+    STATUS_NOT_USING_CATALOG_BLOCKED_BY_STALE_ENTRY: '/status/not-using-catalog-blocked-by-stale-entry/',
     STATUS_PACKAGE_PROPERTIES_ARE_NOT_SORTED: '/status/package-properties-are-not-sorted/',
     STATUS_PIN_OVERRIDES_SEMVER_RANGE: '/status/pin-overrides-semver-range/',
     STATUS_PIN_OVERRIDES_SEMVER_RANGE_MISMATCH: '/status/pin-overrides-semver-range-mismatch/',

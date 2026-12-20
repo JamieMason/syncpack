@@ -14,7 +14,7 @@ This read-only catalog entry's version differs from the version of the local pac
 - ✘ It mismatches the version of the [Local Instance](REF_GLOSSARY#local-instance) of the same name
 - ? Syncpack cannot change it: publish a new version of the config dependency
 
-Its expected version is the local package's exact version, which is also the target for the other instances in the group. In a [Catalog](VERSION_GROUP_CATALOG) version group the other instances are pointed at the catalog instead: its `catalog:` users get [DependsOnStaleReadOnlyEntry](STATUS_DEPENDS_ON_STALE_READ_ONLY_ENTRY) and the local instance gets [RefuseToCatalogLocal](STATUS_REFUSE_TO_CATALOG_LOCAL).
+Its expected version is the local package's exact version, which is also the target for the other instances in the group. In a [Catalog](VERSION_GROUP_CATALOG) version group the other instances are not pointed at the catalog: its `catalog:` users get [DependsOnStaleReadOnlyEntry](STATUS_DEPENDS_ON_STALE_READ_ONLY_ENTRY), direct instances get [NotUsingCatalogBlockedByStaleEntry](STATUS_NOT_USING_CATALOG_BLOCKED_BY_STALE_ENTRY) and the local instance gets [RefuseToCatalogLocal](STATUS_REFUSE_TO_CATALOG_LOCAL).
 
 A local package whose version is missing, not semver, or not exact, such as `^18.3.1`, never gives an entry this status.
 

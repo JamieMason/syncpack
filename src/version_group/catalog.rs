@@ -40,7 +40,15 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
       {
         continue;
       }
-      visit_instance(instance, ctx, catalog_count, missing_by_name.as_ref(), unwritable);
+      visit_instance(
+        instance,
+        dep,
+        ctx,
+        valid_local_specifier.as_ref(),
+        catalog_count,
+        missing_by_name.as_ref(),
+        unwritable,
+      );
     }
     if let Some(local_specifier) = &valid_local_specifier {
       read_only::mark_entries_which_differ_to_local(dep, &ctx.instances, local_specifier);
@@ -71,7 +79,9 @@ fn catalog_to_add_missing_to(ctx: &Context, catalog_names: &[CatalogName]) -> Op
 
 fn visit_instance(
   instance: &Instance,
+  dep: &DependencyCore,
   ctx: &Context,
+  valid_local_specifier: Option<&Rc<Specifier>>,
   catalog_count: usize,
   missing_by_name: Option<&HashMap<Name, Missing>>,
   unwritable: Option<Unwritable>,
@@ -90,6 +100,9 @@ fn visit_instance(
     return visit_catalog_reference(instance, ctx, &referenced_name, defining_catalogs);
   }
   if let [only_catalog] = defining_catalogs {
+    if valid_local_specifier.is_some_and(|local_specifier| read_only::entry_is_stale(instance, dep, ctx, only_catalog, local_specifier)) {
+      return read_only::mark_blocked_by_stale_entry(instance, only_catalog);
+    }
     return point_at_only_catalog(instance, only_catalog);
   }
   if let Some(missing) = missing_by_name.and_then(|by_name| by_name.get(&instance.descriptor.name)) {

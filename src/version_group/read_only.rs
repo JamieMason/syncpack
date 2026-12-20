@@ -3,7 +3,7 @@ use {
     catalog_name::CatalogName,
     context::Context,
     disk::PnpmWorkspace,
-    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance},
+    instance::{FixableInstance, Instance, Name, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance},
     specifier::Specifier,
     version_group::{
       DependencyCore,
@@ -292,11 +292,36 @@ fn referenced_catalogs_among(dep: &DependencyCore, ctx: &Context, counts: impl F
 
 /// The read-only entry of `dep` used by this `catalog:` instance, if it uses one
 fn entry_used_by<'a>(instance: &Instance, dep: &'a DependencyCore, ctx: &'a Context) -> Option<&'a Instance> {
-  referenced_catalog(instance, ctx).and_then(|catalog_name| {
-    dep
-      .peers(&ctx.instances)
-      .find(|entry| entry.is_read_only && entry.descriptor.name == instance.descriptor.name && entry.catalog_name() == Some(&catalog_name))
-  })
+  referenced_catalog(instance, ctx).and_then(|catalog_name| entry_in(dep, ctx, &instance.descriptor.name, &catalog_name))
+}
+
+/// The read-only entry for `name` in `catalog_name`, if it has one
+fn entry_in<'a>(dep: &'a DependencyCore, ctx: &'a Context, name: &Name, catalog_name: &CatalogName) -> Option<&'a Instance> {
+  dep
+    .peers(&ctx.instances)
+    .find(|entry| entry.is_read_only && entry.descriptor.name == *name && entry.catalog_name() == Some(catalog_name))
+}
+
+/// Does `catalog_name` have a read-only entry for this instance which
+/// differs to the local package?
+pub(super) fn entry_is_stale(
+  instance: &Instance,
+  dep: &DependencyCore,
+  ctx: &Context,
+  catalog_name: &CatalogName,
+  local_specifier: &Rc<Specifier>,
+) -> bool {
+  entry_in(dep, ctx, &instance.descriptor.name, catalog_name).is_some_and(|entry| differs_to_local(entry, local_specifier))
+}
+
+/// Mark an instance which should use `catalog_name`, whose read-only entry
+/// differs to the local package, so moving onto it would make it stale
+pub(super) fn mark_blocked_by_stale_entry(instance: &Instance, catalog_name: &CatalogName) {
+  debug!("its catalog's read-only entry differs to the local package; mark as NotUsingCatalogBlockedByStaleEntry");
+  instance.mark_unfixable_with_expected(
+    UnfixableInstance::NotUsingCatalogBlockedByStaleEntry,
+    &catalog_name.target_specifier(),
+  );
 }
 
 /// Mark a `catalog:` instance which uses a stale read-only entry, returning

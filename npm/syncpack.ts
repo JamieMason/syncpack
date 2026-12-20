@@ -394,6 +394,7 @@ export type StatusCode =
   | 'ReadOnlyMismatch'
   | 'ReadOnlyDiffersToLocal'
   | 'NotUsingCatalogAndCatalogUnknown'
+  | 'NotUsingCatalogBlockedByStaleEntry'
   | 'DiffersToCatalogAndCatalogsDisagree'
   | 'MissingFromCatalogAndNonSemverMismatch'
   | 'CannotInferCatalogFile'

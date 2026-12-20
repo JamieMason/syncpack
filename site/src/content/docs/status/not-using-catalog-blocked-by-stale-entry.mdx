@@ -1,0 +1,32 @@
+---
+title: NotUsingCatalogBlockedByStaleEntry
+status: unfixable
+description: Instance should use a catalog owned by a config dependency, whose entry differs from the local workspace package version
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+This instance should use `catalog:<name>`, but that entry differs from the local package's version and syncpack cannot change it, so it won't move the instance onto it until the config dependency is republished.
+
+- ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group
+- ✓ Instance's dependency is defined in exactly one catalog, which is owned by a config dependency
+- ✓ Instance does not use the `catalog:` protocol and is not the [Local Instance](REF_GLOSSARY#local-instance)
+- ✘ The catalog entry mismatches the version of the Local Instance of the same name
+- ? Syncpack does not move the instance onto an entry which would make it [DependsOnStaleReadOnlyEntry](STATUS_DEPENDS_ON_STALE_READ_ONLY_ENTRY) on the next run
+
+The expected specifier is `catalog:<name>`. Fix writes nothing, and lint shows the same status after fix. The entry itself is [ReadOnlyDiffersToLocal](STATUS_READ_ONLY_DIFFERS_TO_LOCAL).
+
+To resolve it, either:
+
+- Publish a new version of the config dependency whose entry matches the local package's version. The instance then becomes [NotUsingCatalog](STATUS_NOT_USING_CATALOG) and fix moves it.
+- Change the local package's version to match the entry.
+
+A local package whose version is missing or invalid does not make the entry stale, so the instance gets NotUsingCatalog as usual. When several catalogs define the dependency, the instance gets [NotUsingCatalogAndCatalogUnknown](STATUS_NOT_USING_CATALOG_AND_CATALOG_UNKNOWN).
+
+## Severity
+
+<SeverityUnfixable />
+
+A [`severity`](REF_SEVERITY) setting for NotUsingCatalog does not apply to this status.

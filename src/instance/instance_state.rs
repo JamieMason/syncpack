@@ -349,6 +349,11 @@ pub enum UnfixableInstance {
   /// - ✘ That catalog does not define the dependency
   /// - ? Syncpack cannot write to a config dependency
   MissingFromReadOnlyCatalog,
+  /// - ✓ Instance is in a catalog version group
+  /// - ✓ It should use `catalog:<name>`, the only catalog which defines it
+  /// - ✘ That catalog's entry is owned by a config dependency and differs to the local package's version
+  /// - ? Syncpack cannot change it, so it won't move the instance onto it until the config dependency is republished
+  NotUsingCatalogBlockedByStaleEntry,
   /// In a catalog version group:
   /// - ✓ Project has 0 or 1 catalogs
   /// - ✓ With 0 catalogs: the package manager can create catalogs

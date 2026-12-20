@@ -3378,6 +3378,32 @@ mod read_only_entries {
   }
 
   #[tokio::test]
+  async fn a_direct_dependency_blocked_by_a_stale_entry_is_not_written_and_lint_after_fix_still_shows_it() {
+    let build = || {
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+        .with_packages(vec![
+          json!({"name": "react", "version": "18.3.1"}),
+          package("pkg-a", json!({"react": "^18.0.0"})),
+        ])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+    };
+    let run = fix(build()).await;
+    assert!(run.result.is_err(), "the issue remains");
+    assert!(run.recorder.fixed.borrow().is_empty(), "{:?}", run.recorder.fixed.borrow());
+    assert_eq!(run.written_react(), None);
+    assert_eq!(run.written(OWNER_CONFIG), None);
+    assert_eq!(run.written("pnpm-workspace.yaml"), None);
+
+    let cycle = one_fix_settles(build).await.unwrap_or_else(|problem| panic!("{problem}"));
+    let consumer = find_instance(&cycle.after, "react in /dependencies of pkg-a");
+    assert_eq!(consumer.state.borrow().get_name(), "NotUsingCatalogBlockedByStaleEntry");
+    assert_eq!(consumer.descriptor.specifier.get_raw(), "^18.0.0");
+    let expected = consumer.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
+    assert_eq!(expected.as_deref(), Some("catalog:shared"));
+  }
+
+  #[tokio::test]
   async fn a_banned_entry_is_not_reported_as_removed() {
     let run = fix(project("^19.0.0", "^19.0.0").with_version_group(json!({"dependencies": ["react"], "isBanned": true}))).await;
     assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
