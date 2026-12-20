@@ -3669,7 +3669,13 @@ mod catalogs_owned_by_included_files {
         "catalog:shared",
         "catalog:shared",
       ),
-      definition("react", "react in /catalogs/shared of @acme/policy", "^19.0.0"),
+      instance(
+        InstanceState::valid(IsReadOnlyAndValid),
+        "react",
+        "react in /catalogs/shared of @acme/policy",
+        "^19.0.0",
+        "^19.0.0",
+      ),
     ]);
   }
 
@@ -3695,7 +3701,7 @@ mod catalogs_owned_by_included_files {
 mod read_only_catalogs {
   use {
     super::*,
-    crate::test::read_only::{POLICY, consumer_left_as_is, entry, local, package},
+    crate::test::read_only::{POLICY, consumer, consumer_left_as_is, entry, local, package},
   };
 
   #[tokio::test]
@@ -3709,7 +3715,7 @@ mod read_only_catalogs {
     expect(&ctx).to_have_instances(vec![
       local("pkg-a"),
       consumer_left_as_is(InstanceState::unfixable(MissingFromReadOnlyCatalog), "react", "pkg-a", "^19.0.0"),
-      entry(InstanceState::valid(IsCatalogDefinition), "lodash", POLICY, "shared", "^4.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "lodash", POLICY, "shared", "^4.0.0"),
     ]);
   }
 
@@ -3732,7 +3738,7 @@ mod read_only_catalogs {
         overridden: None,
         severity: None,
       },
-      entry(InstanceState::valid(IsCatalogDefinition), "react", POLICY, "shared", "^19.0.0"),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
     ]);
   }
 
@@ -3807,8 +3813,85 @@ mod read_only_catalogs {
         "pkg-b",
         "catalog:shared",
       ),
-      entry(InstanceState::valid(IsCatalogDefinition), "react", POLICY, "shared", "^19.0.0"),
+      ExpectedInstance {
+        state: InstanceState::unfixable(ReadOnlyDiffersToLocal),
+        dependency_name: "react",
+        id: "react in /catalogs/shared of @acme/policy",
+        actual: "^19.0.0",
+        expected: Some("18.3.1"),
+        overridden: None,
+        severity: None,
+      },
     ]);
+  }
+
+  #[tokio::test]
+  async fn a_catalog_user_of_an_entry_equal_to_the_local_version_stays_on_the_catalog() {
+    let ctx = TestBuilder::new()
+      .with_config_dependency_catalog(POLICY, "shared", &[("react", "18.3.1")])
+      .with_packages(vec![
+        json!({"name": "react", "version": "18.3.1"}),
+        package("pkg-b", json!({"react": "catalog:shared"})),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::suspect(RefuseToCatalogLocal),
+        dependency_name: "react",
+        id: "react in /version of react",
+        actual: "18.3.1",
+        expected: Some("18.3.1"),
+        overridden: None,
+        severity: None,
+      },
+      local("pkg-b"),
+      consumer(
+        InstanceState::valid(IsCatalog),
+        "react",
+        "pkg-b",
+        "catalog:shared",
+        "catalog:shared",
+      ),
+      entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "18.3.1"),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn an_entry_is_never_stale_against_a_local_package_with_an_invalid_version() {
+    for version in [None, Some("banana"), Some("^18.3.1")] {
+      let mut local_package = json!({"name": "react"});
+      if let Some(v) = version {
+        local_package["version"] = json!(v);
+      }
+      let ctx = TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+        .with_packages(vec![local_package, package("pkg-b", json!({"react": "catalog:shared"}))])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        ExpectedInstance {
+          state: InstanceState::suspect(RefuseToCatalogLocal),
+          dependency_name: "react",
+          id: "react in /version of react",
+          actual: version.unwrap_or(""),
+          expected: Some(version.unwrap_or("")),
+          overridden: None,
+          severity: None,
+        },
+        local("pkg-b"),
+        consumer(
+          InstanceState::valid(IsCatalog),
+          "react",
+          "pkg-b",
+          "catalog:shared",
+          "catalog:shared",
+        ),
+        entry(InstanceState::valid(IsReadOnlyAndValid), "react", POLICY, "shared", "^19.0.0"),
+      ]);
+    }
   }
 
   #[tokio::test]

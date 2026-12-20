@@ -8,5 +8,7 @@ description: Dependency is an entry of a catalog owned by a config dependency, w
 
 - ✓ Instance is an entry of a catalog owned by a config dependency
 - ! Syncpack never changes it, so it is valid as it is
+- ✓ Also in a [Catalog](VERSION_GROUP_CATALOG) version group, where editable catalog definitions are [IsCatalogDefinition](STATUS_IS_CATALOG_DEFINITION) instead
+- ✓ Also when the local package of the same name has no version, a version which is not semver, or a version which is not exact such as `^18.3.1`: it is never compared to the entry
 - ✓ Also when its version group is [Same Minor](VERSION_GROUP_SAME_MINOR) and the entry names no version, such as a tag, URL, unpinned git specifier, `workspace:` specifier, `*` or `latest`: it is left out of the group, even beside a local package of the same name
 - ✓ Also when its version group is [Pinned](VERSION_GROUP_PINNED) or [Snapped To](VERSION_GROUP_SNAPPED_TO) and the entry already equals the pin or snap target

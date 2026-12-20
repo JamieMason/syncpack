@@ -6,5 +6,7 @@ description: Instance is a catalog definition and the source of truth for siblin
 
 ## When this happens
 
-- ✓ Instance is a catalog definition in `pnpm-workspace.yaml` or root `package.json`
+- ✓ Instance is an editable catalog definition in `pnpm-workspace.yaml` or root `package.json`
 - ✓ Zero or more siblings use the `catalog:` protocol for this dependency
+
+Entries of a catalog owned by a config dependency are [IsReadOnlyAndValid](STATUS_IS_READ_ONLY_AND_VALID) instead.

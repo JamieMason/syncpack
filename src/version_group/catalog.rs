@@ -30,15 +30,20 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
     let missing_by_name = add_missing_to
       .as_ref()
       .map(|catalog_name| missing_from_catalog_by_name(catalog_name, dep, &ctx.instances, true));
-    let local_specifier = dep.get_local_specifier(&ctx.instances);
+    let valid_local_specifier = dep
+      .get_local_specifier(&ctx.instances)
+      .filter(|_| !dep.has_local_instance_with_invalid_specifier(&ctx.instances));
     for instance in dep.visit_peers(&ctx.instances, 2) {
-      if local_specifier
+      if valid_local_specifier
         .as_ref()
         .is_some_and(|local_specifier| read_only::marked_as_stale(instance, dep, ctx, local_specifier))
       {
         continue;
       }
       visit_instance(instance, ctx, catalog_count, missing_by_name.as_ref(), unwritable);
+    }
+    if let Some(local_specifier) = &valid_local_specifier {
+      read_only::mark_entries_which_differ_to_local(dep, &ctx.instances, local_specifier);
     }
   }
 }
@@ -71,6 +76,9 @@ fn visit_instance(
   missing_by_name: Option<&HashMap<Name, Missing>>,
   unwritable: Option<Unwritable>,
 ) {
+  if instance.is_catalog_instance() && instance.is_read_only {
+    return read_only::mark_entry_valid(instance, 3);
+  }
   let defining_catalogs = ctx.catalogs_defining(&instance.descriptor.name);
   if instance.is_catalog_instance() {
     return mark_catalog_definition(instance);

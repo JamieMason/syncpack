@@ -3357,6 +3357,27 @@ mod read_only_entries {
   }
 
   #[tokio::test]
+  async fn an_entry_which_differs_to_the_local_version_is_not_written_and_lint_after_fix_still_shows_it() {
+    let id = "react in /catalogs/shared of @acme/policy";
+    let cycle = one_fix_settles(|| {
+      TestBuilder::new()
+        .with_config_dependency_catalog(POLICY, "shared", &[("react", "^19.0.0")])
+        .with_packages(vec![
+          json!({"name": "react", "version": "18.3.1"}),
+          package("pkg-b", json!({"react": "catalog:shared"})),
+        ])
+        .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+    })
+    .await
+    .unwrap_or_else(|problem| panic!("{problem}"));
+    let entry = find_instance(&cycle.after, id);
+    assert_eq!(entry.state.borrow().get_name(), "ReadOnlyDiffersToLocal");
+    assert_eq!(entry.descriptor.specifier.get_raw(), "^19.0.0");
+    let expected = entry.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
+    assert_eq!(expected.as_deref(), Some("18.3.1"));
+  }
+
+  #[tokio::test]
   async fn a_banned_entry_is_not_reported_as_removed() {
     let run = fix(project("^19.0.0", "^19.0.0").with_version_group(json!({"dependencies": ["react"], "isBanned": true}))).await;
     assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
