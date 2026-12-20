@@ -10,6 +10,9 @@ import SeverityTable from "@partials/severity/table-fixable.mdx";
 
 - ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
 - ✘ Instance mismatches the version of its [Local Instance](REF_GLOSSARY#local-instance)
+- ! Fix: replace the specifier with the local version, in the range of the instance's [semver group](SEMVER_GROUP_WITH_RANGE) if it has one
+
+When the local version cannot take that range, such as `latest`, `*`, a tag, a complex range, `catalog:`, `file:`, `link:` or a URL, the group does not apply and the local version is copied as written. When the range can be written but the result would not satisfy the local version, the instance is [MatchConflictsWithLocal](STATUS_MATCH_CONFLICTS_WITH_LOCAL) or [MismatchConflictsWithLocal](STATUS_MISMATCH_CONFLICTS_WITH_LOCAL) instead. The local package's own version is never changed.
 
 ## Severity
 

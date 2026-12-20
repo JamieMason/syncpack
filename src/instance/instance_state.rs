@@ -249,6 +249,7 @@ pub enum FixableInstance {
     winning_specifier: Rc<Specifier>,
   },
   /// - ✘ Instance mismatches the version of its locally-developed package
+  /// - ! Fix: replace the specifier with the local version, in the range of its semver group if it has one
   DiffersToLocal,
   /// - ✓ A catalog owned by a config dependency defines this dependency in its group
   /// - ✘ Instance mismatches that read-only entry

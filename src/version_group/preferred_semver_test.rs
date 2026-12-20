@@ -601,6 +601,203 @@ mod local {
       },
     ]);
   }
+
+  mod local_target_in_a_semver_group {
+    use {
+      super::*,
+      crate::test::read_only::{consumer, consumer_left_as_is, local, local_at, package},
+    };
+
+    /// `app` depends on `ui`, whose local version is 2.0.0, in a semver group
+    /// which prefers `range` for `app`
+    fn project(specifier: &str, range: &str) -> TestBuilder {
+      TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "ui", "version": "2.0.0"}),
+          package("app", json!({"ui": specifier})),
+        ])
+        .with_semver_group(json!({"packages": ["app"], "range": range}))
+    }
+
+    async fn differs_to_local_as(range: &str, specifier: &'static str, expected: &'static str) {
+      let ctx = project(specifier, range).run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer(InstanceState::fixable(DiffersToLocal), "ui", "app", specifier, expected),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_caret_group_expects_the_local_version_with_a_caret() {
+      differs_to_local_as("^", "^1.0.0", "^2.0.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_tilde_group_expects_the_local_version_with_a_tilde() {
+      differs_to_local_as("~", "1.0.0", "~2.0.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_gte_group_expects_the_local_version_with_gte() {
+      differs_to_local_as(">=", "^1.0.0", ">=2.0.0").await;
+    }
+
+    #[tokio::test]
+    async fn an_exact_group_expects_the_local_version_as_it_is() {
+      differs_to_local_as("", "^1.0.0", "2.0.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_group_expects_a_wildcard() {
+      differs_to_local_as("*", "^1.0.0", "*").await;
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_instance_in_a_wildcard_group_satisfies_the_local_version() {
+      let ctx = project("*", "*").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer(InstanceState::valid(SatisfiesLocal), "ui", "app", "*", "*"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn in_strict_mode_a_workspace_specifier_of_the_local_version_in_a_wildcard_group_differs_to_local() {
+      let ctx = project("workspace:~2.0.0", "*").with_strict(true).run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer(InstanceState::fixable(DiffersToLocal), "ui", "app", "workspace:~2.0.0", "*"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_lowest_group_expects_the_ranged_local_version_too() {
+      let ctx = project("^1.0.0", "~")
+        .with_version_group(json!({"dependencies": ["ui"], "preferVersion": "lowestSemver"}))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer(InstanceState::fixable(DiffersToLocal), "ui", "app", "^1.0.0", "~2.0.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn an_instance_already_written_as_the_ranged_local_version_satisfies_it() {
+      let ctx = project("^2.0.0", "^").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer(InstanceState::valid(SatisfiesLocal), "ui", "app", "^2.0.0", "^2.0.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_less_than_group_which_the_instance_matches_conflicts_with_the_local_version() {
+      let ctx = project("<1.0.0", "<").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer_left_as_is(InstanceState::conflict(MatchConflictsWithLocal), "ui", "app", "<1.0.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_less_than_group_which_the_instance_mismatches_conflicts_with_the_local_version() {
+      let ctx = project("^1.0.0", "<").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer_left_as_is(InstanceState::conflict(MismatchConflictsWithLocal), "ui", "app", "^1.0.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_greater_than_group_which_the_instance_matches_conflicts_with_the_local_version() {
+      let ctx = project(">1.0.0", ">").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer_left_as_is(InstanceState::conflict(MatchConflictsWithLocal), "ui", "app", ">1.0.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_greater_than_group_which_the_instance_mismatches_conflicts_with_the_local_version() {
+      let ctx = project("1.0.0", ">").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer_left_as_is(InstanceState::conflict(MismatchConflictsWithLocal), "ui", "app", "1.0.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_link_to_the_wrong_directory_expects_the_ranged_local_version() {
+      differs_to_local_as("^", "link:../../elsewhere/ui", "^2.0.0").await;
+    }
+
+    #[tokio::test]
+    async fn a_link_to_the_wrong_directory_in_a_less_than_group_conflicts_with_the_local_version() {
+      let ctx = project("link:../../elsewhere/ui", "<").run().await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer_left_as_is(
+          InstanceState::conflict(MismatchConflictsWithLocal),
+          "ui",
+          "app",
+          "link:../../elsewhere/ui",
+        ),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_semver_group_which_matches_the_local_version_too_leaves_it_as_it_is() {
+      let ctx = TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "ui", "version": "2.0.0"}),
+          package("app", json!({"ui": "^1.0.0"})),
+        ])
+        .with_semver_group(json!({"range": "^"}))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        local_at("ui", "2.0.0"),
+        consumer(InstanceState::fixable(DiffersToLocal), "ui", "app", "^1.0.0", "^2.0.0"),
+      ]);
+    }
+
+    #[tokio::test]
+    async fn a_semver_group_which_matches_a_local_version_with_a_range_does_not_make_it_valid() {
+      let ctx = TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "ui", "version": "^2.0.0"}),
+          package("app", json!({"ui": "^1.0.0"})),
+        ])
+        .with_semver_group(json!({"range": "^"}))
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        local("app"),
+        ExpectedInstance {
+          state: InstanceState::suspect(InvalidLocalVersion),
+          dependency_name: "ui",
+          id: "ui in /version of ui",
+          actual: "^2.0.0",
+          expected: Some("^2.0.0"),
+          overridden: None,
+          severity: None,
+        },
+        consumer_left_as_is(InstanceState::unfixable(DependsOnInvalidLocalPackage), "ui", "app", "^1.0.0"),
+      ]);
+    }
+  }
 }
 
 mod highest_or_lowest {

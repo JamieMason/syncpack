@@ -3828,3 +3828,122 @@ mod read_only_entries {
     assert_all_settle(scenarios("sameMinor", "19.1.0", "19.0.5", &[Some(">=")])).await;
   }
 }
+
+mod local_package_in_a_semver_group {
+  use {super::*, crate::test::read_only::package};
+
+  const ID: &str = "ui in /dependencies of app";
+
+  /// `app` depends on `ui`, whose local version is 2.0.0. `app` is in a
+  /// semver group which prefers `range`, if there is one.
+  fn project(specifier: &str, range: Option<&str>, version_group: Option<serde_json::Value>) -> TestBuilder {
+    let mut builder = TestBuilder::new().with_packages(vec![
+      json!({"name": "ui", "version": "2.0.0"}),
+      package("app", json!({"ui": specifier})),
+    ]);
+    if let Some(range) = range {
+      builder = builder.with_semver_group(json!({"packages": ["app"], "range": range}));
+    }
+    match version_group {
+      Some(group) => builder.with_version_group(group),
+      None => builder,
+    }
+  }
+
+  async fn settles(specifier: &'static str, range: Option<&'static str>) {
+    let result = one_fix_settles(move || project(specifier, range, None)).await;
+    result.unwrap_or_else(|problem| panic!("{problem}"));
+  }
+
+  #[tokio::test]
+  async fn a_caret_group_settles_in_one_fix() {
+    assert_settles_to(|| project("^1.0.0", Some("^"), None), ID, "^2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_tilde_group_settles_in_one_fix() {
+    assert_settles_to(|| project("^1.0.0", Some("~"), None), ID, "~2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn an_at_least_group_settles_in_one_fix() {
+    assert_settles_to(|| project("^1.0.0", Some(">="), None), ID, ">=2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn an_exact_group_settles_in_one_fix() {
+    assert_settles_to(|| project("^1.0.0", Some(""), None), ID, "2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_wildcard_group_settles_in_one_fix_for_a_wildcard_instance() {
+    settles("*", Some("*")).await;
+  }
+
+  #[tokio::test]
+  async fn a_wildcard_group_settles_in_one_fix_for_a_ranged_instance() {
+    settles("^1.0.0", Some("*")).await;
+  }
+
+  #[tokio::test]
+  async fn a_less_than_group_conflicts_and_nothing_is_written() {
+    settles("^1.0.0", Some("<")).await;
+  }
+
+  #[tokio::test]
+  async fn a_greater_than_group_conflicts_and_nothing_is_written() {
+    settles("^1.0.0", Some(">")).await;
+  }
+
+  #[tokio::test]
+  async fn a_link_to_the_wrong_directory_settles_in_one_fix() {
+    assert_settles_to(|| project("link:../../elsewhere/ui", Some("^"), None), ID, "^2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_semver_group_which_matches_the_local_package_leaves_its_version_exact() {
+    let build = || project("^1.0.0", None, None).with_semver_group(json!({"packages": ["app", "ui"], "range": "^"}));
+    let cycle = one_fix_settles(build).await.unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(
+      find_instance(&cycle.after, "ui in /version of ui").descriptor.specifier.get_raw(),
+      "2.0.0"
+    );
+    assert_eq!(find_instance(&cycle.after, ID).descriptor.specifier.get_raw(), "^2.0.0");
+  }
+
+  #[tokio::test]
+  async fn in_strict_mode_a_workspace_specifier_in_a_wildcard_group_settles_in_one_fix() {
+    let cycle = one_fix_settles(|| project("workspace:~2.0.0", Some("*"), None).with_strict(true))
+      .await
+      .unwrap_or_else(|problem| panic!("{problem}"));
+    let consumer = find_instance(&cycle.before, ID);
+    assert_eq!(consumer.state.borrow().get_name(), "DiffersToLocal");
+    assert_eq!(find_instance(&cycle.after, ID).descriptor.specifier.get_raw(), "*");
+    assert_eq!(find_instance(&cycle.after, ID).state.borrow().get_name(), "SatisfiesLocal");
+  }
+
+  #[tokio::test]
+  async fn in_strict_mode_a_workspace_specifier_in_a_caret_group_settles_in_one_fix() {
+    let cycle = one_fix_settles(|| project("workspace:~2.0.0", Some("^"), None).with_strict(true))
+      .await
+      .unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(find_instance(&cycle.after, ID).state.borrow().get_name(), "SatisfiesLocal");
+  }
+
+  #[tokio::test]
+  async fn a_lowest_group_with_a_tilde_group_settles_in_one_fix() {
+    let build = || {
+      project(
+        "^1.0.0",
+        Some("~"),
+        Some(json!({"dependencies": ["ui"], "preferVersion": "lowestSemver"})),
+      )
+    };
+    one_fix_settles(build).await.unwrap_or_else(|problem| panic!("{problem}"));
+  }
+
+  #[tokio::test]
+  async fn no_semver_group_settles_in_one_fix() {
+    assert_settles_to(|| project("^1.0.0", None, None), ID, "2.0.0").await;
+  }
+}
