@@ -3,7 +3,7 @@ use {
     dependency::{DependencyType, Strategy},
     errors::UnsupportedConfigError,
     group_selector::GroupSelector,
-    instance::{InstanceDescriptor, OverrideExemption},
+    instance::{Exemption, InstanceDescriptor},
     source::SourceKind,
     sources::SourceIdx,
     specifier::Specifier,
@@ -27,7 +27,7 @@ fn descriptor(name: &str, is_local_dependency: bool) -> InstanceDescriptor {
     dependency_type: Rc::new(make_dep_type()),
     internal_name: name.into(),
     is_local_dependency,
-    override_exemption: None,
+    exemption: None,
     key: name.into(),
     name: name.into(),
     write_pointer: None,
@@ -146,13 +146,13 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
           let prepared = selector.prepare(&names, &packages);
           for (name_position, (name, key)) in names_and_keys.iter().enumerate() {
             for (package_position, package) in packages.iter().enumerate() {
-              for (is_local, override_exemption) in [false, true]
+              for (is_local, exemption) in [false, true]
                 .into_iter()
-                .flat_map(|is_local| [None, Some(OverrideExemption::Scoped)].map(|exemption| (is_local, exemption)))
+                .flat_map(|is_local| [None, Some(Exemption::Scoped)].map(|exemption| (is_local, exemption)))
               {
                 let descriptor = InstanceDescriptor {
                   key: (*key).into(),
-                  override_exemption,
+                  exemption,
                   ..descriptor(name, is_local)
                 };
                 let candidate = Candidate::new(&descriptor, package);
@@ -161,7 +161,7 @@ fn a_prepared_selector_decides_exactly_as_direct_matching_does() {
                   selector.matches(&candidate),
                   "dependencies {dependencies:?} packages {package_filter:?} types {dependency_types:?} \
                    specifiers {specifier_types:?} for '{name}' with key '{key}' (local: {is_local}, \
-                   exemption: {override_exemption:?}) in '{package}'"
+                   exemption: {exemption:?}) in '{package}'"
                 );
                 compared += 1;
               }
@@ -211,7 +211,7 @@ fn exclusion_by_raw_key_wins_over_inclusion_by_name() {
 
 fn scoped_descriptor(name: &str, key: &str) -> InstanceDescriptor {
   InstanceDescriptor {
-    override_exemption: Some(OverrideExemption::Scoped),
+    exemption: Some(Exemption::Scoped),
     ..keyed_descriptor(name, key)
   }
 }

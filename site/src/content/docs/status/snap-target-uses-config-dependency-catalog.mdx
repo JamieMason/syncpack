@@ -1,0 +1,25 @@
+---
+title: SnapTargetUsesConfigDependencyCatalog
+status: suspect
+description: The package to snap to gets this dependency from a catalog owned by a pnpm config dependency, so there is no version to snap to
+---
+
+import SeveritySuspect from "@partials/severity/suspect-default.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Snapped To](VERSION_GROUP_SNAPPED_TO) version group
+- ✘ The package this instance snaps to gets this dependency from a catalog owned by a [pnpm config dependency](https://pnpm.io/config-dependencies)
+- ! Syncpack does not read that catalog, so there is no version to snap to
+
+A usable instance of the dependency in another snapped to package is still the target. When no snapped to package has the dependency, the status is [DependsOnMissingSnapTarget](STATUS_DEPENDS_ON_MISSING_SNAP_TARGET) instead.
+
+Nothing is written.
+
+## How to resolve it
+
+Give the snapped to package a version syncpack can read, or define the catalog in `pnpm-workspace.yaml` instead of delegating it.
+
+## Severity
+
+<SeveritySuspect />

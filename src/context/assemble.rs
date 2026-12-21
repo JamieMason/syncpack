@@ -5,7 +5,7 @@ use {
   super::{GroupMembership, Groups},
   crate::{
     catalog_name::CatalogName,
-    instance::{Instance, InstanceIdx, Name},
+    instance::{Exemption, Instance, InstanceIdx, Name},
     sources::InstancesRead,
     version_group::DependenciesByPosition,
   },
@@ -27,7 +27,10 @@ pub(super) fn assemble_instances(
   let mut instances: Vec<Instance> = Vec::with_capacity(read.descriptors.len());
   let mut catalogs_by_dependency: HashMap<String, Vec<CatalogName>> = HashMap::new();
   let mut dependencies: Vec<DependenciesByPosition> = groups.version.iter().map(|_| DependenciesByPosition::new()).collect();
-  for ((mut descriptor, membership), mut name_position) in read.descriptors.into_iter().zip(memberships).zip(read.name_positions) {
+  let config_dependency_catalog_users = read.config_dependency_catalog_users;
+  for (position, ((mut descriptor, membership), mut name_position)) in
+    read.descriptors.into_iter().zip(memberships).zip(read.name_positions).enumerate()
+  {
     if let Some(catalog_name) = &descriptor.dependency_type.catalog {
       catalogs_by_dependency
         .entry(descriptor.name.to_string())
@@ -44,6 +47,10 @@ pub(super) fn assemble_instances(
     let preferred_semver_range = membership.semver_group.and_then(|i| groups.semver[i].range.clone());
     let preferred_update_policy = membership.update_group.map(|i| groups.update[i].policy.clone());
 
+    // Groups were chosen first, so a scoped override is still selected by its key
+    if config_dependency_catalog_users.contains(&position) {
+      descriptor.exemption = Some(Exemption::ConfigDependencyCatalog);
+    }
     let instance = Instance::with_id(descriptor, membership.id, preferred_semver_range, preferred_update_policy);
     let idx = InstanceIdx(instances.len());
     instances.push(instance);

@@ -1410,3 +1410,169 @@ mod severity {
       .await;
   }
 }
+
+mod targets_which_use_a_catalog_a_config_dependency_owns {
+  use super::*;
+
+  const ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
+
+  fn package(name: &str, react: Option<&str>) -> serde_json::Value {
+    match react {
+      Some(react) => json!({"name": name, "version": "0.0.0", "dependencies": {"react": react}}),
+      None => json!({"name": name, "version": "0.0.0"}),
+    }
+  }
+
+  fn react(state: InstanceState, id: &'static str, actual: &'static str, expected: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state,
+      dependency_name: "react",
+      id,
+      actual,
+      expected: Some(expected),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn local(name: &'static str, id: &'static str) -> ExpectedInstance {
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: name,
+      id,
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }
+  }
+
+  fn snap_to_leader() -> serde_json::Value {
+    json!({"dependencies": ["react"], "packages": ["follower"], "snapTo": ["leader"]})
+  }
+
+  #[tokio::test]
+  async fn dependents_of_a_target_whose_only_instance_uses_the_catalog_have_no_version_to_snap_to() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(ROOT)
+      .with_packages(vec![
+        package("leader", Some("catalog:shared")),
+        package("follower", Some("^18.0.0")),
+        package("other", Some("^17.0.0")),
+      ])
+      .with_version_group(snap_to_leader())
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("leader", "leader in /version of leader"),
+      local("follower", "follower in /version of follower"),
+      local("other", "other in /version of other"),
+      react(
+        InstanceState::valid(IsConfigDependencyCatalog),
+        "react in /dependencies of leader",
+        "catalog:shared",
+        "catalog:shared",
+      ),
+      react(
+        InstanceState::suspect(SnapTargetUsesConfigDependencyCatalog),
+        "react in /dependencies of follower",
+        "^18.0.0",
+        "^18.0.0",
+      ),
+      react(
+        InstanceState::valid(IsHighestOrLowestSemver),
+        "react in /dependencies of other",
+        "^17.0.0",
+        "^17.0.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_usable_instance_in_another_snapped_to_package_is_still_the_target() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(ROOT)
+      .with_packages(vec![
+        package("leader-a", Some("catalog:shared")),
+        package("leader-b", Some("^19.0.0")),
+        package("follower", Some("^18.0.0")),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "packages": ["follower"], "snapTo": ["leader-a", "leader-b"]}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("leader-a", "leader-a in /version of leader-a"),
+      local("leader-b", "leader-b in /version of leader-b"),
+      local("follower", "follower in /version of follower"),
+      react(
+        InstanceState::valid(IsConfigDependencyCatalog),
+        "react in /dependencies of leader-a",
+        "catalog:shared",
+        "catalog:shared",
+      ),
+      react(
+        InstanceState::valid(IsHighestOrLowestSemver),
+        "react in /dependencies of leader-b",
+        "^19.0.0",
+        "^19.0.0",
+      ),
+      react(
+        InstanceState::fixable(DiffersToSnapTarget),
+        "react in /dependencies of follower",
+        "^18.0.0",
+        "^19.0.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_dependency_which_no_snapped_to_package_has_is_still_a_missing_target() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(ROOT)
+      .with_packages(vec![package("leader", None), package("follower", Some("^18.0.0"))])
+      .with_version_group(snap_to_leader())
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("leader", "leader in /version of leader"),
+      local("follower", "follower in /version of follower"),
+      react(
+        InstanceState::suspect(DependsOnMissingSnapTarget),
+        "react in /dependencies of follower",
+        "^18.0.0",
+        "^18.0.0",
+      ),
+    ]);
+  }
+
+  #[tokio::test]
+  async fn a_catalog_user_outside_the_snapped_to_packages_does_not_make_the_target_unusable() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(ROOT)
+      .with_packages(vec![
+        package("leader", None),
+        package("follower", Some("^18.0.0")),
+        package("outsider", Some("catalog:shared")),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "packages": ["follower", "outsider"], "snapTo": ["leader"]}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      local("leader", "leader in /version of leader"),
+      local("follower", "follower in /version of follower"),
+      local("outsider", "outsider in /version of outsider"),
+      react(
+        InstanceState::suspect(DependsOnMissingSnapTarget),
+        "react in /dependencies of follower",
+        "^18.0.0",
+        "^18.0.0",
+      ),
+      react(
+        InstanceState::valid(IsConfigDependencyCatalog),
+        "react in /dependencies of outsider",
+        "catalog:shared",
+        "catalog:shared",
+      ),
+    ]);
+  }
+}

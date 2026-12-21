@@ -27,6 +27,9 @@ pub(super) fn visit(dependencies: &Dependencies, pinned_specifier: &Rc<Specifier
 
 fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
   debug!("{L2}visit instance '{}' ({:?})", instance.id, instance.descriptor.specifier);
+  if instance.is_left_out_of_every_check() {
+    return instance.mark_left_out();
+  }
   if instance.is_local_instance {
     return refuse_to_pin_local(instance, pinned_specifier);
   }
