@@ -1,11 +1,11 @@
 use {
-  crate::disk::DiskIoError,
+  crate::{disk::DiskIoError, registry::release_age::exclude::escape_control_chars},
   std::{error::Error, fmt},
 };
 
 /// Why the `include` of pnpm-workspace.yaml, or a file it includes, cannot be
 /// loaded. Never quotes the content of a file, which may hold a token, and
-/// escapes text a config dependency chose, which may hold control characters.
+/// escapes control characters in every text it quotes.
 #[derive(Debug)]
 pub enum PnpmWorkspaceError {
   IndexNotAMapping,
@@ -65,7 +65,7 @@ impl PnpmWorkspaceError {
       Self::ForbiddenPackageSetting { name, setting } => format!(r#""{setting}" cannot be delegated to the config dependency "{name}""#),
       Self::UndeclaredConfigDependency { name } => format!(r#"The include source "{name}" is not declared in configDependencies"#),
       Self::ParseRoot { problem } => format!("Failed to parse pnpm-workspace.yaml: {problem}"),
-      Self::ReadFragment { spec, source } => format!(r#"Failed to read the included file "{spec}": {source}"#),
+      Self::ReadFragment { spec, .. } => format!(r#"Failed to read the included file "{spec}": "#),
       Self::NotAFile { spec } => format!(r#"The included path "{spec}" is not a file"#),
       Self::ParseFragment { spec, problem } => format!(r#"Failed to parse the included file "{spec}": {problem}"#),
       Self::FragmentNotAMapping { spec } => format!(r#"The included file "{spec}" must contain a mapping of settings"#),
@@ -74,7 +74,7 @@ impl PnpmWorkspaceError {
       }
       Self::IncludesRoot { spec } => format!(r#"The include source "{spec}" is pnpm-workspace.yaml itself"#),
       Self::DuplicateSource { spec, other } => format!(r#"The include sources "{other}" and "{spec}" name the same file"#),
-      Self::ReadPackage { name, source } => format!(r#"Failed to read the config dependency "{name}": {source}"#),
+      Self::ReadPackage { name, .. } => format!(r#"Failed to read the config dependency "{name}": "#),
       Self::MissingPackageEntry { name } => {
         format!(r#"The config dependency "{name}" is included in pnpm-workspace.yaml but its package.json does not declare "pnpm.config""#)
       }
@@ -90,11 +90,20 @@ impl PnpmWorkspaceError {
       }
     }
   }
+
+  fn io_source(&self) -> Option<&DiskIoError> {
+    match self {
+      Self::ReadFragment { source, .. } | Self::ReadPackage { source, .. } => Some(source),
+      _ => None,
+    }
+  }
 }
 
 impl fmt::Display for PnpmWorkspaceError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{}: {}", self.code(), self.description())
+    write!(f, "{}: {}", self.code(), escape_control_chars(&self.description()))?;
+    // the OS text of an io error is laid out with deliberate line breaks
+    self.io_source().map_or(Ok(()), |source| write!(f, "{source}"))
   }
 }
 

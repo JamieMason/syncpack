@@ -559,6 +559,27 @@ fn text_a_config_dependency_chose_is_escaped_in_errors() {
 }
 
 #[test]
+fn control_characters_in_an_include_key_are_escaped_in_the_error() {
+  let error = load_error(&[("pnpm-workspace.yaml", "include:\n  \"./cfg/x\\e]0;PWNED\\a\\n*.yaml\": ['*']\n")]);
+  let message = error.to_string();
+  assert!(!message.chars().any(char::is_control), "{message:?}");
+  assert!(message.contains(r"x\u{1b}]0;PWNED\u{7}\n*.yaml"), "{message:?}");
+}
+
+#[test]
+fn an_error_escapes_the_text_it_quotes_but_not_the_io_error_it_wraps() {
+  let error = PnpmWorkspaceError::ReadFragment {
+    spec: "a\u{1b}[2K\n\u{7}b\u{e9}".to_string(),
+    source: DiskIoError::FileRead(std::io::ErrorKind::NotFound.into()),
+  };
+  let message = error.to_string();
+  assert!(message.contains(r"a\u{1b}[2K\n\u{7}b"), "{message:?}");
+  assert!(message.contains('\u{e9}'), "{message:?}");
+  assert!(!message.contains(['\u{1b}', '\u{7}']), "{message:?}");
+  assert!(message.contains("\n\n"), "{message:?}");
+}
+
+#[test]
 fn a_config_dependency_entry_symlinked_outside_the_package_is_rejected() {
   let mut io = mock(&[
     ("pnpm-workspace.yaml", POLICY_ROOT),
