@@ -775,3 +775,29 @@ mod override_directives {
     }
   }
 }
+
+#[tokio::test]
+async fn overrides_in_an_included_file_take_part_like_root_overrides() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("include:\n  ./sub/ov.yaml: [overrides]\n")
+    .with_text_file("sub/ov.yaml", YAML)
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"zoo": "^1.0.0"}}),
+    ])
+    .run()
+    .await;
+  let in_file = |key: &str| format!("{key} in /overrides of sub/ov.yaml");
+  assert_eq!(
+    states_of(
+      &ctx,
+      &[PROD, &in_file("zoo"), &in_file("qar@1>zoo"), &in_file("zoo@<2"), &in_file("zoo@")]
+    ),
+    [
+      InstanceState::valid(IsHighestOrLowestSemver),
+      InstanceState::valid(IsHighestOrLowestSemver),
+      InstanceState::valid(IsScopedOverride),
+      InstanceState::valid(IsScopedOverride),
+      InstanceState::valid(IsScopedOverride),
+    ]
+  );
+}
