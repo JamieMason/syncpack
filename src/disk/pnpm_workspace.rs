@@ -180,9 +180,27 @@ impl PnpmWorkspace {
     self.owner_of_slot(&SettingSlot::catalog(name)).unwrap_or(PnpmFileId::Root)
   }
 
-  /// The file which owns `overrides`, the root when no file does
-  pub fn overrides_owner(&self) -> PnpmFileId {
-    self.setting_owner("overrides")
+  /// The file which owns the setting a JSON pointer is under, or its catalog
+  /// for `/catalogs/<name>`, the root when no file does
+  pub fn owner_of_path(&self, pointer: &str) -> PnpmFileId {
+    SettingSlot::of_pointer(pointer)
+      .and_then(|slot| self.owner_of_slot(&slot))
+      .unwrap_or(PnpmFileId::Root)
+  }
+
+  /// The config dependency which owns the plain setting a JSON pointer is
+  /// under, one which is neither a catalog nor `overrides`
+  pub fn config_dependency_owning_plain_setting(&self, pointer: &str) -> Option<&str> {
+    SettingSlot::of_pointer(pointer)
+      .filter(SettingSlot::is_plain_setting)
+      .and_then(|slot| self.ownership.owner(&slot, &self.includes))
+      .and_then(|claimant| match claimant {
+        Claimant::Include(position) => match &self.includes[position].source {
+          IncludeSource::Package(name) => Some(name.as_str()),
+          IncludeSource::Local { .. } => None,
+        },
+        Claimant::Root => None,
+      })
   }
 
   /// The file which owns `packages`, the root when no file does

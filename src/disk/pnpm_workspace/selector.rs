@@ -1,5 +1,5 @@
 use {
-  crate::{catalog_name::CatalogName, disk::is_nested},
+  crate::{catalog_name::CatalogName, disk::is_nested, json_pointer},
   std::fmt,
   yaml_serde::{Mapping, Value as YamlValue},
 };
@@ -49,6 +49,22 @@ impl SettingSlot {
         None => Some(Self::setting(canonical_setting_name(selector))),
       },
     }
+  }
+
+  /// The slot a JSON pointer into the settings is under: its catalog for
+  /// `/catalogs/<name>`, otherwise the setting its first segment names
+  pub fn of_pointer(pointer: &str) -> Option<Self> {
+    let mut segments = json_pointer::keys(pointer);
+    match (segments.next(), segments.next()) {
+      (Some(first), Some(name)) if first == "catalogs" => Some(Self::Catalog(name)),
+      (Some(setting), _) => Self::parse(&setting),
+      (None, _) => None,
+    }
+  }
+
+  /// A setting which is neither a catalog nor `overrides`
+  pub fn is_plain_setting(&self) -> bool {
+    matches!(self, Self::Setting(name) if name != "overrides")
   }
 
   /// Does a delegation of `self` permit defining `slot`?

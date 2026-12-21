@@ -3604,3 +3604,94 @@ mod local_package_in_a_semver_group {
     settles_to(|| project("^1.0.0", None, None), "2.0.0").await;
   }
 }
+
+mod custom_types_by_owner {
+  use {super::*, crate::test::builder::CommandRun};
+
+  const POLICY_CONFIG: &str = "node_modules/.pnpm-config/pol/config.yaml";
+
+  fn written(run: &CommandRun, relative: &str) -> Option<String> {
+    run.disk.written_text(&run.disk.root().join(relative))
+  }
+
+  /// A project whose custom type `trusted` reads `path` and pins `request` to `1.0.0`
+  fn builder(root_yaml: &str, files: &[(&str, &str)], path: &str) -> TestBuilder {
+    let mut builder = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs(root_yaml)
+      .with_config(json!({"customTypes": {"trusted": {"strategy": "versionsByName", "path": path, "source": "PnpmWorkspace"}}}))
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["request"], "dependencyTypes": ["trusted"], "pinVersion": "1.0.0"}));
+    for (file, contents) in files {
+      builder = builder.with_text_file(file, contents);
+    }
+    builder
+  }
+
+  async fn fix(root_yaml: &str, files: &[(&str, &str)], path: &str) -> CommandRun {
+    let run = builder(root_yaml, files, path).run_command().await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    run
+  }
+
+  #[tokio::test]
+  async fn a_plain_setting_is_rewritten_in_the_included_file_which_owns_it() {
+    let run = fix(
+      "include:\n  ./sub/c.yaml: [allowedDeprecatedVersions]\n",
+      &[("sub/c.yaml", "allowedDeprecatedVersions:\n  request: '*' # keep\n  other: '*'\n")],
+      "allowedDeprecatedVersions",
+    )
+    .await;
+    assert_eq!(
+      written(&run, "sub/c.yaml").as_deref(),
+      Some("allowedDeprecatedVersions:\n  request: 1.0.0 # keep\n  other: '*'\n")
+    );
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+  }
+
+  #[tokio::test]
+  async fn a_setting_in_a_file_delegated_everything_is_rewritten_there() {
+    let run = fix(
+      "include:\n  ./c.yaml: '*'\n",
+      &[("c.yaml", "allowedDeprecatedVersions:\n  request: '*'\n")],
+      "allowedDeprecatedVersions",
+    )
+    .await;
+    assert_eq!(
+      written(&run, "c.yaml").as_deref(),
+      Some("allowedDeprecatedVersions:\n  request: 1.0.0\n")
+    );
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+  }
+
+  #[tokio::test]
+  async fn the_nested_entries_of_the_default_catalog_are_rewritten_in_the_included_file() {
+    let run = fix(
+      "include:\n  ./c.yaml: [catalog, catalogMode]\n",
+      &[("c.yaml", "catalog:\n  entries:\n    request: ^2.0.0\n  mode: strict\n")],
+      "catalog.entries",
+    )
+    .await;
+    assert_eq!(
+      written(&run, "c.yaml").as_deref(),
+      Some("catalog:\n  entries:\n    request: 1.0.0\n  mode: strict\n")
+    );
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+  }
+
+  #[tokio::test]
+  async fn nothing_is_written_for_a_setting_a_config_dependency_owns() {
+    let run = builder(
+      "configDependencies:\n  pol: 1.0.0\ninclude:\n  pol: [allowedDeprecatedVersions]\n",
+      &[],
+      "allowedDeprecatedVersions",
+    )
+    .with_config_dependency("pol", "allowedDeprecatedVersions:\n  request: '*'\n")
+    .run_command()
+    .await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    for file in [POLICY_CONFIG, "pnpm-workspace.yaml"] {
+      assert_eq!(written(&run, file), None, "{file} is not written");
+    }
+  }
+}

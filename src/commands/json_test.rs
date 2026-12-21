@@ -305,3 +305,20 @@ async fn a_nested_override_rule_from_an_included_file_is_reported_with_its_path(
     json!(["overrides", "rules"])
   );
 }
+
+#[tokio::test]
+async fn a_custom_type_entry_from_an_included_file_is_reported_in_that_file() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("include:\n  ./sub/c.yaml: [allowedDeprecatedVersions]\n")
+    .with_text_file("sub/c.yaml", "allowedDeprecatedVersions:\n  request: '*'\n")
+    .with_config(
+      json!({"customTypes": {"trusted": {"strategy": "versionsByName", "path": "allowedDeprecatedVersions", "source": "PnpmWorkspace"}}}),
+    )
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .run()
+    .await;
+  assert_eq!(
+    package_of_instance(&ctx, "request in /allowedDeprecatedVersions of sub/c.yaml"),
+    json!("sub/c.yaml")
+  );
+}

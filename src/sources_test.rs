@@ -1101,3 +1101,167 @@ mod overrides_by_owner {
     assert!(ids.is_empty(), "{ids:?}");
   }
 }
+
+/// A custom type is read from the file which owns the setting its path is under.
+mod custom_types_by_owner {
+  use {crate::test::builder::TestBuilder, serde_json::json};
+
+  const CONFIG_DEPENDENCY_ROOT: &str = "configDependencies:\n  pol: 1.0.0\ninclude:\n  pol: [allowedDeprecatedVersions]\n";
+
+  /// (name, file) of each instance of the custom type `trusted`, sorted
+  async fn read_trusted(root: &str, files: &[(&str, &str)], path: &str) -> Vec<(String, String)> {
+    let mut builder = TestBuilder::new()
+      .with_pnpm_catalogs(root)
+      .with_config(json!({"customTypes": {"trusted": {"strategy": "versionsByName", "path": path, "source": "PnpmWorkspace"}}}))
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})]);
+    for (file, contents) in files {
+      builder = builder.with_text_file(file, contents);
+    }
+    let ctx = builder.run().await;
+    let mut rows: Vec<_> = ctx
+      .instances
+      .iter()
+      .filter(|instance| instance.descriptor.dependency_type.name == "trusted")
+      .map(|instance| {
+        let file = instance.id.rsplit_once(" of ").map_or("", |(_, file)| file);
+        (instance.descriptor.name.to_string(), file.to_string())
+      })
+      .collect();
+    rows.sort();
+    rows
+  }
+
+  fn row(name: &str, file: &str) -> (String, String) {
+    (name.to_string(), file.to_string())
+  }
+
+  #[tokio::test]
+  async fn a_named_catalog_is_read_from_the_file_which_owns_it() {
+    let rows = read_trusted(
+      "include:\n  ./c.yaml: [catalogs.shared]\n",
+      &[("c.yaml", "catalogs:\n  shared:\n    react: ^19.0.0\n")],
+      "catalogs.shared",
+    )
+    .await;
+    assert_eq!(rows, [row("react", "c.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn a_catalog_whose_name_contains_a_slash_is_read_from_the_file_which_owns_it() {
+    let rows = read_trusted(
+      "include:\n  ./sub/c.yaml: [catalogs.a/b]\n",
+      &[("sub/c.yaml", "catalogs:\n  a/b:\n    react: ^18.0.0\n")],
+      "catalogs.a~1b",
+    )
+    .await;
+    assert_eq!(rows, [row("react", "sub/c.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn the_default_catalog_is_read_from_its_owner_by_either_path() {
+    for (path, file) in [
+      ("catalog", "catalog:\n  react: ^19.0.0\n"),
+      ("catalogs.default", "catalogs:\n  default:\n    react: ^19.0.0\n"),
+    ] {
+      let rows = read_trusted("include:\n  ./c.yaml: [catalog]\n", &[("c.yaml", file)], path).await;
+      assert_eq!(rows, [row("react", "c.yaml")], "{path}");
+    }
+  }
+
+  #[tokio::test]
+  async fn the_nested_entries_of_the_default_catalog_are_read_from_its_owner() {
+    let rows = read_trusted(
+      "include:\n  ./c.yaml: [catalog, catalogMode]\n",
+      &[("c.yaml", "catalog:\n  entries:\n    react: ^19.0.0\n  mode: strict\n")],
+      "catalog.entries",
+    )
+    .await;
+    assert_eq!(rows, [row("react", "c.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn a_plain_setting_is_read_from_the_file_delegated_everything() {
+    let rows = read_trusted(
+      "include:\n  ./c.yaml: '*'\n",
+      &[("c.yaml", "allowedDeprecatedVersions:\n  request: '*'\n")],
+      "allowedDeprecatedVersions",
+    )
+    .await;
+    assert_eq!(rows, [row("request", "c.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn a_plain_setting_is_read_from_an_owner_in_a_subfolder() {
+    let rows = read_trusted(
+      "include:\n  ./sub/c.yaml: [allowedDeprecatedVersions]\n",
+      &[("sub/c.yaml", "allowedDeprecatedVersions:\n  request: '*'\n")],
+      "allowedDeprecatedVersions",
+    )
+    .await;
+    assert_eq!(rows, [row("request", "sub/c.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn a_nested_plain_setting_is_read_from_the_owner_of_its_first_segment() {
+    let rows = read_trusted(
+      "include:\n  ./c.yaml: [peerDependencyRules]\n",
+      &[("c.yaml", "peerDependencyRules:\n  allowedVersions:\n    react: '18'\n")],
+      "peerDependencyRules.allowedVersions",
+    )
+    .await;
+    assert_eq!(rows, [row("react", "c.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn a_setting_under_its_legacy_name_follows_the_delegation_of_the_current_name() {
+    let rows = read_trusted(
+      "include:\n  ./c.yaml: [registries]\n",
+      &[("c.yaml", "namedRegistries:\n  work: 1.0.0\n")],
+      "namedRegistries",
+    )
+    .await;
+    assert_eq!(rows, [row("work", "c.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn a_setting_nobody_owns_is_read_from_the_root() {
+    let rows = read_trusted(
+      "include:\n  ./c.yaml: [nodeLinker]\nallowedDeprecatedVersions:\n  request: '*'\n",
+      &[("c.yaml", "nodeLinker: hoisted\n")],
+      "allowedDeprecatedVersions",
+    )
+    .await;
+    assert_eq!(rows, [row("request", "pnpm-workspace.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn overrides_are_still_read_from_the_file_which_owns_them() {
+    let rows = read_trusted(
+      "include:\n  ./c.yaml: [overrides]\n",
+      &[("c.yaml", "overrides:\n  zoo: ^1.0.0\n")],
+      "overrides",
+    )
+    .await;
+    assert_eq!(rows, [row("zoo", "c.yaml")]);
+  }
+
+  #[tokio::test]
+  async fn a_setting_a_config_dependency_owns_is_not_read() {
+    let rows = read_trusted(
+      CONFIG_DEPENDENCY_ROOT,
+      &[
+        (
+          "node_modules/.pnpm-config/pol/package.json",
+          r#"{"pnpm":{"config":"./config.yaml"}}"#,
+        ),
+        (
+          "node_modules/.pnpm-config/pol/config.yaml",
+          "allowedDeprecatedVersions:\n  left-pad: '*'\n",
+        ),
+      ],
+      "allowedDeprecatedVersions",
+    )
+    .await;
+    assert_eq!(rows, []);
+  }
+}
