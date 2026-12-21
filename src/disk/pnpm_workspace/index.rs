@@ -209,16 +209,19 @@ pub fn has_yaml_extension(path: &Path) -> bool {
     .is_some_and(|extension| matches!(extension, "yaml" | "yml"))
 }
 
-/// A spec which can only be a package name: no path, url or protocol syntax
+/// A spec which can only be a package name: no path, url or protocol syntax in its scope or name
 fn is_package_name_shaped(spec: &str) -> bool {
-  let unscoped = match spec.strip_prefix('@') {
-    Some(scoped) => match scoped.split_once('/') {
-      Some((scope, name)) if !scope.is_empty() => name,
-      _ => return false,
-    },
-    None => spec,
-  };
-  !unscoped.is_empty() && !unscoped.contains(['/', '\\', ':']) && !unscoped.starts_with('.')
+  match spec.strip_prefix('@') {
+    Some(scoped) => scoped
+      .split_once('/')
+      .is_some_and(|(scope, name)| is_path_segment_shaped(scope) && is_path_segment_shaped(name)),
+    None => is_path_segment_shaped(spec),
+  }
+}
+
+/// A part which stays one directory deep when joined onto a path
+fn is_path_segment_shaped(part: &str) -> bool {
+  !part.is_empty() && !part.contains(['/', '\\', ':']) && !part.starts_with('.')
 }
 
 fn parse_delegation(spec: &str, delegation: &YamlValue) -> Result<Delegation, PnpmWorkspaceError> {
