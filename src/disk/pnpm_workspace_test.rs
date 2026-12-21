@@ -1271,3 +1271,86 @@ fn a_catalog_nobody_owns_belongs_to_the_root() {
   assert_eq!(catalog_owner(&disk, &CatalogName::Default), PnpmFileId::Root);
   assert_eq!(catalog_owner(&disk, &named("brand-new")), PnpmFileId::Root);
 }
+
+mod overrides_owner {
+  use super::*;
+
+  fn overrides_owner(files: &[(&str, &str)]) -> PnpmFileId {
+    workspace(&load_ok(files)).overrides_owner()
+  }
+
+  #[test]
+  fn the_root_owns_overrides_when_the_include_delegates_other_settings() {
+    assert_eq!(
+      overrides_owner(&[
+        (
+          "pnpm-workspace.yaml",
+          "include:\n  ./a.yaml: [nodeLinker]\noverrides:\n  react: ^19.0.0\n"
+        ),
+        ("a.yaml", "nodeLinker: hoisted\n"),
+      ]),
+      PnpmFileId::Root
+    );
+  }
+
+  #[test]
+  fn an_included_file_owns_overrides_when_it_is_delegated_them() {
+    assert_eq!(
+      overrides_owner(&[
+        ("pnpm-workspace.yaml", "include:\n  ./sub/ov.yaml: [overrides]\n"),
+        ("sub/ov.yaml", "overrides:\n  react: ^19.0.0\n"),
+      ]),
+      PnpmFileId::Local(0)
+    );
+  }
+
+  #[test]
+  fn an_included_file_owns_overrides_when_it_is_delegated_everything() {
+    assert_eq!(
+      overrides_owner(&[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [nodeLinker]\n  ./sub/ov.yaml: '*'\n"),
+        ("a.yaml", "nodeLinker: hoisted\n"),
+        ("sub/ov.yaml", "overrides:\n  react: ^19.0.0\n"),
+      ]),
+      PnpmFileId::Local(1)
+    );
+  }
+
+  #[test]
+  fn a_config_dependency_owns_overrides_when_it_is_delegated_them() {
+    assert_eq!(
+      overrides_owner(&[
+        (
+          "pnpm-workspace.yaml",
+          "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\n",
+        ),
+        (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+        (POLICY_CONFIG, "overrides:\n  react: ^19.0.0\n"),
+      ]),
+      PnpmFileId::ConfigDep(0)
+    );
+  }
+
+  #[test]
+  fn the_root_owns_overrides_when_only_the_unused_option_is_delegated() {
+    assert_eq!(
+      overrides_owner(&[
+        (
+          "pnpm-workspace.yaml",
+          "include:\n  ./sub/warn.yaml: [overrides.unused]\noverrides:\n  react: ^19.0.0\n"
+        ),
+        ("sub/warn.yaml", "warnUnusedOverrides: false\n"),
+      ]),
+      PnpmFileId::Root
+    );
+  }
+
+  #[test]
+  fn rules_defined_in_a_file_delegated_only_the_unused_option_are_rejected() {
+    let error = load_error(&[
+      ("pnpm-workspace.yaml", "include:\n  ./sub/ov.yaml: [overrides.unused]\n"),
+      ("sub/ov.yaml", "overrides:\n  rules:\n    react: ^19.0.0\n"),
+    ]);
+    assert!(matches!(error, PnpmWorkspaceError::SettingNotDelegated { .. }), "{error:?}");
+  }
+}

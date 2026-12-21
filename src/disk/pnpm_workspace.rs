@@ -172,6 +172,13 @@ impl PnpmWorkspace {
     self.owner_of_slot(&SettingSlot::catalog(name)).unwrap_or(PnpmFileId::Root)
   }
 
+  /// The file which owns `overrides`, the root when no file does
+  pub fn overrides_owner(&self) -> PnpmFileId {
+    self
+      .owner_of_slot(&SettingSlot::Setting("overrides".to_string()))
+      .unwrap_or(PnpmFileId::Root)
+  }
+
   /// Whether a config dependency owns the catalog called `name`
   pub fn owns_catalog_via_config_dependency(&self, name: &CatalogName) -> bool {
     self

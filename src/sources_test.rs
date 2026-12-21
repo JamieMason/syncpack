@@ -1040,3 +1040,77 @@ mod one_source_per_pnpm_file {
     assert_eq!(yaml_sources(&sources), vec![(0, PnpmFileId::Root, "pnpm-workspace.yaml")]);
   }
 }
+
+/// Overrides are read from the file which owns the `overrides` setting.
+mod overrides_by_owner {
+  use {
+    crate::{sources::sources_test::read, test::builder::TestBuilder},
+    serde_json::json,
+  };
+
+  const DELEGATED: &str = "include:\n  ./sub/ov.yaml: [overrides]\n";
+
+  async fn read_with(root: &str, files: &[(&str, &str)]) -> crate::context::Context {
+    let mut builder = TestBuilder::new()
+      .with_pnpm_catalogs(root)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})]);
+    for (path, contents) in files {
+      builder = builder.with_text_file(path, contents);
+    }
+    builder.run().await
+  }
+
+  #[tokio::test]
+  async fn flat_overrides_are_read_from_the_included_file_and_not_from_the_root() {
+    let ctx = read_with(
+      DELEGATED,
+      &[("sub/ov.yaml", "overrides:\n  zoo: ^1.0.0\n  \"qar@1>zoo\": ^2.0.0\n  bar: $bar\n")],
+    )
+    .await;
+    assert_eq!(
+      read(&ctx, "/overrides of sub/ov.yaml"),
+      [("bar", "bar", false), ("zoo", "qar@1>zoo", true), ("zoo", "zoo", false)]
+    );
+    assert_eq!(read(&ctx, "/overrides of pnpm-workspace.yaml"), []);
+  }
+
+  #[tokio::test]
+  async fn nested_rules_are_read_from_the_included_file_and_unused_is_not_a_rule() {
+    let ctx = read_with(
+      DELEGATED,
+      &[(
+        "sub/ov.yaml",
+        "overrides:\n  rules:\n    zoo: ^1.0.0\n    \"foo>bar\": ^2.0.0\n  unused: ignore\n",
+      )],
+    )
+    .await;
+    assert_eq!(
+      read(&ctx, "/overrides/rules of sub/ov.yaml"),
+      [("bar", "foo>bar", true), ("zoo", "zoo", false)]
+    );
+    assert_eq!(read(&ctx, "/overrides of sub/ov.yaml"), []);
+  }
+
+  #[tokio::test]
+  async fn no_overrides_are_read_when_a_config_dependency_owns_them() {
+    let root = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\n";
+    let ctx = read_with(
+      root,
+      &[
+        (
+          "node_modules/.pnpm-config/@acme/policy/package.json",
+          r#"{"pnpm":{"config":"./config.yaml"}}"#,
+        ),
+        ("node_modules/.pnpm-config/@acme/policy/config.yaml", "overrides:\n  zoo: ^1.0.0\n"),
+      ],
+    )
+    .await;
+    let ids: Vec<_> = ctx
+      .instances
+      .iter()
+      .map(|instance| instance.id.as_str())
+      .filter(|id| id.contains("/overrides"))
+      .collect();
+    assert!(ids.is_empty(), "{ids:?}");
+  }
+}

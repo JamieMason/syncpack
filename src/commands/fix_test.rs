@@ -3222,6 +3222,125 @@ mod catalogs_by_owner {
   }
 }
 
+mod overrides_by_owner {
+  use {super::*, crate::test::builder::CommandRun};
+
+  const DELEGATED_ROOT: &str = "packages:\n  - packages/*\ninclude:\n  ./sub/ov.yaml: [overrides]\n";
+  const CONFIG_DEPENDENCY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\n";
+  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
+  const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
+
+  fn written(run: &CommandRun, relative: &str) -> Option<String> {
+    run.disk.written_text(&run.disk.root().join(relative))
+  }
+
+  fn builder(root_yaml: &str, files: &[(&str, &str)], group: serde_json::Value) -> TestBuilder {
+    let mut builder = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs(root_yaml)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(group);
+    for (path, contents) in files {
+      builder = builder.with_text_file(path, contents);
+    }
+    builder
+  }
+
+  fn pin_react() -> serde_json::Value {
+    json!({"dependencies": ["react"], "dependencyTypes": ["pnpmOverrides"], "pinVersion": "19.0.0"})
+  }
+
+  async fn fix(root_yaml: &str, owner_yaml: &str, group: serde_json::Value) -> CommandRun {
+    let run = builder(root_yaml, &[("sub/ov.yaml", owner_yaml)], group).run_command().await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    run
+  }
+
+  #[tokio::test]
+  async fn a_flat_override_is_rewritten_in_the_included_file_which_owns_overrides() {
+    let run = fix(
+      DELEGATED_ROOT,
+      "overrides:\n  react: ^18.0.0 # keep\n  lodash: ^4.0.0\n",
+      pin_react(),
+    )
+    .await;
+    assert_eq!(
+      written(&run, "sub/ov.yaml").as_deref(),
+      Some("overrides:\n  react: 19.0.0 # keep\n  lodash: ^4.0.0\n")
+    );
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+  }
+
+  #[tokio::test]
+  async fn a_nested_override_rule_is_rewritten_and_unused_is_kept() {
+    let run = fix(
+      DELEGATED_ROOT,
+      "overrides:\n  rules:\n    react: ^18.0.0\n  unused: ignore\n",
+      pin_react(),
+    )
+    .await;
+    assert_eq!(
+      written(&run, "sub/ov.yaml").as_deref(),
+      Some("overrides:\n  rules:\n    react: 19.0.0\n  unused: ignore\n")
+    );
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+    let cycle = one_fix_settles(|| {
+      builder(
+        DELEGATED_ROOT,
+        &[("sub/ov.yaml", "overrides:\n  rules:\n    react: ^18.0.0\n  unused: ignore\n")],
+        pin_react(),
+      )
+    })
+    .await;
+    match cycle {
+      Ok(cycle) => assert!(!cycle.before.instances.is_empty(), "the included overrides are read"),
+      Err(problems) => panic!("{problems}"),
+    }
+  }
+
+  #[tokio::test]
+  async fn a_banned_override_is_removed_from_the_included_file_which_stays_valid_yaml() {
+    let run = fix(
+      DELEGATED_ROOT,
+      "overrides:\n  react: ^18.0.0\n  lodash: ^4.0.0\n",
+      json!({"dependencies": ["react"], "dependencyTypes": ["pnpmOverrides"], "isBanned": true}),
+    )
+    .await;
+    let yaml = written(&run, "sub/ov.yaml").expect("the owner is written");
+    assert_eq!(yaml, "overrides:\n  lodash: ^4.0.0\n");
+    assert!(crate::disk::parse_yaml_file(yaml, "sub/ov.yaml".into()).is_some());
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+  }
+
+  #[tokio::test]
+  async fn nothing_is_written_when_the_owner_omits_overrides() {
+    let run = fix(DELEGATED_ROOT, "# nothing here\n", pin_react()).await;
+    for file in ["sub/ov.yaml", "pnpm-workspace.yaml"] {
+      assert_eq!(written(&run, file), None, "{file} is not written");
+    }
+  }
+
+  #[tokio::test]
+  async fn nothing_is_written_for_overrides_a_config_dependency_owns() {
+    for (label, files) in [
+      ("not installed", vec![]),
+      (
+        "installed",
+        vec![
+          (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+          (POLICY_CONFIG, "overrides:\n  react: ^18.0.0\n"),
+        ],
+      ),
+    ] {
+      let run = builder(CONFIG_DEPENDENCY_ROOT, &files, pin_react()).run_command().await;
+      assert!(run.result.is_ok(), "{label}: {:?}", run.result.as_ref().err());
+      for file in [POLICY_CONFIG, "pnpm-workspace.yaml"] {
+        assert_eq!(written(&run, file), None, "{label}: {file} is not written");
+      }
+    }
+  }
+}
+
 /// Syncpack arrives at the final state in one run: lint, fix, lint again. Every
 /// instance which was fixable is valid, every other instance has the status
 /// and the expected specifier it had, and a second fix writes nothing.

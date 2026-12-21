@@ -288,3 +288,20 @@ async fn an_entry_from_an_included_file_is_reported_in_that_file() {
     json!("pnpm-catalogs.yaml")
   );
 }
+
+#[tokio::test]
+async fn a_nested_override_rule_from_an_included_file_is_reported_with_its_path() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("include:\n  ./sub/ov.yaml: [overrides]\n")
+    .with_text_file("sub/ov.yaml", "overrides:\n  rules:\n    react: ^19.0.0\n")
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .run()
+    .await;
+  let id = "react in /overrides/rules of sub/ov.yaml";
+  assert_eq!(package_of_instance(&ctx, id), json!("sub/ov.yaml"));
+  let instance = ctx.instances.iter().find(|instance| instance.id == id).unwrap();
+  assert_eq!(
+    instance_to_json(&ctx, instance, "HighestSemver")["property"],
+    json!(["overrides", "rules"])
+  );
+}

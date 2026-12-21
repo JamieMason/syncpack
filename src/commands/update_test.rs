@@ -3582,6 +3582,23 @@ async fn a_semver_range_only_group_selecting_a_scoped_override_by_key_does_not_o
   assert!(build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW).is_empty());
 }
 
+#[tokio::test]
+async fn an_override_in_an_included_file_is_offered_an_update_and_written_back_to_that_file() {
+  let run = TestBuilder::new()
+    .with_pnpm_catalogs("include:\n  ./sub/ov.yaml: [overrides]\n")
+    .with_text_file("sub/ov.yaml", "overrides:\n  zoo: 1.0.0 # keep\n")
+    .with_packages(vec![json!({"name": "package-a", "version": "1.0.0"})])
+    .with_registry_updates(json!({"zoo": ["1.0.0", "2.0.0"]}))
+    .run_command()
+    .await;
+  assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+  assert_eq!(
+    run.disk.written_text(&run.disk.root().join("sub/ov.yaml")).as_deref(),
+    Some("overrides:\n  zoo: 2.0.0 # keep\n")
+  );
+  assert_eq!(run.disk.written_text(&run.disk.root().join("pnpm-workspace.yaml")), None);
+}
+
 mod yarn_catalog_update {
   use super::*;
 

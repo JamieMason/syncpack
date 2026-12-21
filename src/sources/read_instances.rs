@@ -223,13 +223,20 @@ fn config_dependency_catalog_users(disk: &Disk, descriptors: &[InstanceDescripto
     .collect()
 }
 
-/// The pnpm file a dependency type is read from: a catalog from the file
-/// which owns it, anything else from the root.
+/// The pnpm file a dependency type is read from: the file which owns the
+/// setting it lives under, the root when no file does.
 fn pnpm_file_of(workspace: &PnpmWorkspace, dep_type: &DependencyType) -> PnpmFileId {
-  dep_type
-    .catalog
-    .as_ref()
-    .map_or(PnpmFileId::Root, |catalog_name| workspace.catalog_owner(catalog_name))
+  match &dep_type.catalog {
+    Some(catalog_name) => workspace.catalog_owner(catalog_name),
+    None if lives_in_overrides(dep_type) => workspace.overrides_owner(),
+    None => PnpmFileId::Root,
+  }
+}
+
+/// Whether a dependency type's packages are under `overrides`, flat or as
+/// `overrides.rules`
+fn lives_in_overrides(dep_type: &DependencyType) -> bool {
+  dep_type.path.trim_start_matches('/').split('/').next() == Some("overrides")
 }
 
 /// Each dependency type, where one read from a pnpm file has the path of the
