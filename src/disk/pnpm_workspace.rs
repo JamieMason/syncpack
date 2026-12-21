@@ -114,9 +114,9 @@ impl PnpmWorkspace {
     std::iter::once(&mut self.root).chain(self.local_files.iter_mut())
   }
 
-  /// Every file which was read and the name it is shown by: the root, each
-  /// local file by its path from the workspace root, then each installed
-  /// config dependency by its package name
+  /// The root and each local file, by the name each is shown by: the root,
+  /// then each local file by its path from the workspace root. A config
+  /// dependency has none, as none of its entries are reported.
   pub fn file_names(&self) -> impl Iterator<Item = (PnpmFileId, String)> + '_ {
     let workspace_dir = self.root.filepath.parent().unwrap_or_else(|| Path::new("."));
     let root = std::iter::once((PnpmFileId::Root, "pnpm-workspace.yaml".to_string()));
@@ -128,8 +128,8 @@ impl PnpmWorkspace {
     root.chain(locals)
   }
 
-  /// The files whose catalogs and overrides syncpack checks: the root, then
-  /// each local file in the order `include` lists them
+  /// Every file which was read: the root, each local file in the order
+  /// `include` lists them, then each installed config dependency
   pub fn files(&self) -> impl Iterator<Item = (PnpmFileId, &YamlFile)> {
     let root = std::iter::once((PnpmFileId::Root, &self.root));
     let locals = self.local_files.iter().enumerate().map(|(i, file)| (PnpmFileId::Local(i), file));
