@@ -125,17 +125,11 @@ impl PnpmWorkspace {
       .iter()
       .enumerate()
       .map(move |(i, file)| (PnpmFileId::Local(i), relative_name(workspace_dir, &file.filepath)));
-    let config_dependencies = self
-      .config_dependencies
-      .iter()
-      .enumerate()
-      .filter(|(_, dependency)| dependency.file.is_some())
-      .map(|(i, dependency)| (PnpmFileId::ConfigDep(i), dependency.name.clone()));
-    root.chain(locals).chain(config_dependencies)
+    root.chain(locals)
   }
 
-  /// Every file which was read: the root, each local file in the order
-  /// `include` lists them, then each installed config dependency
+  /// The files whose catalogs and overrides syncpack checks: the root, then
+  /// each local file in the order `include` lists them
   pub fn files(&self) -> impl Iterator<Item = (PnpmFileId, &YamlFile)> {
     let root = std::iter::once((PnpmFileId::Root, &self.root));
     let locals = self.local_files.iter().enumerate().map(|(i, file)| (PnpmFileId::Local(i), file));

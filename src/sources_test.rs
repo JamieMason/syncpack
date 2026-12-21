@@ -970,7 +970,7 @@ mod one_source_per_pnpm_file {
   }
 
   #[test]
-  fn every_pnpm_file_has_a_source_in_the_order_root_locals_config_dependencies() {
+  fn every_root_and_local_pnpm_file_has_a_source_in_the_order_root_then_locals() {
     let io = project();
     let disk = Disk::from_workspace(&io, io.root()).expect("loads");
     let sources = Sources::from_disk(&disk, &[]);
@@ -981,11 +981,31 @@ mod one_source_per_pnpm_file {
         (packages, PnpmFileId::Root, "pnpm-workspace.yaml"),
         (packages + 1, PnpmFileId::Local(0), "config/catalogs.yaml"),
         (packages + 2, PnpmFileId::Local(1), "other/catalogs.yaml"),
-        (packages + 3, PnpmFileId::ConfigDep(0), "@acme/policy"),
       ]
     );
-    assert_eq!(sources.all.len(), packages + 4);
+    assert_eq!(sources.all.len(), packages + 3);
     assert_eq!(sources.pnpm_yaml_source_idx, Some(packages), "the root keeps its slot");
+  }
+
+  #[test]
+  fn an_installed_config_dependency_has_no_source() {
+    let io = project();
+    let disk = Disk::from_workspace(&io, io.root()).expect("loads");
+    assert!(
+      disk
+        .pnpm_workspace
+        .as_ref()
+        .expect("loaded")
+        .file(PnpmFileId::ConfigDep(0))
+        .is_some(),
+      "it is installed and read for its settings"
+    );
+    let sources = Sources::from_disk(&disk, &[]);
+    assert!(
+      yaml_sources(&sources).iter().all(|(_, file, _)| *file != PnpmFileId::ConfigDep(0)),
+      "{:?}",
+      yaml_sources(&sources)
+    );
   }
 
   #[test]
