@@ -2976,7 +2976,6 @@ mod catalogs_by_owner {
   use {super::*, crate::test::builder::CommandRun};
 
   const POLICY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
-  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
   const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
   const ISSUE_CATALOGS: &str = "catalog:\n  react: ^19.0.0\n";
 
@@ -3090,22 +3089,6 @@ mod catalogs_by_owner {
       written(&run, "a.yaml").as_deref(),
       Some("\u{feff}catalog:\r\n  react: ^19.0.0\r\n  left-pad: ^1.3.0\r\n")
     );
-  }
-
-  #[tokio::test]
-  async fn nothing_is_written_to_an_installed_config_dependency_which_owns_the_catalog() {
-    let run = fix_with(
-      POLICY_ROOT,
-      &[
-        (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
-        (POLICY_CONFIG, "catalogs:\n  shared:\n    react: ^19.0.0\n"),
-      ],
-      json!({"react": "catalog:shared", "left-pad": "^1.3.0"}),
-    )
-    .run_command()
-    .await;
-    assert_eq!(written(&run, POLICY_CONFIG), None, "the config dependency is read-only");
-    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
   }
 
   #[tokio::test]

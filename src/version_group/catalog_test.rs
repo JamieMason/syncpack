@@ -3558,10 +3558,6 @@ mod alias_over_several_packages {
 mod catalogs_owned_by_included_files {
   use super::*;
 
-  const POLICY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
-  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
-  const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
-
   fn instance(
     state: InstanceState,
     dependency_name: &'static str,
@@ -3642,34 +3638,6 @@ mod catalogs_owned_by_included_files {
     expect(&ctx).to_have_instances(vec![
       local_package(),
       definition("react", "react in /catalog/entries of a.yaml", "^19.0.0"),
-    ]);
-  }
-
-  #[tokio::test]
-  async fn a_catalog_from_a_config_dependency_defines_the_entries_consumers_use() {
-    let ctx = TestBuilder::new()
-      .with_pnpm_catalogs(POLICY_ROOT)
-      .with_text_file(POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#)
-      .with_text_file(POLICY_CONFIG, "catalogs:\n  shared:\n    react: ^19.0.0\n")
-      .with_packages(vec![json!({
-        "name": "pkg-a",
-        "version": "0.0.0",
-        "dependencies": {"react": "catalog:shared"},
-      })])
-      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
-      .run()
-      .await;
-
-    expect(&ctx).to_have_instances(vec![
-      local_package(),
-      instance(
-        InstanceState::valid(IsCatalog),
-        "react",
-        "react in /dependencies of pkg-a",
-        "catalog:shared",
-        "catalog:shared",
-      ),
-      definition("react", "react in /catalogs/shared of @acme/policy", "^19.0.0"),
     ]);
   }
 

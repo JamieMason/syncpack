@@ -26,8 +26,8 @@ pub fn dep_types(disk: &Disk) -> Result<Vec<DependencyType>, SyncpackError> {
 }
 
 /// Define `dep_name` in the pnpm file which owns the catalog, where
-/// pnpm-workspace.yaml is created if the project has none. A config
-/// dependency is never written.
+/// pnpm-workspace.yaml is created if the project has none. Nothing is
+/// written, and `false` returned, for a catalog a config dependency owns.
 pub fn define(disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
   let workspace = disk
     .pnpm_workspace

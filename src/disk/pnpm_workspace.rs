@@ -99,8 +99,8 @@ impl PnpmWorkspace {
     &mut self.root
   }
 
-  /// The file `id` names when syncpack may write it: pnpm installs config
-  /// dependencies from a registry, so they are never written
+  /// The file `id` names when syncpack may write it: a config dependency is
+  /// never written, pnpm installs it from a registry
   pub fn file_mut(&mut self, id: PnpmFileId) -> Option<&mut YamlFile> {
     match id {
       PnpmFileId::Root => Some(&mut self.root),
@@ -128,20 +128,16 @@ impl PnpmWorkspace {
     root.chain(locals)
   }
 
-  /// Every file which was read: the root, each local file in the order
-  /// `include` lists them, then each installed config dependency
+  /// The files whose catalogs and overrides syncpack checks: the root, then
+  /// each local file in the order `include` lists them
   pub fn files(&self) -> impl Iterator<Item = (PnpmFileId, &YamlFile)> {
     let root = std::iter::once((PnpmFileId::Root, &self.root));
     let locals = self.local_files.iter().enumerate().map(|(i, file)| (PnpmFileId::Local(i), file));
-    let config_dependencies = self
-      .config_dependencies
-      .iter()
-      .enumerate()
-      .filter_map(|(i, dependency)| dependency.file.as_ref().map(|file| (PnpmFileId::ConfigDep(i), file)));
-    root.chain(locals).chain(config_dependencies)
+    root.chain(locals)
   }
 
-  /// The file `id` names, `None` for a config dependency which is not installed
+  /// The file `id` names, which for a config dependency is read only for its
+  /// plain settings. `None` for a config dependency which is not installed.
   pub fn file(&self, id: PnpmFileId) -> Option<&YamlFile> {
     match id {
       PnpmFileId::Root => Some(&self.root),
