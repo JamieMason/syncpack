@@ -8,6 +8,7 @@ use {
         index::{Delegation, Include, IncludeSource, check_package_sources, parse_index},
         local::{LocalFile, read_local_files},
         ownership::{Claimant, Ownership},
+        rebase::rebase_glob,
         selector::{INCLUDE_KEY, SettingSlot},
         settings::{reject_default_catalog_defined_twice, settings_of},
       },
@@ -22,6 +23,7 @@ mod error;
 mod index;
 mod local;
 mod ownership;
+pub(super) mod rebase;
 mod selector;
 mod settings;
 
@@ -77,7 +79,7 @@ impl PnpmWorkspace {
   }
 
   fn load_includes<T: DiskIo>(io: &T, root: YamlFile, root_settings: Mapping) -> Result<Self, PnpmWorkspaceError> {
-    let workspace_dir = root.filepath.parent().unwrap_or_else(|| Path::new("."));
+    let workspace_dir = dir_of(&root.filepath);
     let includes = parse_index(root_settings.get(INCLUDE_KEY), workspace_dir)?;
     let local_files = read_local_files(io, &root.filepath, &includes)?;
     let local_settings = || local_files.iter().map(|local| (local.position, &local.file.settings));
@@ -124,7 +126,7 @@ impl PnpmWorkspace {
   /// then each local file by its path from the workspace root. A config
   /// dependency has none, as none of its entries are reported.
   pub fn file_names(&self) -> impl Iterator<Item = (PnpmFileId, String)> + '_ {
-    let workspace_dir = self.root.filepath.parent().unwrap_or_else(|| Path::new("."));
+    let workspace_dir = dir_of(&self.root.filepath);
     let root = std::iter::once((PnpmFileId::Root, "pnpm-workspace.yaml".to_string()));
     let locals = self
       .local_files
@@ -177,6 +179,27 @@ impl PnpmWorkspace {
     self
       .owner_of_slot(&SettingSlot::Setting("overrides".to_string()))
       .unwrap_or(PnpmFileId::Root)
+  }
+
+  /// The file which owns `packages`, the root when no file does
+  pub fn packages_owner(&self) -> PnpmFileId {
+    self
+      .owner_of_slot(&SettingSlot::Setting("packages".to_string()))
+      .unwrap_or(PnpmFileId::Root)
+  }
+
+  /// The `packages` globs of the file which owns them, re-expressed from the
+  /// workspace root as pnpm reads them. `None` when that file has none.
+  pub fn source_globs(&self) -> Option<Vec<String>> {
+    let owner = self.file(self.packages_owner())?;
+    let owner_dir = dir_of(&owner.filepath);
+    let workspace_dir = dir_of(&self.root.filepath);
+    let rebase = |glob: &str| rebase_glob(glob, owner_dir, workspace_dir).unwrap_or_else(|| glob.to_string());
+    owner
+      .contents
+      .get("packages")
+      .and_then(|packages| packages.as_sequence())
+      .map(|globs| globs.iter().filter_map(|glob| glob.as_str()).map(rebase).collect())
   }
 
   /// Whether a config dependency owns the catalog called `name`
@@ -242,4 +265,9 @@ fn relative_name(workspace_dir: &Path, path: &Path) -> String {
         .join("/")
     },
   )
+}
+
+/// The directory holding `path`, or the current directory when it has none
+fn dir_of(path: &Path) -> &Path {
+  path.parent().unwrap_or_else(|| Path::new("."))
 }
