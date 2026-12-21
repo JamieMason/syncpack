@@ -36,6 +36,12 @@ pub enum PnpmFileId {
   ConfigDep(usize),
 }
 
+impl PnpmFileId {
+  pub fn is_config_dependency(self) -> bool {
+    matches!(self, Self::ConfigDep(_))
+  }
+}
+
 /// pnpm-workspace.yaml, the files its `include` names and which of them owns
 /// each setting
 #[derive(Debug)]
@@ -164,6 +170,18 @@ impl PnpmWorkspace {
   /// The file which owns the catalog called `name`, the root when no file does
   pub fn catalog_owner(&self, name: &CatalogName) -> PnpmFileId {
     self.owner_of_slot(&SettingSlot::catalog(name)).unwrap_or(PnpmFileId::Root)
+  }
+
+  /// Whether a config dependency owns the catalog called `name`
+  pub fn owns_catalog_via_config_dependency(&self, name: &CatalogName) -> bool {
+    self
+      .owner_of_slot(&SettingSlot::catalog(name))
+      .is_some_and(PnpmFileId::is_config_dependency)
+  }
+
+  /// Whether `include` delegates any catalog to a config dependency
+  pub fn has_config_dependency_catalogs(&self) -> bool {
+    self.config_dependency_delegations().iter().any(|(_, left_out)| left_out.catalogs)
   }
 
   /// Each config dependency `include` names, with which of the settings it

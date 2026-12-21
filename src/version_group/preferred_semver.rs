@@ -311,8 +311,8 @@ fn visit_registry_updates(dep: &DependencyCore, ctx: &Context, highest_first: &[
     .visit_instances(&ctx.instances, 3)
     .filter(|instance| !instance.is_left_out_of_comparisons() && is_not_a_catalog_definition(instance, 3));
   for instance in not_catalog_definitions {
-    if instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref()) {
-      mark_unless_its_range_mismatches(instance, ValidInstance::IsScopedOverride, 4);
+    if let Some(exemption) = instance.exemption_from_updates(ctx.config.cli.filters.as_ref()) {
+      mark_unless_its_range_mismatches(instance, exemption.status(), 4);
     } else {
       instances.push(instance);
     }
@@ -328,7 +328,7 @@ fn visit_registry_updates(dep: &DependencyCore, ctx: &Context, highest_first: &[
 /// itself.
 fn by_current_version(instances: Vec<&Instance>) -> Vec<Vec<&Instance>> {
   let mut gathered: Vec<Vec<&Instance>> = vec![];
-  let is_exempt = |instance: &Instance| instance.descriptor.override_exemption.is_some();
+  let is_exempt = |instance: &Instance| instance.descriptor.exemption.is_some();
   for instance in instances {
     let version = &instance.descriptor.specifier;
     let agrees_with =

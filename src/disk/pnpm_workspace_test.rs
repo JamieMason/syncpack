@@ -940,6 +940,56 @@ mod config_dependency_ownership {
     )])
   }
 
+  fn named(name: &str) -> CatalogName {
+    CatalogName::Named(name.to_string())
+  }
+
+  #[test]
+  fn a_catalog_is_owned_via_a_config_dependency_when_include_delegates_it_to_one() {
+    let cases: Vec<(&str, Vec<(CatalogName, bool)>)> = vec![
+      ("[catalog]", vec![(CatalogName::Default, true), (named("shared"), false)]),
+      ("[catalogs.default]", vec![(CatalogName::Default, true), (named("shared"), false)]),
+      (
+        "[catalogs.shared]",
+        vec![(CatalogName::Default, false), (named("shared"), true), (named("other"), false)],
+      ),
+      (
+        "[catalogs]",
+        vec![(CatalogName::Default, true), (named("shared"), true), (named("brand-new"), true)],
+      ),
+      ("[minimumReleaseAge]", vec![(CatalogName::Default, false), (named("shared"), false)]),
+      ("[catalogMode]", vec![(CatalogName::Default, false), (named("shared"), false)]),
+    ];
+    for (delegation, expectations) in cases {
+      let disk = delegating(delegation);
+      for (name, owned) in expectations {
+        assert_eq!(
+          workspace(&disk).owns_catalog_via_config_dependency(&name),
+          owned,
+          "{delegation}: {name:?}"
+        );
+      }
+    }
+  }
+
+  #[test]
+  fn has_config_dependency_catalogs_is_true_only_when_a_config_dependency_owns_a_catalog() {
+    for (delegation, expected) in [
+      ("[catalog]", true),
+      ("[catalogs.shared]", true),
+      ("[catalogs]", true),
+      ("[minimumReleaseAge]", false),
+      ("[overrides]", false),
+      ("[catalogMode]", false),
+    ] {
+      assert_eq!(
+        workspace(&delegating(delegation)).has_config_dependency_catalogs(),
+        expected,
+        "{delegation}"
+      );
+    }
+  }
+
   #[test]
   fn each_config_dependency_reports_whether_it_owns_catalogs_and_overrides() {
     for (delegation, catalogs, overrides) in [

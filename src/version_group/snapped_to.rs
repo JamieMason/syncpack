@@ -12,7 +12,8 @@ use {
   crate::{
     context::Context,
     instance::{
-      FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance,
+      Exemption, FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, SemverGroupAndVersionConflict, SuspectInstance,
+      ValidInstance,
     },
     sources::SourceIdx,
     specifier::Specifier,
@@ -33,12 +34,27 @@ const THE_TARGET_VERSION: Wanted = Wanted {
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithSnapTarget,
 };
 
+fn is_in_snapped_to_package(instance: &Instance, snap_to: &[SourceIdx], dep: &DependencyCore) -> bool {
+  *instance.descriptor.internal_name == *dep.internal_name && snap_to.contains(&instance.source_idx())
+}
+
+fn get_missing_target_status(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &[Instance]) -> SuspectInstance {
+  let target_uses_config_dependency_catalog = all_instances.iter().any(|instance| {
+    is_in_snapped_to_package(instance, snap_to, dep) && instance.descriptor.exemption == Some(Exemption::ConfigDependencyCatalog)
+  });
+  if target_uses_config_dependency_catalog {
+    SuspectInstance::SnapTargetUsesConfigDependencyCatalog
+  } else {
+    SuspectInstance::DependsOnMissingSnapTarget
+  }
+}
+
 /// The entries of the earliest package of `snap_to` which lists the
 /// dependency. Later packages are fallbacks for earlier ones.
 fn get_target_entries<'a>(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &'a [Instance]) -> Vec<&'a Instance> {
   let is_candidate = |instance: &&Instance| {
     *instance.descriptor.internal_name == *dep.internal_name
-      && instance.descriptor.override_exemption.is_none()
+      && instance.descriptor.exemption.is_none()
       && !instance.is_missing_its_local_package()
       && !instance.will_be_removed()
   };
@@ -166,7 +182,7 @@ fn snapping_to<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<Follower<'
     let entries = get_target_entries(snap_to, dep, arena);
     let others = dep
       .get_instances(arena)
-      .filter(|(_, instance)| instance.descriptor.override_exemption.is_none());
+      .filter(|(_, instance)| instance.descriptor.exemption.is_none());
     for (idx, instance) in others {
       let meant = entries_for(instance, &entries);
       let is_one_of_them = meant.iter().any(|entry| std::ptr::eq(*entry, instance));
@@ -222,8 +238,9 @@ fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Insta
   let entries = get_target_entries(snap_to, dep, arena);
   let Some(first_entry) = entries.first() else {
     debug!("{L2}no target version was found");
+    let status = get_missing_target_status(snap_to, dep, arena);
     for instance in dep.visit_peers(arena, 3) {
-      instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
+      instance.mark_suspect(status.clone());
     }
     return;
   };

@@ -4,7 +4,7 @@ use {
   crate::{
     dependency::UpdateName,
     group_selector::GroupSelector,
-    instance::{Instance, OverrideExemption},
+    instance::{Exemption, Instance},
     rcfile::update_group::UpdatePolicy,
     specifier::Specifier,
   },
@@ -12,11 +12,16 @@ use {
 };
 
 impl Instance {
-  /// A scoped override is offered updates only when an update group or `--dependencies` selected it by its key
-  pub fn is_left_out_of_updates(&self, filters: Option<&GroupSelector>) -> bool {
-    self.descriptor.override_exemption == Some(OverrideExemption::Scoped)
-      && self.preferred_update_policy.is_none()
-      && !filters.is_some_and(GroupSelector::has_dependency_filters)
+  /// The exemption which leaves this instance out of updates, if any. A
+  /// scoped override is offered updates only when an update group or
+  /// `--dependencies` selected it by its key. A user of a config
+  /// dependency's catalog is never offered any, as syncpack cannot write it.
+  pub fn exemption_from_updates(&self, filters: Option<&GroupSelector>) -> Option<Exemption> {
+    self.descriptor.exemption.filter(|exemption| match exemption {
+      Exemption::Scoped => self.preferred_update_policy.is_none() && !filters.is_some_and(GroupSelector::has_dependency_filters),
+      Exemption::ConfigDependencyCatalog => true,
+      _ => false,
+    })
   }
 
   /// Is it an alias of a package which is not the one its dependency is looked

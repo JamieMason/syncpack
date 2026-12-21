@@ -104,6 +104,7 @@ export function linkAliases() {
     STATUS_CATALOG_CANNOT_HOLD_SPECIFIER: '/status/catalog-cannot-hold-specifier/',
     STATUS_BUGS_PROPERTY_IS_NOT_FORMATTED: '/status/bugs-property-is-not-formatted/',
     STATUS_CANNOT_INFER_CATALOG_FILE: '/status/cannot-infer-catalog-file/',
+    STATUS_CATALOG_OWNED_BY_CONFIG_DEPENDENCY: '/status/catalog-owned-by-config-dependency/',
     STATUS_DEPENDS_ON_INVALID_LOCAL_PACKAGE: '/status/depends-on-invalid-local-package/',
     STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION: '/status/depends-on-missing-catalog-definition/',
     STATUS_DEPENDS_ON_DUPLICATE_LOCAL_PACKAGE: '/status/depends-on-duplicate-local-package/',
@@ -125,6 +126,7 @@ export function linkAliases() {
     STATUS_IS_BANNED: '/status/is-banned/',
     STATUS_IS_CATALOG: '/status/is-catalog/',
     STATUS_IS_CATALOG_DEFINITION: '/status/is-catalog-definition/',
+    STATUS_IS_CONFIG_DEPENDENCY_CATALOG: '/status/is-config-dependency-catalog/',
     STATUS_IS_HIGHEST_OR_LOWEST_SEMVER: '/status/is-highest-or-lowest-semver/',
     STATUS_IS_IDENTICAL_TO_LOCAL: '/status/is-identical-to-local/',
     STATUS_IS_IDENTICAL_TO_PIN: '/status/is-identical-to-pin/',
@@ -178,6 +180,7 @@ export function linkAliases() {
     STATUS_SATISFIES_SAME_RANGE_OVER_SEMVER_RANGE: '/status/satisfies-same-range-over-semver-range/',
     STATUS_SATISFIES_SNAP_TARGET: '/status/satisfies-snap-target/',
     STATUS_SEMVER_RANGE_MISMATCH: '/status/semver-range-mismatch/',
+    STATUS_SNAP_TARGET_USES_CONFIG_DEPENDENCY_CATALOG: '/status/snap-target-uses-config-dependency-catalog/',
 
     UPDATE_GROUP_IGNORED: '/update-groups/ignored/',
     UPDATE_GROUP_TARGETED: '/update-groups/targeted/',

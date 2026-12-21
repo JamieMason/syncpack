@@ -3629,3 +3629,95 @@ mod yarn_catalog_update {
     );
   }
 }
+
+#[tokio::test]
+async fn update_leaves_out_instances_of_a_catalog_a_config_dependency_owns() {
+  let (ctx, updates) = TestBuilder::new()
+    .with_pnpm_catalogs(
+      "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\noverrides:\n  \"qar@1>react\": catalog:shared\n",
+    )
+    .with_packages(vec![
+      json!({"name": "package-a", "version": "1.0.0", "dependencies": {"react": "catalog:shared"}}),
+      json!({"name": "package-b", "version": "1.0.0", "dependencies": {"react": "^18.0.0"}}),
+    ])
+    .with_registry_updates(json!({"react": ["18.0.0", "19.0.0"]}))
+    .run_with_updates()
+    .await;
+  let rows = build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW);
+  let current: Vec<&str> = rows.iter().map(|row| row.current_raw.as_str()).collect();
+  assert_eq!(current, vec!["^18.0.0"]);
+}
+
+mod config_dependency_catalog_users {
+  use {super::*, crate::instance::ValidInstance::IsConfigDependencyCatalog};
+
+  const ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
+  const CATALOG_USER: &str = "react in /dependencies of package-a";
+  const PLAIN_USER: &str = "react in /dependencies of package-b";
+
+  fn project() -> TestBuilder {
+    TestBuilder::new()
+      .with_pnpm_catalogs(ROOT)
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "1.0.0", "dependencies": {"react": "catalog:shared"}}),
+        json!({"name": "package-b", "version": "1.0.0", "dependencies": {"react": "^18.0.0"}}),
+      ])
+      .with_registry_updates(json!({"react": ["18.0.0", "19.0.0"]}))
+  }
+
+  fn state_of(ctx: &crate::context::Context, id: &str) -> Option<InstanceState> {
+    ctx
+      .instances
+      .iter()
+      .find(|instance| instance.id == id)
+      .map(|instance| instance.state.borrow().clone())
+  }
+
+  #[tokio::test]
+  async fn a_user_of_the_catalog_stays_left_out_while_the_other_instances_are_offered_the_update() {
+    let selections = [
+      ("no selection", project()),
+      (
+        "update group",
+        project().with_update_group(json!({"dependencies": ["react"], "target": "latest"})),
+      ),
+      ("--dependencies", project().with_flag("--dependencies").with_flag("react")),
+      ("--dependencies by pattern", project().with_flag("--dependencies").with_flag("re*")),
+      (
+        "highest semver group",
+        project().with_version_group(json!({"dependencies": ["react"], "preferVersion": "highestSemver"})),
+      ),
+    ];
+    for (label, builder) in selections {
+      let (ctx, updates) = builder.run_with_updates().await;
+      assert_eq!(
+        state_of(&ctx, CATALOG_USER),
+        Some(InstanceState::valid(IsConfigDependencyCatalog)),
+        "{label}"
+      );
+      let rows = build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW);
+      let current: Vec<&str> = rows.iter().map(|row| row.current_raw.as_str()).collect();
+      let target: Vec<&str> = rows.iter().map(|row| row.target_raw.as_str()).collect();
+      assert_eq!((current, target), (vec!["^18.0.0"], vec!["^19.0.0"]), "{label}");
+      assert_ne!(
+        state_of(&ctx, PLAIN_USER),
+        Some(InstanceState::valid(IsConfigDependencyCatalog)),
+        "{label}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn a_dependency_used_only_through_the_catalog_is_offered_nothing() {
+    let (ctx, updates) = TestBuilder::new()
+      .with_pnpm_catalogs(ROOT)
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "1.0.0", "dependencies": {"react": "catalog:shared"}}),
+      ])
+      .with_registry_updates(json!({"react": ["18.0.0", "19.0.0"]}))
+      .run_with_updates()
+      .await;
+    assert_eq!(state_of(&ctx, CATALOG_USER), Some(InstanceState::valid(IsConfigDependencyCatalog)));
+    assert!(build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW).is_empty());
+  }
+}
