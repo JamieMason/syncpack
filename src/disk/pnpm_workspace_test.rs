@@ -848,7 +848,7 @@ async fn a_broken_include_stops_the_command_with_pnpms_code() {
   assert!(message.contains("./missing.yaml"), "{message}");
 }
 
-const UNINSTALLED_POLICY: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\n";
+const UNINSTALLED_POLICY: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [minimumReleaseAge]\n";
 
 fn project_with(root_yaml: &str, subcommand: &str) -> TestBuilder {
   TestBuilder::new()
@@ -899,6 +899,126 @@ async fn no_warning_is_raised_for_an_installed_config_dependency_or_a_project_wi
     .await
     .unwrap();
   assert!(ctx.config_warnings.is_empty(), "{:?}", ctx.config_warnings);
+}
+
+// -- catalogs and overrides owned by a config dependency --------------------
+
+mod config_dependency_ownership {
+  use super::*;
+
+  fn delegating(delegation: &str) -> Disk {
+    load_ok(&[(
+      "pnpm-workspace.yaml",
+      &format!("configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': {delegation}\n"),
+    )])
+  }
+
+  #[test]
+  fn each_config_dependency_reports_whether_it_owns_catalogs_and_overrides() {
+    for (delegation, catalogs, overrides) in [
+      ("[catalog]", true, false),
+      ("[catalogs.shared]", true, false),
+      ("[catalogs]", true, false),
+      ("[overrides]", false, true),
+      ("[catalogs.shared, overrides]", true, true),
+      ("[minimumReleaseAge]", false, false),
+      ("[catalogMode]", false, false),
+    ] {
+      let disk = delegating(delegation);
+      let reported: Vec<(String, bool, bool)> = workspace(&disk)
+        .config_dependency_delegations()
+        .into_iter()
+        .map(|(name, left_out)| (name.to_string(), left_out.catalogs, left_out.overrides))
+        .collect();
+      assert_eq!(reported, vec![("@acme/policy".to_string(), catalogs, overrides)], "{delegation}");
+    }
+    let local = load_ok(&[
+      ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalog, overrides]\n"),
+      ("a.yaml", "catalog:\n  react: ^19.0.0\n"),
+    ]);
+    assert_eq!(workspace(&local).config_dependency_delegations().len(), 0);
+  }
+}
+
+mod left_out_config_dependency_warnings {
+  use super::*;
+
+  const CATALOGS_ONLY: &str = "delegates catalogs to the config dependency @acme/policy; syncpack does not check or write them, and leaves out every dependency which uses one with catalog:";
+  const OVERRIDES_ONLY: &str = "delegates overrides to the config dependency @acme/policy; syncpack does not check or write them";
+  const BOTH: &str = "delegates catalogs and overrides to the config dependency @acme/policy; syncpack does not check or write them, and leaves out every dependency which uses one of its catalogs with catalog:";
+  const NOT_INSTALLED: &str =
+    "names the config dependency @acme/policy, which is not installed, so the settings it owns are not read; run pnpm install";
+
+  fn project(delegation: &str, installed_config: Option<&str>) -> TestBuilder {
+    let builder = project_with(
+      &format!("configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': {delegation}\n"),
+      "lint",
+    );
+    match installed_config {
+      Some(config) => builder
+        .with_text_file(POLICY_MANIFEST, r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#)
+        .with_text_file(POLICY_CONFIG, config),
+      None => builder,
+    }
+  }
+
+  async fn warnings_of(builder: TestBuilder) -> Vec<(String, String, String)> {
+    let (ctx, _) = builder.try_run_with_updates().await.expect("the project loads");
+    ctx
+      .config_warnings
+      .iter()
+      .map(|warning| (warning.source.clone(), warning.key.clone(), warning.message.clone()))
+      .collect()
+  }
+
+  async fn messages_of(builder: TestBuilder) -> Vec<String> {
+    let warnings = warnings_of(builder).await;
+    for (source, key, _) in &warnings {
+      assert!(source.ends_with("pnpm-workspace.yaml"), "{source}");
+      assert_eq!(key, "include");
+    }
+    warnings.into_iter().map(|(_, _, message)| message).collect()
+  }
+
+  #[tokio::test]
+  async fn an_installed_config_dependency_which_owns_catalogs_is_warned_about_once() {
+    let messages = messages_of(project("[catalogs.shared]", Some("catalogs:\n  shared:\n    react: ^19.0.0\n"))).await;
+    assert_eq!(messages, vec![CATALOGS_ONLY.to_string()]);
+  }
+
+  #[tokio::test]
+  async fn an_installed_config_dependency_which_owns_overrides_is_warned_about_once() {
+    let messages = messages_of(project("[overrides]", Some("overrides:\n  react: ^19.0.0\n"))).await;
+    assert_eq!(messages, vec![OVERRIDES_ONLY.to_string()]);
+  }
+
+  #[tokio::test]
+  async fn a_config_dependency_which_owns_both_gets_one_warning_naming_both() {
+    let config = "catalog:\n  react: ^19.0.0\noverrides:\n  react: ^19.0.0\n";
+    let messages = messages_of(project("[catalog, overrides]", Some(config))).await;
+    assert_eq!(messages, vec![BOTH.to_string()]);
+  }
+
+  #[tokio::test]
+  async fn a_config_dependency_which_owns_only_plain_settings_is_not_warned_about() {
+    let messages = messages_of(project("[minimumReleaseAge]", Some("minimumReleaseAge: 1440\n"))).await;
+    assert!(messages.is_empty(), "{messages:?}");
+  }
+
+  #[tokio::test]
+  async fn an_uninstalled_config_dependency_which_owns_catalogs_gets_both_warnings() {
+    let mut messages = messages_of(project("[catalogs.shared]", None)).await;
+    messages.sort();
+    let mut expected = vec![NOT_INSTALLED.to_string(), CATALOGS_ONLY.to_string()];
+    expected.sort();
+    assert_eq!(messages, expected);
+  }
+
+  #[tokio::test]
+  async fn an_uninstalled_config_dependency_which_owns_only_plain_settings_gets_only_the_install_warning() {
+    let messages = messages_of(project("[minimumReleaseAge]", None)).await;
+    assert_eq!(messages, vec![NOT_INSTALLED.to_string()]);
+  }
 }
 
 // -- flow-style placeholders, merge keys and root parse errors --------------

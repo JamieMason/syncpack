@@ -4,8 +4,8 @@ use {
     disk::{
       DiskIo, YamlFile,
       pnpm_workspace::{
-        config_dependency::{ConfigDependency, read_config_dependencies},
-        index::{Include, check_package_sources, parse_index},
+        config_dependency::{ConfigDependency, LeftOut, read_config_dependencies},
+        index::{Delegation, Include, IncludeSource, check_package_sources, parse_index},
         local::{LocalFile, read_local_files},
         ownership::{Claimant, Ownership},
         selector::{INCLUDE_KEY, SettingSlot},
@@ -174,6 +174,19 @@ impl PnpmWorkspace {
   /// The file which owns the catalog called `name`, the root when no file does
   pub fn catalog_owner(&self, name: &CatalogName) -> PnpmFileId {
     self.owner_of_slot(&SettingSlot::catalog(name)).unwrap_or(PnpmFileId::Root)
+  }
+
+  /// Each config dependency `include` names, with which of the settings it
+  /// owns syncpack leaves out
+  pub fn config_dependency_delegations(&self) -> Vec<(&str, LeftOut)> {
+    self
+      .includes
+      .iter()
+      .filter_map(|include| match (&include.source, &include.delegation) {
+        (IncludeSource::Package(name), Delegation::Listed(slots)) => Some((name.as_str(), LeftOut::of(slots))),
+        _ => None,
+      })
+      .collect()
   }
 
   /// The config dependencies `include` names which are not installed, whose

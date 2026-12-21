@@ -5,7 +5,7 @@ use {
     commands::{deprecated, fix, format, json, lint, list, reporter, update},
     config_warning::ConfigWarning,
     context::{Config, Context},
-    disk::{Disk, DiskIo, PackageManager},
+    disk::{Disk, DiskIo, PackageManager, PnpmWorkspace},
     env::Env,
     errors::SyncpackError,
     logger,
@@ -40,7 +40,7 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
   let (registry_config, registry_warnings) = load_registry_config(&cli, io, env, &disk)?;
-  let config_warnings = uninstalled_config_dependency_warnings(&disk).chain(registry_warnings).collect();
+  let config_warnings = config_dependency_warnings(&disk).chain(registry_warnings).collect();
   let config = Config {
     cli,
     rcfile: rcfile.contents,
@@ -60,19 +60,55 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
     .map_err(SyncpackError::ContextError)
 }
 
+/// What syncpack cannot see or leaves out of each config dependency `include` names
+fn config_dependency_warnings(disk: &Disk) -> impl Iterator<Item = ConfigWarning> + '_ {
+  uninstalled_config_dependency_warnings(disk).chain(left_out_config_dependency_warnings(disk))
+}
+
 /// Each config dependency `include` names whose settings are unknown, as it
 /// is not installed
 fn uninstalled_config_dependency_warnings(disk: &Disk) -> impl Iterator<Item = ConfigWarning> + '_ {
   disk.pnpm_workspace.iter().flat_map(|workspace| {
-    let source = workspace.root().filepath.display().to_string();
-    workspace.unavailable_packages().into_iter().map(move |name| ConfigWarning {
-      source: source.clone(),
-      key: "include".to_string(),
-      message: format!(
-        "names the config dependency {name}, which is not installed, so the settings it owns are not read; run pnpm install"
-      ),
+    workspace.unavailable_packages().into_iter().map(|name| {
+      include_warning(
+        workspace,
+        format!("names the config dependency {name}, which is not installed, so the settings it owns are not read; run pnpm install"),
+      )
     })
   })
+}
+
+/// Each config dependency which owns catalogs or overrides, which syncpack
+/// neither checks nor writes
+fn left_out_config_dependency_warnings(disk: &Disk) -> impl Iterator<Item = ConfigWarning> + '_ {
+  disk.pnpm_workspace.iter().flat_map(|workspace| {
+    workspace
+      .config_dependency_delegations()
+      .into_iter()
+      .filter_map(|(name, left_out)| {
+        let (settings, catalog_users) = match (left_out.catalogs, left_out.overrides) {
+          (true, true) => (
+            "catalogs and overrides",
+            ", and leaves out every dependency which uses one of its catalogs with catalog:",
+          ),
+          (true, false) => ("catalogs", ", and leaves out every dependency which uses one with catalog:"),
+          (false, true) => ("overrides", ""),
+          (false, false) => return None,
+        };
+        Some(format!(
+          "delegates {settings} to the config dependency {name}; syncpack does not check or write them{catalog_users}"
+        ))
+      })
+      .map(|message| include_warning(workspace, message))
+  })
+}
+
+fn include_warning(workspace: &PnpmWorkspace, message: String) -> ConfigWarning {
+  ConfigWarning {
+    source: workspace.root().filepath.display().to_string(),
+    key: "include".to_string(),
+    message,
+  }
 }
 
 /// How to reach the npm registry, which only `update` needs to know.

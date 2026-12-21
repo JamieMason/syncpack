@@ -5,6 +5,7 @@ use {
       PnpmWorkspaceError,
       index::{Include, IncludeSource, has_yaml_extension},
       ownership::Ownership,
+      selector::SettingSlot,
       settings::{SettingsFile, parse_included, read_included_text},
     },
   },
@@ -18,6 +19,28 @@ pub struct ConfigDependency {
   pub name: String,
   /// `None` when it is not installed, so its settings are unknown
   pub file: Option<YamlFile>,
+}
+
+/// Which settings a config dependency owns that syncpack neither checks nor
+/// writes. Everything else it owns is a plain setting, which is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeftOut {
+  pub catalogs: bool,
+  pub overrides: bool,
+}
+
+impl LeftOut {
+  /// What of the `slots` a config dependency is delegated is left out
+  pub fn of(slots: &[SettingSlot]) -> Self {
+    Self {
+      catalogs: slots
+        .iter()
+        .any(|slot| matches!(slot, SettingSlot::Catalog(_) | SettingSlot::AllCatalogs)),
+      overrides: slots
+        .iter()
+        .any(|slot| matches!(slot, SettingSlot::Setting(name) if name == "overrides")),
+    }
+  }
 }
 
 /// Read the config entry of every config dependency the index names, after
