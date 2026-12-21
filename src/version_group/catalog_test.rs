@@ -3667,6 +3667,9 @@ mod catalogs_owned_by_config_dependencies {
   const LOCAL_AND_DEFAULT_ROOT: &str =
     "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\ncatalogs:\n  local:\n    lodash: ^4.0.0\n";
 
+  const SHARED_CONFIG: &str = "catalogs:\n  shared:\n    react: ^19.0.0\n";
+  const DEFAULT_CONFIG: &str = "catalog:\n  react: ^19.0.0\n";
+
   fn row(
     state: InstanceState,
     dependency_name: &'static str,
@@ -3742,6 +3745,7 @@ mod catalogs_owned_by_config_dependencies {
     for (label, group, status) in cases {
       let ctx = TestBuilder::new()
         .with_pnpm_catalogs(SHARED_ROOT)
+        .with_config_dependency("@acme/policy", SHARED_CONFIG)
         .with_packages(vec![package("pkg-a", "catalog:shared")])
         .with_version_group(group)
         .run()
@@ -3764,6 +3768,7 @@ mod catalogs_owned_by_config_dependencies {
   async fn the_default_catalog_user_is_left_out_when_a_config_dependency_owns_the_default_catalog() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(ALL_CATALOGS_ROOT)
+      .with_config_dependency("@acme/policy", SHARED_CONFIG)
       .with_packages(vec![package("pkg-a", "catalog:")])
       .run()
       .await;
@@ -3785,6 +3790,7 @@ mod catalogs_owned_by_config_dependencies {
       .with_pnpm_catalogs(
         "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\ncatalog:\n  react: ^19.0.0\n",
       )
+      .with_config_dependency("@acme/policy", SHARED_CONFIG)
       .with_packages(vec![package("pkg-a", "catalog:")])
       .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
       .run()
@@ -3812,6 +3818,7 @@ mod catalogs_owned_by_config_dependencies {
   async fn the_other_instances_of_the_dependency_are_judged_among_themselves() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(SHARED_ROOT)
+      .with_config_dependency("@acme/policy", SHARED_CONFIG)
       .with_packages(vec![
         package("pkg-a", "catalog:shared"),
         package("pkg-b", "^18.0.0"),
@@ -3855,6 +3862,7 @@ mod catalogs_owned_by_config_dependencies {
     ] {
       let ctx = TestBuilder::new()
         .with_pnpm_catalogs(&format!("{SHARED_ROOT}overrides:\n  \"qar@1>react\": catalog:shared\n"))
+        .with_config_dependency("@acme/policy", SHARED_CONFIG)
         .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
         .with_version_group(group)
         .run()
@@ -3877,6 +3885,7 @@ mod catalogs_owned_by_config_dependencies {
   async fn a_dependency_which_belongs_in_the_default_catalog_of_a_config_dependency_cannot_be_added() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(ALL_CATALOGS_ROOT)
+      .with_config_dependency("@acme/policy", SHARED_CONFIG)
       .with_packages(vec![package("pkg-a", "^19.0.0")])
       .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
       .run()
@@ -3897,6 +3906,7 @@ mod catalogs_owned_by_config_dependencies {
   async fn a_dependency_is_still_added_to_a_local_catalog_when_the_default_catalog_belongs_to_a_config_dependency() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(LOCAL_AND_DEFAULT_ROOT)
+      .with_config_dependency("@acme/policy", DEFAULT_CONFIG)
       .with_packages(vec![package("pkg-a", "^19.0.0")])
       .with_version_group(json!({"dependencies": ["react", "lodash"], "policy": "catalog"}))
       .run()

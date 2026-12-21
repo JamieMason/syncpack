@@ -2979,8 +2979,8 @@ mod catalogs_by_owner {
   use {super::*, crate::test::builder::CommandRun};
 
   const POLICY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
-  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
   const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
+  const SHARED_CATALOG_CONFIG: &str = "catalogs:\n  shared:\n    react: ^19.0.0\n";
   const ISSUE_CATALOGS: &str = "catalog:\n  react: ^19.0.0\n";
   const ISSUE_ROOT: &str = "include:\n  ./pnpm-catalogs.yaml: [catalogs]\n";
 
@@ -3127,48 +3127,33 @@ mod catalogs_by_owner {
 
   #[tokio::test]
   async fn nothing_is_written_for_a_user_of_a_catalog_a_config_dependency_owns() {
-    for (label, files) in [
-      ("not installed", vec![]),
-      (
-        "installed",
-        vec![
-          (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
-          (POLICY_CONFIG, "catalogs:\n  shared:\n    react: ^19.0.0\n"),
-        ],
-      ),
-    ] {
-      let run = fix_with(POLICY_ROOT, &files, json!({"react": "catalog:shared"}))
-        .run_command()
-        .await;
-      assert_ok(&run);
-      nothing_written(&run);
-      println!("{label}: ok");
-    }
+    let run = fix_with(POLICY_ROOT, &[], json!({"react": "catalog:shared"}))
+      .with_config_dependency("@acme/policy", SHARED_CATALOG_CONFIG)
+      .run_command()
+      .await;
+    assert_ok(&run);
+    nothing_written(&run);
   }
 
   #[tokio::test]
   async fn a_dependency_which_belongs_in_a_catalog_a_config_dependency_owns_is_not_added_anywhere() {
-    for (label, files) in [
-      ("not installed", vec![]),
-      (
-        "installed",
-        vec![
-          (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
-          (POLICY_CONFIG, "catalog:\n  react: ^19.0.0\n"),
-        ],
-      ),
-    ] {
-      let run = fix_with(ALL_CATALOGS_ROOT, &files, react_and_left_pad()).run_command().await;
-      assert!(matches!(run.result, Err(SyncpackError::IssuesFound)), "{label}: {:?}", run.result);
-      nothing_written(&run);
-    }
+    let run = fix_with(ALL_CATALOGS_ROOT, &[], react_and_left_pad())
+      .with_config_dependency("@acme/policy", "catalog:\n  react: ^19.0.0\n")
+      .run_command()
+      .await;
+    assert!(matches!(run.result, Err(SyncpackError::IssuesFound)), "{:?}", run.result);
+    nothing_written(&run);
   }
 
   #[tokio::test]
   async fn a_dependency_is_added_to_a_local_catalog_beside_a_default_catalog_a_config_dependency_owns() {
     let root =
       "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\ncatalogs:\n  local:\n    lodash: ^4.0.0\n";
-    let run = fix_with(root, &[], json!({"left-pad": "^1.3.0"})).run_command().await;
+    let policy_config = "catalog:\n  react: ^19.0.0\n";
+    let run = fix_with(root, &[], json!({"left-pad": "^1.3.0"}))
+      .with_config_dependency("@acme/policy", policy_config)
+      .run_command()
+      .await;
     assert_ok(&run);
     assert_eq!(
       written(&run, "pnpm-workspace.yaml").as_deref(),
@@ -3177,7 +3162,18 @@ mod catalogs_by_owner {
       )
     );
     assert_eq!(written_dependency(&run, "left-pad").as_deref(), Some("catalog:local"));
-    assert_second_run_is_clean(&run, &written(&run, "pnpm-workspace.yaml").unwrap(), &[]).await;
+    assert_second_run_is_clean(
+      &run,
+      &written(&run, "pnpm-workspace.yaml").unwrap(),
+      &[
+        (
+          "node_modules/.pnpm-config/@acme/policy/package.json",
+          r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#,
+        ),
+        (POLICY_CONFIG, policy_config),
+      ],
+    )
+    .await;
   }
 
   #[tokio::test]
@@ -3185,6 +3181,7 @@ mod catalogs_by_owner {
     let run = TestBuilder::new()
       .with_subcommand("fix")
       .with_pnpm_catalogs(POLICY_ROOT)
+      .with_config_dependency("@acme/policy", SHARED_CATALOG_CONFIG)
       .with_packages(vec![
         json!({"name": "leader", "version": "0.0.0", "dependencies": {"react": "catalog:shared"}}),
         json!({"name": "follower", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
@@ -3227,7 +3224,6 @@ mod overrides_by_owner {
 
   const DELEGATED_ROOT: &str = "packages:\n  - packages/*\ninclude:\n  ./sub/ov.yaml: [overrides]\n";
   const CONFIG_DEPENDENCY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\n";
-  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
   const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
 
   fn written(run: &CommandRun, relative: &str) -> Option<String> {
@@ -3322,21 +3318,13 @@ mod overrides_by_owner {
 
   #[tokio::test]
   async fn nothing_is_written_for_overrides_a_config_dependency_owns() {
-    for (label, files) in [
-      ("not installed", vec![]),
-      (
-        "installed",
-        vec![
-          (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
-          (POLICY_CONFIG, "overrides:\n  react: ^18.0.0\n"),
-        ],
-      ),
-    ] {
-      let run = builder(CONFIG_DEPENDENCY_ROOT, &files, pin_react()).run_command().await;
-      assert!(run.result.is_ok(), "{label}: {:?}", run.result.as_ref().err());
-      for file in [POLICY_CONFIG, "pnpm-workspace.yaml"] {
-        assert_eq!(written(&run, file), None, "{label}: {file} is not written");
-      }
+    let run = builder(CONFIG_DEPENDENCY_ROOT, &[], pin_react())
+      .with_config_dependency("@acme/policy", "overrides:\n  react: ^18.0.0\n")
+      .run_command()
+      .await;
+    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    for file in [POLICY_CONFIG, "pnpm-workspace.yaml"] {
+      assert_eq!(written(&run, file), None, "{file} is not written");
     }
   }
 }

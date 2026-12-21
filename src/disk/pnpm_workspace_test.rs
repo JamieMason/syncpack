@@ -3,9 +3,8 @@ use {
     catalog_name::CatalogName,
     disk::{Disk, DiskIoError, DiskLoadError, PnpmFileId, PnpmWorkspace, PnpmWorkspaceError},
     errors::SyncpackError,
-    test::{builder::TestBuilder, log_capture::capture, mock_disk::MockDiskIo, mock_tui::MockTui},
+    test::{builder::TestBuilder, mock_disk::MockDiskIo},
   },
-  log::Level,
   serde_json::json,
   std::path::PathBuf,
 };
@@ -79,7 +78,6 @@ fn a_root_without_include_has_no_included_files_and_is_unchanged() {
   let workspace = workspace(&disk);
   assert!(workspace.file(PnpmFileId::Local(0)).is_none());
   assert!(workspace.file(PnpmFileId::ConfigDep(0)).is_none());
-  assert!(workspace.unavailable_packages().is_empty());
   let root = workspace.root();
   assert_eq!(root.raw, text);
   assert!(!root.dirty);
@@ -279,17 +277,6 @@ fn an_installed_config_dependency_is_loaded_and_owns_what_it_is_delegated() {
   assert_eq!(file.contents["catalog"]["react"].as_str(), Some("^19.0.0"));
   assert_eq!(includes.owner("catalog"), Some(PnpmFileId::ConfigDep(0)));
   assert_eq!(includes.owner("minimumReleaseAge"), Some(PnpmFileId::ConfigDep(0)));
-  assert!(includes.unavailable_packages().is_empty());
-}
-
-#[test]
-fn a_config_dependency_which_is_not_installed_is_recorded_and_keeps_its_settings() {
-  let disk = load_ok(&[("pnpm-workspace.yaml", POLICY_ROOT)]);
-  let includes = workspace(&disk);
-  assert_eq!(includes.unavailable_packages(), ["@acme/policy"]);
-  assert!(includes.file(PnpmFileId::ConfigDep(0)).is_none());
-  assert_eq!(includes.owner("trustPolicy"), Some(PnpmFileId::ConfigDep(0)));
-  assert_eq!(includes.owner("catalogs.shared"), Some(PnpmFileId::ConfigDep(0)));
 }
 
 #[test]
@@ -300,8 +287,13 @@ fn a_config_dependency_may_be_declared_by_an_included_file() {
       "include:\n  ./trusted.yaml: '*'\n  policy: [minimumReleaseAge]\n",
     ),
     ("trusted.yaml", "configDependencies:\n  policy: 1.0.0\n"),
+    (
+      "node_modules/.pnpm-config/policy/package.json",
+      r#"{"pnpm":{"config":"config.yaml"}}"#,
+    ),
+    ("node_modules/.pnpm-config/policy/config.yaml", "minimumReleaseAge: 1440\n"),
   ]);
-  assert_eq!(workspace(&disk).unavailable_packages(), ["policy"]);
+  assert_eq!(owner(&disk, "minimumReleaseAge"), Some(PnpmFileId::ConfigDep(0)));
 }
 
 #[test]
@@ -317,6 +309,47 @@ fn a_config_dependency_entry_which_is_a_symlink_inside_the_package_is_followed()
   io.add_symlink(POLICY_CONFIG, "node_modules/.pnpm-config/@acme/policy/real/settings.yaml");
   let disk = load(&io).expect("a link which stays inside the package is fine");
   assert_eq!(owner(&disk, "minimumReleaseAge"), Some(PnpmFileId::ConfigDep(0)));
+}
+
+// -- config dependencies which are not installed ---------------------------
+
+const NOT_INSTALLED: &str = "ERR_PNPM_CONFIG_DEPENDENCY_SETTINGS_UNAVAILABLE";
+
+fn not_installed_name(error: &PnpmWorkspaceError) -> &str {
+  match error {
+    PnpmWorkspaceError::ConfigDependencyNotInstalled { name } => name,
+    other => panic!("expected ConfigDependencyNotInstalled, got {other:?}"),
+  }
+}
+
+#[test]
+fn a_config_dependency_which_is_not_installed_is_rejected_with_the_install_hint() {
+  let error = load_error(&[(
+    "pnpm-workspace.yaml",
+    "configDependencies:\n  policy: 1.0.0\ninclude:\n  policy: [minimumReleaseAge]\n",
+  )]);
+  assert_eq!(not_installed_name(&error), "policy");
+  assert_eq!(error.code(), NOT_INSTALLED);
+  assert_eq!(
+    error.to_string(),
+    "ERR_PNPM_CONFIG_DEPENDENCY_SETTINGS_UNAVAILABLE: The settings of the config dependency \"policy\" cannot be loaded because it is not installed in node_modules/.pnpm-config/policy; run pnpm install"
+  );
+}
+
+#[test]
+fn the_first_config_dependency_which_is_not_installed_is_the_one_named() {
+  let root = "configDependencies:\n  first: 1.0.0\n  second: 1.0.0\ninclude:\n  first: [minimumReleaseAge]\n  second: [trustPolicy]\n";
+  let installed_first = [
+    ("pnpm-workspace.yaml", root),
+    (
+      "node_modules/.pnpm-config/first/package.json",
+      r#"{"pnpm":{"config":"config.yaml"}}"#,
+    ),
+    ("node_modules/.pnpm-config/first/config.yaml", "minimumReleaseAge: 1440\n"),
+  ];
+  assert_eq!(not_installed_name(&load_error(&installed_first)), "second");
+  let none_installed = [("pnpm-workspace.yaml", root)];
+  assert_eq!(not_installed_name(&load_error(&none_installed)), "first");
 }
 
 // -- failures: the include index, sources and delegations -------------------
@@ -869,8 +902,6 @@ async fn a_broken_include_stops_the_command_with_pnpms_code() {
   assert!(message.contains("./missing.yaml"), "{message}");
 }
 
-const UNINSTALLED_POLICY: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [minimumReleaseAge]\n";
-
 fn project_with(root_yaml: &str, subcommand: &str) -> TestBuilder {
   TestBuilder::new()
     .with_pnpm_catalogs(root_yaml)
@@ -879,28 +910,21 @@ fn project_with(root_yaml: &str, subcommand: &str) -> TestBuilder {
 }
 
 #[tokio::test]
-async fn every_command_prints_the_warning_for_an_uninstalled_config_dependency_once_before_its_report() {
-  for subcommand in ["lint", "fix", "list", "format"] {
-    let project = project_with(UNINSTALLED_POLICY, subcommand);
-    // Only the commands which write accept --dry-run
-    let project = if matches!(subcommand, "fix" | "format") {
-      project.with_flag("--dry-run")
-    } else {
-      project
-    };
-    let (ctx, _) = project
-      .try_run_with_updates()
-      .await
-      .unwrap_or_else(|error| panic!("{subcommand}: {error}"));
-    assert_eq!(ctx.config_warnings.len(), 1, "{subcommand}: {:?}", ctx.config_warnings);
-    assert!(format!("{:?}", ctx.config_warnings[0]).contains("@acme/policy"), "{subcommand}");
-
-    let (_, log) = capture(|| crate::syncpack::run(ctx, None, &MockDiskIo::new(), &MockTui::select_all()));
-
-    let warned: Vec<_> = log.iter().filter(|(level, _)| *level == Level::Warn).collect();
-    assert_eq!(warned.len(), 1, "{subcommand}: {log:?}");
-    assert!(warned[0].1.contains("@acme/policy"), "{subcommand}: {log:?}");
-    assert_eq!(log[0], *warned[0], "{subcommand}: the warning comes before the report: {log:?}");
+async fn every_command_fails_to_load_when_a_config_dependency_is_not_installed() {
+  for subcommand in ["lint", "fix", "list", "format", "update", "json"] {
+    let result = project_with(
+      "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [minimumReleaseAge]\n",
+      subcommand,
+    )
+    .try_run_with_updates()
+    .await;
+    match result {
+      Err(SyncpackError::DiskLoadError(DiskLoadError::PnpmWorkspace(PnpmWorkspaceError::ConfigDependencyNotInstalled { name }))) => {
+        assert_eq!(name, "@acme/policy", "{subcommand}");
+      }
+      Err(other) => panic!("{subcommand}: expected ConfigDependencyNotInstalled, got {other}"),
+      Ok(_) => panic!("{subcommand}: expected the load to fail"),
+    }
   }
 }
 
@@ -910,8 +934,7 @@ async fn no_warning_is_raised_for_an_installed_config_dependency_or_a_project_wi
     "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [minimumReleaseAge]\n",
     "lint",
   )
-  .with_text_file(POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#)
-  .with_text_file(POLICY_CONFIG, "minimumReleaseAge: 1440\n");
+  .with_config_dependency("@acme/policy", "minimumReleaseAge: 1440\n");
   let (ctx, _) = installed.try_run_with_updates().await.expect("an installed policy loads");
   assert!(ctx.config_warnings.is_empty(), "{:?}", ctx.config_warnings);
 
@@ -928,10 +951,12 @@ mod config_dependency_ownership {
   use super::*;
 
   fn delegating(delegation: &str) -> Disk {
-    load_ok(&[(
-      "pnpm-workspace.yaml",
-      &format!("configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': {delegation}\n"),
-    )])
+    let root = format!("configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': {delegation}\n");
+    load_ok(&[
+      ("pnpm-workspace.yaml", &root),
+      (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+      (POLICY_CONFIG, "{}\n"),
+    ])
   }
 
   fn named(name: &str) -> CatalogName {
@@ -1017,20 +1042,12 @@ mod left_out_config_dependency_warnings {
   const CATALOGS_ONLY: &str = "delegates catalogs to the config dependency @acme/policy; syncpack does not check or write them, and leaves out every dependency which uses one with catalog:";
   const OVERRIDES_ONLY: &str = "delegates overrides to the config dependency @acme/policy; syncpack does not check or write them";
   const BOTH: &str = "delegates catalogs and overrides to the config dependency @acme/policy; syncpack does not check or write them, and leaves out every dependency which uses one of its catalogs with catalog:";
-  const NOT_INSTALLED: &str =
-    "names the config dependency @acme/policy, which is not installed, so the settings it owns are not read; run pnpm install";
-
-  fn project(delegation: &str, installed_config: Option<&str>) -> TestBuilder {
-    let builder = project_with(
+  fn project(delegation: &str, config: &str) -> TestBuilder {
+    project_with(
       &format!("configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': {delegation}\n"),
       "lint",
-    );
-    match installed_config {
-      Some(config) => builder
-        .with_text_file(POLICY_MANIFEST, r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#)
-        .with_text_file(POLICY_CONFIG, config),
-      None => builder,
-    }
+    )
+    .with_config_dependency("@acme/policy", config)
   }
 
   async fn warnings_of(builder: TestBuilder) -> Vec<(String, String, String)> {
@@ -1053,42 +1070,27 @@ mod left_out_config_dependency_warnings {
 
   #[tokio::test]
   async fn an_installed_config_dependency_which_owns_catalogs_is_warned_about_once() {
-    let messages = messages_of(project("[catalogs.shared]", Some("catalogs:\n  shared:\n    react: ^19.0.0\n"))).await;
+    let messages = messages_of(project("[catalogs.shared]", "catalogs:\n  shared:\n    react: ^19.0.0\n")).await;
     assert_eq!(messages, vec![CATALOGS_ONLY.to_string()]);
   }
 
   #[tokio::test]
   async fn an_installed_config_dependency_which_owns_overrides_is_warned_about_once() {
-    let messages = messages_of(project("[overrides]", Some("overrides:\n  react: ^19.0.0\n"))).await;
+    let messages = messages_of(project("[overrides]", "overrides:\n  react: ^19.0.0\n")).await;
     assert_eq!(messages, vec![OVERRIDES_ONLY.to_string()]);
   }
 
   #[tokio::test]
   async fn a_config_dependency_which_owns_both_gets_one_warning_naming_both() {
     let config = "catalog:\n  react: ^19.0.0\noverrides:\n  react: ^19.0.0\n";
-    let messages = messages_of(project("[catalog, overrides]", Some(config))).await;
+    let messages = messages_of(project("[catalog, overrides]", config)).await;
     assert_eq!(messages, vec![BOTH.to_string()]);
   }
 
   #[tokio::test]
   async fn a_config_dependency_which_owns_only_plain_settings_is_not_warned_about() {
-    let messages = messages_of(project("[minimumReleaseAge]", Some("minimumReleaseAge: 1440\n"))).await;
+    let messages = messages_of(project("[minimumReleaseAge]", "minimumReleaseAge: 1440\n")).await;
     assert!(messages.is_empty(), "{messages:?}");
-  }
-
-  #[tokio::test]
-  async fn an_uninstalled_config_dependency_which_owns_catalogs_gets_both_warnings() {
-    let mut messages = messages_of(project("[catalogs.shared]", None)).await;
-    messages.sort();
-    let mut expected = vec![NOT_INSTALLED.to_string(), CATALOGS_ONLY.to_string()];
-    expected.sort();
-    assert_eq!(messages, expected);
-  }
-
-  #[tokio::test]
-  async fn an_uninstalled_config_dependency_which_owns_only_plain_settings_gets_only_the_install_warning() {
-    let messages = messages_of(project("[minimumReleaseAge]", None)).await;
-    assert_eq!(messages, vec![NOT_INSTALLED.to_string()]);
   }
 }
 
@@ -1562,11 +1564,6 @@ mod setting {
       ),
       Some((path(POLICY_CONFIG), number(1440)))
     );
-  }
-
-  #[test]
-  fn a_config_dependency_which_is_not_installed_gives_no_setting() {
-    assert_eq!(setting(&[("pnpm-workspace.yaml", POLICY_ROOT)], "minimumReleaseAge"), None);
   }
 
   #[test]

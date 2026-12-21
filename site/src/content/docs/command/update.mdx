@@ -137,7 +137,7 @@ pnpm has the most sources. For each key, the later source in this list wins:
 3. `.npmrc` in the project root
 4. Credential variables named like the key they set, with the prefix in any case, such as `npm_config_//npm.example.com/:_authToken` and, winning over it, `pnpm_config_//npm.example.com/:_authToken`
 5. `registries` and `registry` in `config.yaml` in the pnpm config directory
-6. `registries` and `registry` in the file which owns them: `pnpm-workspace.yaml`, a file its `include` delegates them to, or an installed config dependency (read only). A config dependency which is not installed gets a warning and its setting counts as unset
+6. `registries` and `registry` in the file which owns them: `pnpm-workspace.yaml`, a file its `include` delegates them to, or a config dependency (read only). If a config dependency is not installed, syncpack stops with `ERR_PNPM_CONFIG_DEPENDENCY_SETTINGS_UNAVAILABLE`, so run `pnpm install` first
 7. `_auth` in `config.yaml`, then the JSON in `pnpm_config__auth` or `PNPM_CONFIG__AUTH` (the first set)
 8. `PNPM_CONFIG_REGISTRY` or `pnpm_config_registry` (the first set)
 

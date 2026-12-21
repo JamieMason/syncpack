@@ -1455,6 +1455,7 @@ mod targets_which_use_a_catalog_a_config_dependency_owns {
   async fn dependents_of_a_target_whose_only_instance_uses_the_catalog_have_no_version_to_snap_to() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(ROOT)
+      .with_config_dependency("@acme/policy", "catalogs:\n  shared:\n    react: ^19.0.0\n")
       .with_packages(vec![
         package("leader", Some("catalog:shared")),
         package("follower", Some("^18.0.0")),
@@ -1492,6 +1493,7 @@ mod targets_which_use_a_catalog_a_config_dependency_owns {
   async fn a_usable_instance_in_another_snapped_to_package_is_still_the_target() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(ROOT)
+      .with_config_dependency("@acme/policy", "catalogs:\n  shared:\n    react: ^19.0.0\n")
       .with_packages(vec![
         package("leader-a", Some("catalog:shared")),
         package("leader-b", Some("^19.0.0")),
@@ -1529,6 +1531,7 @@ mod targets_which_use_a_catalog_a_config_dependency_owns {
   async fn a_dependency_which_no_snapped_to_package_has_is_still_a_missing_target() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(ROOT)
+      .with_config_dependency("@acme/policy", "catalogs:\n  shared:\n    react: ^19.0.0\n")
       .with_packages(vec![package("leader", None), package("follower", Some("^18.0.0"))])
       .with_version_group(snap_to_leader())
       .run()
@@ -1549,6 +1552,7 @@ mod targets_which_use_a_catalog_a_config_dependency_owns {
   async fn a_catalog_user_outside_the_snapped_to_packages_does_not_make_the_target_unusable() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(ROOT)
+      .with_config_dependency("@acme/policy", "catalogs:\n  shared:\n    react: ^19.0.0\n")
       .with_packages(vec![
         package("leader", None),
         package("follower", Some("^18.0.0")),

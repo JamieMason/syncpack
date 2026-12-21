@@ -150,7 +150,7 @@ fn pnpm_exclude(pnpm_workspace: &PnpmWorkspace) -> Result<ReleaseAgeExclude, Loa
   })
 }
 
-/// The value of the file which owns `key`, with that file's path; absent, `null` or not installed is `None`, a value `parse` rejects
+/// The value of the file which owns `key`, with that file's path; absent or `null` is `None`, a value `parse` rejects
 /// is an error naming the file
 fn pnpm_setting<T: Debug>(
   pnpm_workspace: &PnpmWorkspace,

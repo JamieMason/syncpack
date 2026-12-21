@@ -4,7 +4,7 @@ use {
     disk::{
       DiskIo, YamlFile,
       pnpm_workspace::{
-        config_dependency::{ConfigDependency, LeftOut, read_config_dependencies},
+        config_dependency::{LeftOut, read_config_dependencies},
         index::{Delegation, Include, IncludeSource, check_package_sources, parse_index},
         local::{LocalFile, read_local_files},
         ownership::{Claimant, Ownership},
@@ -51,7 +51,7 @@ pub struct PnpmWorkspace {
   root: YamlFile,
   includes: Vec<Include>,
   local_files: Vec<YamlFile>,
-  config_dependencies: Vec<ConfigDependency>,
+  config_dependencies: Vec<YamlFile>,
   ownership: Ownership,
 }
 
@@ -145,12 +145,12 @@ impl PnpmWorkspace {
   }
 
   /// The file `id` names, which for a config dependency is read only for its
-  /// plain settings. `None` for a config dependency which is not installed.
+  /// plain settings
   pub fn file(&self, id: PnpmFileId) -> Option<&YamlFile> {
     match id {
       PnpmFileId::Root => Some(&self.root),
       PnpmFileId::Local(i) => self.local_files.get(i),
-      PnpmFileId::ConfigDep(i) => self.config_dependencies.get(i).and_then(|dependency| dependency.file.as_ref()),
+      PnpmFileId::ConfigDep(i) => self.config_dependencies.get(i),
     }
   }
 
@@ -190,7 +190,7 @@ impl PnpmWorkspace {
     self.setting_owner("packages")
   }
 
-  /// The file which owns the setting `name` and its value, `None` when that file is not installed or leaves it out or `null`
+  /// The file which owns the setting `name` and its value, `None` when that file leaves it out or `null`
   pub fn setting(&self, name: &str) -> Option<(&YamlFile, &yaml_serde::Value)> {
     self
       .file(self.setting_owner(name))
@@ -233,17 +233,6 @@ impl PnpmWorkspace {
         (IncludeSource::Package(name), Delegation::Listed(slots)) => Some((name.as_str(), LeftOut::of(slots))),
         _ => None,
       })
-      .collect()
-  }
-
-  /// The config dependencies `include` names which are not installed, whose
-  /// settings are therefore unknown
-  pub fn unavailable_packages(&self) -> Vec<&str> {
-    self
-      .config_dependencies
-      .iter()
-      .filter(|dependency| dependency.file.is_none())
-      .map(|dependency| dependency.name.as_str())
       .collect()
   }
 }

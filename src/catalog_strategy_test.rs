@@ -1149,11 +1149,4 @@ mod pnpm_define_by_owner {
     assert_eq!(written(&io, POLICY_CONFIG), None);
     assert_eq!(written(&io, "pnpm-workspace.yaml"), None);
   }
-
-  #[test]
-  fn nothing_is_written_to_a_config_dependency_which_is_not_installed() {
-    let io = define_in(&[("pnpm-workspace.yaml", POLICY_ROOT)], &[(named("shared"), "left-pad", "^1.3.0")]);
-    assert_eq!(written(&io, POLICY_CONFIG), None);
-    assert_eq!(written(&io, "pnpm-workspace.yaml"), None);
-  }
 }

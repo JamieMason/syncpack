@@ -40,7 +40,7 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
   let (registry_config, registry_warnings) = load_registry_config(&cli, io, env, &disk)?;
-  let config_warnings = config_dependency_warnings(&disk).chain(registry_warnings).collect();
+  let config_warnings = left_out_config_dependency_warnings(&disk).chain(registry_warnings).collect();
   let config = Config {
     cli,
     rcfile: rcfile.contents,
@@ -58,24 +58,6 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
       ..ctx
     })
     .map_err(SyncpackError::ContextError)
-}
-
-/// What syncpack cannot see or leaves out of each config dependency `include` names
-fn config_dependency_warnings(disk: &Disk) -> impl Iterator<Item = ConfigWarning> + '_ {
-  uninstalled_config_dependency_warnings(disk).chain(left_out_config_dependency_warnings(disk))
-}
-
-/// Each config dependency `include` names whose settings are unknown, as it
-/// is not installed
-fn uninstalled_config_dependency_warnings(disk: &Disk) -> impl Iterator<Item = ConfigWarning> + '_ {
-  disk.pnpm_workspace.iter().flat_map(|workspace| {
-    workspace.unavailable_packages().into_iter().map(|name| {
-      include_warning(
-        workspace,
-        format!("names the config dependency {name}, which is not installed, so the settings it owns are not read; run pnpm install"),
-      )
-    })
-  })
 }
 
 /// Each config dependency which owns catalogs or overrides, which syncpack

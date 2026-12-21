@@ -173,6 +173,17 @@ impl TestBuilder {
     self
   }
 
+  /// Install the config dependency `name` the way pnpm does, at
+  /// `node_modules/.pnpm-config/<name>/`, with a `package.json` whose
+  /// `pnpm.config` entry points at a yaml file holding `config_yaml`.
+  pub fn with_config_dependency(self, name: &str, config_yaml: &str) -> Self {
+    let package_dir = format!("node_modules/.pnpm-config/{name}");
+    let manifest = json!({ "name": name, "pnpm": { "config": "./config.yaml" } });
+    self
+      .with_text_file(format!("{package_dir}/package.json"), &manifest.to_string())
+      .with_text_file(format!("{package_dir}/config.yaml"), config_yaml)
+  }
+
   /// Inject the root `.yarnrc.yml`. Implies `with_yarn_package_manager()` so
   /// discovery actually runs, and Yarn Berry as the file does when detected.
   pub fn with_yarn_catalogs(mut self, yaml_content: &str) -> Self {
