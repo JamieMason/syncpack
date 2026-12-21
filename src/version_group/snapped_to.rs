@@ -5,7 +5,7 @@ use {
   },
   crate::{
     context::Context,
-    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance},
+    instance::{Exemption, FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance},
     sources::SourceIdx,
     specifier::Specifier,
   },
@@ -26,17 +26,25 @@ const THE_TARGET_VERSION: Wanted = Wanted {
 };
 
 fn get_snapped_to_specifier(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &[Instance]) -> Option<Rc<Specifier>> {
-  for instance in all_instances {
-    if *instance.descriptor.internal_name == *dep.internal_name && instance.descriptor.override_exemption.is_none() {
-      let instance_idx = instance.source_idx();
-      for &snapped_to_idx in snap_to {
-        if instance_idx == snapped_to_idx {
-          return Some(Rc::clone(&instance.descriptor.specifier));
-        }
-      }
-    }
+  all_instances
+    .iter()
+    .find(|instance| is_in_snapped_to_package(instance, snap_to, dep) && instance.descriptor.exemption.is_none())
+    .map(|instance| Rc::clone(&instance.descriptor.specifier))
+}
+
+fn is_in_snapped_to_package(instance: &Instance, snap_to: &[SourceIdx], dep: &DependencyCore) -> bool {
+  *instance.descriptor.internal_name == *dep.internal_name && snap_to.contains(&instance.source_idx())
+}
+
+fn get_missing_target_status(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &[Instance]) -> SuspectInstance {
+  let target_uses_config_dependency_catalog = all_instances.iter().any(|instance| {
+    is_in_snapped_to_package(instance, snap_to, dep) && instance.descriptor.exemption == Some(Exemption::ConfigDependencyCatalog)
+  });
+  if target_uses_config_dependency_catalog {
+    SuspectInstance::SnapTargetUsesConfigDependencyCatalog
+  } else {
+    SuspectInstance::DependsOnMissingSnapTarget
   }
-  None
 }
 
 pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Context) {
@@ -54,8 +62,9 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
       }
       None => {
         debug!("{L2}no target version was found");
+        let status = get_missing_target_status(snap_to, dep, arena);
         for instance in dep.visit_peers(arena, 3) {
-          instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
+          instance.mark_suspect(status.clone());
         }
       }
     }

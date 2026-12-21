@@ -148,6 +148,11 @@ pub enum ValidInstance {
   IsOverrideRemoval,
   /// - ✓ Instance refers to a root dependency from an override (`$name`)
   IsOverrideReference,
+  /// - ✓ Instance uses the catalog: protocol
+  /// - ✓ The catalog it references is owned by a pnpm config dependency
+  /// - ! Syncpack does not read that catalog, so there is nothing to compare
+  /// - ! It decides nothing for the other instances of its dependency
+  IsConfigDependencyCatalog,
   /// - ✓ Instance is a local package and its version is valid
   IsLocalAndValid,
   /// - ✓ Instance is identical to the version of its locally-developed package
@@ -348,6 +353,12 @@ pub enum UnfixableInstance {
   /// - ✘ The package manager cannot create catalogs: npm, Yarn before 4.10, Bun without a root package.json, or unknown
   /// - ? Cannot infer which file to define the catalog in
   CannotInferCatalogFile,
+  /// - ✓ Instance is in a catalog version group
+  /// - ✘ Instance's dependency is not defined in any catalog
+  /// - ✘ Instance does not use the catalog: protocol
+  /// - ✘ The catalog it would be added to is owned by a pnpm config dependency
+  /// - ? Syncpack does not write that catalog, nor can it tell what it defines
+  CatalogOwnedByConfigDependency,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -403,6 +414,10 @@ pub enum SuspectInstance {
   /// - ✘ An instance of the same dependency was not found in any of the snapped to packages
   /// - ! This is a misconfiguration resulting in this instance being orphaned
   DependsOnMissingSnapTarget,
+  /// - ✓ Instance is in a snapped to version group
+  /// - ✘ The package this instance snaps to gets this dependency from a catalog a config dependency owns
+  /// - ! Syncpack does not read that catalog, so there is no version to snap to
+  SnapTargetUsesConfigDependencyCatalog,
   /// - ✓ Instance uses the catalog: protocol (bare `catalog:` or `catalog:name`)
   /// - ✓ Instance is in a catalog version group, OR in a highest/lowest semver group
   /// - ✘ The referenced catalog does not exist OR the dep name is not defined in it

@@ -15,6 +15,8 @@ Have syncpack ignore these dependencies completely.
 
 Defining version groups for dependencies you know you can easily fix, followed by a catch-all Ignored Version Group as the last member of your `versionGroups` array is a good way to incrementally adopt syncpack. A catch-all group has no `dependencies`, so it does not take [scoped overrides](TERM_SCOPED_OVERRIDE), which stay [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE).
 
+An instance which uses a catalog a [pnpm config dependency](https://pnpm.io/config-dependencies) owns stays [IsIgnored](STATUS_IS_IGNORED) in an Ignored group.
+
 ## Configuration
 
 ### isIgnored <Badge text="Required" variant="danger" />

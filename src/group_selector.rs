@@ -7,7 +7,7 @@ use {
   crate::{
     dependency::DependencyType,
     errors::UnsupportedConfigError,
-    instance::{InstanceDescriptor, OverrideExemption},
+    instance::{Exemption, InstanceDescriptor},
   },
   pattern_matcher::PatternMatcher,
 };
@@ -316,7 +316,7 @@ impl<'a> Candidate<'a> {
       internal_name: &descriptor.internal_name,
       distinct_key: (descriptor.key != descriptor.name).then_some(descriptor.key.as_str()),
       is_local_dependency: descriptor.is_local_dependency,
-      is_scoped: descriptor.override_exemption == Some(OverrideExemption::Scoped),
+      is_scoped: descriptor.exemption == Some(Exemption::Scoped),
       is_relabelled: false,
       package_name,
       specifier_type: descriptor.specifier.get_config_identifier(),

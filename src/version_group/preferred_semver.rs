@@ -331,8 +331,8 @@ fn visit_registry_updates(dep: &DependencyCore, ctx: &Context, highest_first: &[
     .visit_instances(&ctx.instances, 3)
     .filter(|instance| is_not_a_catalog_definition(instance, 3));
   for instance in not_catalog_definitions {
-    if instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref()) {
-      mark_unless_its_range_mismatches(instance, ValidInstance::IsScopedOverride, 4);
+    if let Some(exemption) = instance.exemption_from_updates(ctx.config.cli.filters.as_ref()) {
+      mark_unless_its_range_mismatches(instance, exemption.status(), 4);
       continue;
     }
     offer_highest_eligible_update(instance, ctx.config.cli.target, highest_first);

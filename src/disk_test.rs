@@ -1129,7 +1129,7 @@ mod disk_ops {
       dependency_type: std::rc::Rc::new(dep_type),
       internal_name: name.into(),
       is_local_dependency: false,
-      override_exemption: None,
+      exemption: None,
       key: name.into(),
       name: name.into(),
       write_pointer: None,

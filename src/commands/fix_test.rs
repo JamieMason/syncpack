@@ -2976,8 +2976,10 @@ mod catalogs_by_owner {
   use {super::*, crate::test::builder::CommandRun};
 
   const POLICY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
+  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
   const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
   const ISSUE_CATALOGS: &str = "catalog:\n  react: ^19.0.0\n";
+  const ISSUE_ROOT: &str = "include:\n  ./pnpm-catalogs.yaml: [catalogs]\n";
 
   fn written(run: &CommandRun, relative: &str) -> Option<String> {
     run.disk.written_text(&run.disk.root().join(relative))
@@ -3091,12 +3093,128 @@ mod catalogs_by_owner {
     );
   }
 
+  const ALL_CATALOGS_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs]\n";
+
+  fn nothing_written(run: &CommandRun) {
+    for file in [POLICY_CONFIG, "pnpm-workspace.yaml", "packages/pkg-a/package.json"] {
+      assert_eq!(written(run, file), None, "{file} is not written");
+    }
+  }
+
+  /// Run `fix` again on what the first `fix` wrote and require that nothing is left to report
+  async fn assert_second_run_is_clean(run: &CommandRun, root_yaml: &str, files: &[(&str, &str)]) {
+    let text = written(run, "packages/pkg-a/package.json").expect("the first fix wrote the package");
+    let package: serde_json::Value = serde_json::from_str(&text).expect("a package.json is written");
+    let mut builder = TestBuilder::new()
+      .with_pnpm_catalogs(root_yaml)
+      .with_packages(vec![package])
+      .with_version_group(json!({"dependencyTypes": ["prod"], "policy": "catalog"}));
+    for (path, contents) in files {
+      builder = builder.with_text_file(path, contents);
+    }
+    let ctx = builder.run().await;
+    let unsettled: Vec<_> = ctx
+      .instances
+      .iter()
+      .filter(|instance| instance.state.borrow().get_status_type() != "Valid")
+      .map(|instance| instance.id.clone())
+      .collect();
+    assert!(unsettled.is_empty(), "one fix settles everything: {unsettled:?}");
+  }
+
   #[tokio::test]
-  async fn nothing_is_written_to_a_config_dependency_which_is_not_installed() {
-    let run = fix_with(POLICY_ROOT, &[], json!({"left-pad": "catalog:shared"}))
+  async fn nothing_is_written_for_a_user_of_a_catalog_a_config_dependency_owns() {
+    for (label, files) in [
+      ("not installed", vec![]),
+      (
+        "installed",
+        vec![
+          (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+          (POLICY_CONFIG, "catalogs:\n  shared:\n    react: ^19.0.0\n"),
+        ],
+      ),
+    ] {
+      let run = fix_with(POLICY_ROOT, &files, json!({"react": "catalog:shared"}))
+        .run_command()
+        .await;
+      assert_ok(&run);
+      nothing_written(&run);
+      println!("{label}: ok");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_dependency_which_belongs_in_a_catalog_a_config_dependency_owns_is_not_added_anywhere() {
+    for (label, files) in [
+      ("not installed", vec![]),
+      (
+        "installed",
+        vec![
+          (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+          (POLICY_CONFIG, "catalog:\n  react: ^19.0.0\n"),
+        ],
+      ),
+    ] {
+      let run = fix_with(ALL_CATALOGS_ROOT, &files, react_and_left_pad()).run_command().await;
+      assert!(matches!(run.result, Err(SyncpackError::IssuesFound)), "{label}: {:?}", run.result);
+      nothing_written(&run);
+    }
+  }
+
+  #[tokio::test]
+  async fn a_dependency_is_added_to_a_local_catalog_beside_a_default_catalog_a_config_dependency_owns() {
+    let root =
+      "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\ncatalogs:\n  local:\n    lodash: ^4.0.0\n";
+    let run = fix_with(root, &[], json!({"left-pad": "^1.3.0"})).run_command().await;
+    assert_ok(&run);
+    assert_eq!(
+      written(&run, "pnpm-workspace.yaml").as_deref(),
+      Some(
+        "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\ncatalogs:\n  local:\n    lodash: ^4.0.0\n    left-pad: ^1.3.0\n"
+      )
+    );
+    assert_eq!(written_dependency(&run, "left-pad").as_deref(), Some("catalog:local"));
+    assert_second_run_is_clean(&run, &written(&run, "pnpm-workspace.yaml").unwrap(), &[]).await;
+  }
+
+  #[tokio::test]
+  async fn nothing_is_written_for_dependents_of_a_snap_target_which_uses_a_config_dependency_catalog() {
+    let run = TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs(POLICY_ROOT)
+      .with_packages(vec![
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"react": "catalog:shared"}}),
+        json!({"name": "follower", "version": "0.0.0", "dependencies": {"react": "^18.0.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "packages": ["follower"], "snapTo": ["leader"]}))
       .run_command()
       .await;
-    assert_eq!(written(&run, POLICY_CONFIG), None, "the config dependency is read-only");
-    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+    assert_ok(&run);
+    for file in [
+      "packages/leader/package.json",
+      "packages/follower/package.json",
+      "pnpm-workspace.yaml",
+      POLICY_CONFIG,
+    ] {
+      assert_eq!(written(&run, file), None, "{file} is not written");
+    }
+  }
+
+  #[tokio::test]
+  async fn one_fix_settles_a_project_with_users_of_config_dependency_catalogs_and_other_dependencies() {
+    let run = fix_with(
+      ISSUE_ROOT,
+      &[("pnpm-catalogs.yaml", ISSUE_CATALOGS)],
+      json!({"react": "catalog:", "left-pad": "^1.3.0"}),
+    )
+    .run_command()
+    .await;
+    assert_ok(&run);
+    assert_second_run_is_clean(
+      &run,
+      ISSUE_ROOT,
+      &[("pnpm-catalogs.yaml", &written(&run, "pnpm-catalogs.yaml").unwrap())],
+    )
+    .await;
   }
 }

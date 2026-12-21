@@ -23,8 +23,9 @@ mod source_idx_test;
 use {
   crate::{
     catalog_name::CatalogName, dependency::DependencyType, rcfile::update_group::UpdatePolicy, semver_range::SemverRange,
-    sources::SourceIdx, specifier::Specifier,
+    sources::SourceIdx, specifier::Specifier, version_group::L3,
   },
+  log::debug,
   std::{cell::RefCell, rc::Rc},
 };
 
@@ -53,8 +54,8 @@ pub struct InstanceDescriptor {
   /// Distinct from `Instance::is_local_instance` (which means this instance
   /// IS a local package's own version declaration).
   pub is_local_dependency: bool,
-  /// Set when this is an override whose version no version group decides.
-  pub override_exemption: Option<OverrideExemption>,
+  /// Set when this is an instance whose version no version group decides.
+  pub exemption: Option<Exemption>,
   /// The key as written in the file; used to find the entry on disk and in ids.
   pub key: Name,
   /// The name of the dependency: the target of a pnpm or npm override key, or else
@@ -73,24 +74,27 @@ pub struct InstanceDescriptor {
   pub specifier: Rc<Specifier>,
 }
 
-/// Why an override is left out of the versions a version group keeps the same.
+/// Why an instance is left out of the versions a version group keeps the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OverrideExemption {
+pub enum Exemption {
   /// A pnpm or npm override or a yarn resolution which applies only under a parent or to a range of the target
   Scoped,
   /// A pnpm override of `-`, which removes the dependency
   Removal,
   /// An override of `$name`, which refers to the version of a root dependency
   RootReference,
+  /// A `catalog:` reference to a catalog a pnpm config dependency owns, which syncpack does not read
+  ConfigDependencyCatalog,
 }
 
-impl OverrideExemption {
+impl Exemption {
   /// The state of an instance which is exempt for this reason.
   pub fn status(self) -> ValidInstance {
     match self {
       Self::Scoped => ValidInstance::IsScopedOverride,
       Self::Removal => ValidInstance::IsOverrideRemoval,
       Self::RootReference => ValidInstance::IsOverrideReference,
+      Self::ConfigDependencyCatalog => ValidInstance::IsConfigDependencyCatalog,
     }
   }
 }
@@ -188,6 +192,19 @@ impl Instance {
   /// Mark this instance as already having a valid specifier
   pub fn mark_valid(&self, state: ValidInstance, expected_specifier: &Rc<Specifier>) -> &Self {
     self.set_state(InstanceState::Valid(state), expected_specifier)
+  }
+
+  /// Whether no version group but an ignored one judges this instance
+  pub fn is_left_out_of_every_check(&self) -> bool {
+    matches!(self.descriptor.exemption, Some(Exemption::ConfigDependencyCatalog))
+  }
+
+  /// Mark this instance valid for the reason it is exempt
+  pub fn mark_left_out(&self) {
+    debug!("{L3}it is left out of every check");
+    if let Some(exemption) = self.descriptor.exemption {
+      self.mark_valid(exemption.status(), &self.descriptor.specifier);
+    }
   }
 
   /// Mark this instance as having something which doesn't look quite right, but

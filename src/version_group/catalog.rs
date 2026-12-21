@@ -22,7 +22,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
     debug!("{L1}visit dependency '{}'", dep.internal_name);
     let missing_by_name = catalog_to_add_missing_to
       .as_ref()
-      .map(|catalog_name| missing_from_catalog_by_name(catalog_name, dep, &ctx.instances, true));
+      .map(|catalog_name| missing_from_addable_catalog_by_name(catalog_name, dep, ctx));
     for instance in dep.visit_peers(&ctx.instances, 2) {
       visit_instance(instance, ctx, catalog_count, missing_by_name.as_ref());
     }
@@ -37,6 +37,25 @@ fn catalog_to_add_missing_to(ctx: &Context, catalog_count: usize) -> Option<Cata
     0 if ctx.catalog_strategy.can_create_catalogs() => Some(CatalogName::Default),
     1 => ctx.distinct_catalog_names().first().map(|name| (*name).clone()),
     _ => None,
+  }
+}
+
+/// `missing_from_catalog_by_name`, where none can be added to a catalog a
+/// config dependency owns: syncpack neither writes it nor knows what it defines
+fn missing_from_addable_catalog_by_name(catalog_name: &CatalogName, dep: &DependencyCore, ctx: &Context) -> HashMap<Name, Missing> {
+  let missing = missing_from_catalog_by_name(catalog_name, dep, &ctx.instances, true);
+  let is_owned_by_config_dependency = ctx
+    .disk
+    .pnpm_workspace
+    .as_ref()
+    .is_some_and(|workspace| workspace.owns_catalog_via_config_dependency(catalog_name));
+  if is_owned_by_config_dependency {
+    missing
+      .into_keys()
+      .map(|name| (name, Err(UnfixableInstance::CatalogOwnedByConfigDependency)))
+      .collect()
+  } else {
+    missing
   }
 }
 
@@ -119,7 +138,7 @@ fn mark_missing_from_catalog(instance: &Instance, missing: &Missing) {
       instance.mark_fixable(fixable.clone(), expected);
     }
     Err(unfixable) => {
-      debug!("{L3}dep is missing from its catalog but specifiers conflict");
+      debug!("{L3}dep is missing from its catalog and cannot be added to it");
       debug!("{L4}mark as {unfixable:?}");
       instance.mark_unfixable(unfixable.clone());
     }
