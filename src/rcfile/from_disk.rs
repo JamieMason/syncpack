@@ -189,14 +189,14 @@ impl<T: DiskIo> Finder<'_, T> {
     Some((name, result))
   }
 
-  /// How a config file is named in errors: relative to the project.
   fn name_of(&self, filepath: &Path) -> String {
-    filepath
-      .strip_prefix(&self.disk.cwd)
-      .unwrap_or(filepath)
-      .to_string_lossy()
-      .to_string()
+    name_of(&self.disk.cwd, filepath)
   }
+}
+
+/// How a config file is named in messages: relative to the project.
+pub fn name_of(cwd: &Path, filepath: &Path) -> String {
+  filepath.strip_prefix(cwd).unwrap_or(filepath).to_string_lossy().to_string()
 }
 
 /// Load a JavaScript or TypeScript config by running it in Node.js and

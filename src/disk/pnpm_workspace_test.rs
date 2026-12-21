@@ -1100,6 +1100,150 @@ mod left_out_config_dependency_warnings {
   }
 }
 
+mod custom_type_warnings {
+  use {super::*, crate::commands::update::render_warnings, serde_json::Value};
+
+  const DEPRECATED: &str = "allowedDeprecatedVersions:\n  request: '*'\n";
+  const PEER_RULES: &str = "peerDependencyRules:\n  allowedVersions:\n    react: '18'\n";
+  const TRUSTED: &str = "\
+.syncpackrc: customTypes.trusted reads allowedDeprecatedVersions, which the config dependency pol owns; syncpack does not check or write it";
+
+  fn custom_type(path: &str) -> Value {
+    json!({"strategy": "versionsByName", "path": path, "source": "PnpmWorkspace"})
+  }
+
+  /// A project whose config dependency `pol` is delegated, and holds, each of `delegated`
+  fn builder(delegated: &[&str], custom_types: Value) -> TestBuilder {
+    let config: String = delegated
+      .iter()
+      .map(|setting| {
+        if *setting == "peerDependencyRules" {
+          PEER_RULES
+        } else {
+          DEPRECATED
+        }
+      })
+      .collect();
+    project_with(
+      &format!("configDependencies:\n  pol: 1.0.0\ninclude:\n  pol: [{}]\n", delegated.join(", ")),
+      "lint",
+    )
+    .with_config_dependency("pol", &config)
+    .with_config(json!({ "customTypes": custom_types }))
+  }
+
+  /// The warning lines `update` prints, whichever command loaded the project
+  async fn lines_of(builder: TestBuilder) -> Vec<String> {
+    let (ctx, _) = builder.try_run_with_updates().await.expect("the project loads");
+    let mut lines: Vec<_> = render_warnings(&ctx.config_warnings).into_iter().map(|(_, line)| line).collect();
+    lines.sort();
+    lines
+  }
+
+  /// Only the lines about custom types
+  async fn custom_type_lines_of(builder: TestBuilder) -> Vec<String> {
+    lines_of(builder)
+      .await
+      .into_iter()
+      .filter(|line| line.contains("customTypes."))
+      .collect()
+  }
+
+  #[tokio::test]
+  async fn a_custom_type_on_a_plain_setting_a_config_dependency_owns_is_warned_about() {
+    let lines = custom_type_lines_of(builder(
+      &["allowedDeprecatedVersions"],
+      json!({"trusted": custom_type("allowedDeprecatedVersions")}),
+    ))
+    .await;
+    assert_eq!(lines, [TRUSTED]);
+  }
+
+  #[tokio::test]
+  async fn each_such_custom_type_gets_its_own_line() {
+    let lines = custom_type_lines_of(builder(
+      &["allowedDeprecatedVersions", "peerDependencyRules"],
+      json!({
+        "trusted": custom_type("allowedDeprecatedVersions"),
+        "tolerated": custom_type("peerDependencyRules.allowedVersions"),
+      }),
+    ))
+    .await;
+    assert_eq!(
+      lines,
+      [
+        ".syncpackrc: customTypes.tolerated reads peerDependencyRules, which the config dependency pol owns; syncpack does not check or write it",
+        TRUSTED,
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn control_characters_in_the_custom_type_name_are_replaced() {
+    let lines = custom_type_lines_of(builder(
+      &["allowedDeprecatedVersions"],
+      json!({"tru\u{1b}[31msted": custom_type("allowedDeprecatedVersions")}),
+    ))
+    .await;
+    assert_eq!(
+      lines,
+      [
+        ".syncpackrc: customTypes.tru?[31msted reads allowedDeprecatedVersions, which the config dependency pol owns; syncpack does not check or write it"
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn nothing_is_said_about_a_setting_the_root_or_an_included_file_owns_or_nobody_owns() {
+    let local = |root: &str, files: &[(&str, &str)]| {
+      let mut builder =
+        project_with(root, "lint").with_config(json!({"customTypes": {"trusted": custom_type("allowedDeprecatedVersions")}}));
+      for (path, contents) in files {
+        builder = builder.with_text_file(path, contents);
+      }
+      builder
+    };
+    let included = local(
+      "include:\n  ./sub/c.yaml: [allowedDeprecatedVersions]\n",
+      &[("sub/c.yaml", "allowedDeprecatedVersions:\n  request: '*'\n")],
+    );
+    let in_the_root = local("allowedDeprecatedVersions:\n  request: '*'\n", &[]);
+    let unowned = builder(
+      &["peerDependencyRules"],
+      json!({"trusted": custom_type("allowedDeprecatedVersions")}),
+    );
+    for (label, project) in [("included", included), ("root", in_the_root), ("another setting", unowned)] {
+      let lines = lines_of(project).await;
+      assert_eq!(lines, Vec::<String>::new(), "{label}");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_custom_type_on_a_catalog_or_overrides_adds_nothing_to_the_existing_line() {
+    for (delegated, path, setting) in [("catalog", "catalog", "catalog"), ("overrides", "overrides", "overrides")] {
+      let project = project_with(
+        &format!("configDependencies:\n  pol: 1.0.0\ninclude:\n  pol: [{delegated}]\n"),
+        "lint",
+      )
+      .with_config_dependency("pol", &format!("{setting}:\n  react: ^19.0.0\n"))
+      .with_config(json!({"customTypes": {"trusted": custom_type(path)}}));
+      let lines = lines_of(project).await;
+      assert_eq!(lines.len(), 1, "{delegated}: {lines:?}");
+      assert!(lines[0].contains("delegates"), "{delegated}: {lines:?}");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_custom_type_which_is_not_read_from_pnpm_workspace_yaml_is_not_warned_about() {
+    let lines = lines_of(builder(
+      &["allowedDeprecatedVersions"],
+      json!({"trusted": {"strategy": "versionsByName", "path": "allowedDeprecatedVersions"}}),
+    ))
+    .await;
+    assert_eq!(lines, Vec::<String>::new());
+  }
+}
+
 // -- flow-style placeholders, merge keys and root parse errors --------------
 
 #[test]
@@ -1301,75 +1445,124 @@ fn a_catalog_nobody_owns_belongs_to_the_root() {
   assert_eq!(catalog_owner(&disk, &named("brand-new")), PnpmFileId::Root);
 }
 
-mod overrides_owner {
+mod owner_of_path {
   use super::*;
 
-  fn overrides_owner(files: &[(&str, &str)]) -> PnpmFileId {
-    workspace(&load_ok(files)).overrides_owner()
+  fn owner_of(files: &[(&str, &str)], pointer: &str) -> PnpmFileId {
+    workspace(&load_ok(files)).owner_of_path(pointer)
   }
 
   #[test]
-  fn the_root_owns_overrides_when_the_include_delegates_other_settings() {
-    assert_eq!(
-      overrides_owner(&[
-        (
-          "pnpm-workspace.yaml",
-          "include:\n  ./a.yaml: [nodeLinker]\noverrides:\n  react: ^19.0.0\n"
-        ),
-        ("a.yaml", "nodeLinker: hoisted\n"),
-      ]),
-      PnpmFileId::Root
-    );
+  fn the_root_owns_every_path_when_there_is_no_include() {
+    let files = [("pnpm-workspace.yaml", "nodeLinker: hoisted\n")];
+    for pointer in ["/nodeLinker", "/catalog", "/catalogs/react18", "/overrides/rules"] {
+      assert_eq!(owner_of(&files, pointer), PnpmFileId::Root, "{pointer}");
+    }
   }
 
   #[test]
-  fn an_included_file_owns_overrides_when_it_is_delegated_them() {
-    assert_eq!(
-      overrides_owner(&[
-        ("pnpm-workspace.yaml", "include:\n  ./sub/ov.yaml: [overrides]\n"),
-        ("sub/ov.yaml", "overrides:\n  react: ^19.0.0\n"),
-      ]),
-      PnpmFileId::Local(0)
-    );
+  fn a_path_belongs_to_the_included_file_which_is_delegated_its_first_segment() {
+    let files = [
+      ("pnpm-workspace.yaml", "include:\n  ./sub/a.yaml: [peerDependencyRules]\n"),
+      ("sub/a.yaml", "peerDependencyRules:\n  allowedVersions:\n    react: '18'\n"),
+    ];
+    assert_eq!(owner_of(&files, "/peerDependencyRules"), PnpmFileId::Local(0));
+    assert_eq!(owner_of(&files, "/peerDependencyRules/allowedVersions"), PnpmFileId::Local(0));
+    assert_eq!(owner_of(&files, "/nodeLinker"), PnpmFileId::Root);
   }
 
   #[test]
-  fn an_included_file_owns_overrides_when_it_is_delegated_everything() {
-    assert_eq!(
-      overrides_owner(&[
-        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [nodeLinker]\n  ./sub/ov.yaml: '*'\n"),
-        ("a.yaml", "nodeLinker: hoisted\n"),
-        ("sub/ov.yaml", "overrides:\n  react: ^19.0.0\n"),
-      ]),
-      PnpmFileId::Local(1)
-    );
+  fn a_file_delegated_everything_owns_the_paths_it_defines() {
+    let files = [
+      ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"),
+      ("a.yaml", "nodeLinker: hoisted\ncatalogs:\n  react18:\n    react: ^18.0.0\n"),
+    ];
+    assert_eq!(owner_of(&files, "/nodeLinker"), PnpmFileId::Local(0));
+    assert_eq!(owner_of(&files, "/catalogs/react18"), PnpmFileId::Local(0));
+    assert_eq!(owner_of(&files, "/catalogs/react17"), PnpmFileId::Root);
   }
 
   #[test]
-  fn a_config_dependency_owns_overrides_when_it_is_delegated_them() {
-    assert_eq!(
-      overrides_owner(&[
-        (
-          "pnpm-workspace.yaml",
-          "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\n",
-        ),
-        (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
-        (POLICY_CONFIG, "overrides:\n  react: ^19.0.0\n"),
-      ]),
-      PnpmFileId::ConfigDep(0)
-    );
+  fn a_catalog_path_belongs_to_the_owner_of_that_catalog() {
+    let files = [
+      (
+        "pnpm-workspace.yaml",
+        "include:\n  ./a.yaml: [catalogs.react18]\n  ./b.yaml: [catalog]\n",
+      ),
+      ("a.yaml", "catalogs:\n  react18:\n    react: ^18.0.0\n"),
+      ("b.yaml", "catalog:\n  react: ^19.0.0\n"),
+    ];
+    assert_eq!(owner_of(&files, "/catalogs/react18"), PnpmFileId::Local(0));
+    assert_eq!(owner_of(&files, "/catalogs/react17"), PnpmFileId::Root);
+    assert_eq!(owner_of(&files, "/catalog"), PnpmFileId::Local(1));
+    assert_eq!(owner_of(&files, "/catalog/entries"), PnpmFileId::Local(1));
+    assert_eq!(owner_of(&files, "/catalogs/default"), PnpmFileId::Local(1));
+  }
+
+  #[test]
+  fn an_escaped_catalog_name_in_a_pointer_belongs_to_the_owner_of_the_unescaped_catalog() {
+    let files = [
+      ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [catalogs.a/b]\n"),
+      ("a.yaml", "catalogs:\n  a/b:\n    react: ^18.0.0\n"),
+    ];
+    assert_eq!(owner_of(&files, "/catalogs/a~1b"), PnpmFileId::Local(0));
+    assert_eq!(owner_of(&files, "/catalogs/a~1b/react"), PnpmFileId::Local(0));
+  }
+
+  #[test]
+  fn a_catalog_with_an_empty_name_belongs_to_the_file_which_defines_it() {
+    let files = [
+      ("pnpm-workspace.yaml", "include:\n  ./c.yaml: \"*\"\n"),
+      ("c.yaml", "catalogs:\n  \"\":\n    react: ^18.0.0\n"),
+    ];
+    assert_eq!(owner_of(&files, "/catalogs/"), PnpmFileId::Local(0));
+  }
+
+  #[test]
+  fn a_legacy_spelling_belongs_to_the_owner_of_the_current_name() {
+    let files = [
+      ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [httpsProxy]\n"),
+      ("a.yaml", "httpsProxy: http://proxy\n"),
+    ];
+    assert_eq!(owner_of(&files, "/proxy"), PnpmFileId::Local(0));
+  }
+
+  #[test]
+  fn a_path_belongs_to_the_config_dependency_which_is_delegated_it() {
+    let files = [
+      (
+        "pnpm-workspace.yaml",
+        "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [allowedDeprecatedVersions]\n",
+      ),
+      (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+      (POLICY_CONFIG, "allowedDeprecatedVersions:\n  request: '*'\n"),
+    ];
+    assert_eq!(owner_of(&files, "/allowedDeprecatedVersions"), PnpmFileId::ConfigDep(0));
+  }
+
+  #[test]
+  fn an_empty_pointer_belongs_to_the_root() {
+    let files = [
+      ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"),
+      ("a.yaml", "nodeLinker: hoisted\n"),
+    ];
+    assert_eq!(owner_of(&files, ""), PnpmFileId::Root);
+    assert_eq!(owner_of(&files, "/"), PnpmFileId::Root);
   }
 
   #[test]
   fn the_root_owns_overrides_when_only_the_unused_option_is_delegated() {
     assert_eq!(
-      overrides_owner(&[
-        (
-          "pnpm-workspace.yaml",
-          "include:\n  ./sub/warn.yaml: [overrides.unused]\noverrides:\n  react: ^19.0.0\n"
-        ),
-        ("sub/warn.yaml", "warnUnusedOverrides: false\n"),
-      ]),
+      owner_of(
+        &[
+          (
+            "pnpm-workspace.yaml",
+            "include:\n  ./sub/warn.yaml: [overrides.unused]\noverrides:\n  react: ^19.0.0\n"
+          ),
+          ("sub/warn.yaml", "warnUnusedOverrides: false\n"),
+        ],
+        "/overrides"
+      ),
       PnpmFileId::Root
     );
   }
