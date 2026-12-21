@@ -2285,8 +2285,6 @@ mod effective_release_age {
   }
 
   const POLICY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [minimumReleaseAge]\n";
-  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
-  const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
 
   fn included(root: &str, path: &str, contents: &str) -> TestBuilder {
     project(TWO_HOURS)
@@ -2313,17 +2311,11 @@ mod effective_release_age {
 
   #[tokio::test]
   async fn an_installed_config_dependency_which_owns_the_age_sets_it() {
-    let builder = included(POLICY_ROOT, POLICY_CONFIG, "minimumReleaseAge: 60\n")
-      .with_text_file(POLICY_MANIFEST, r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#);
-    assert!(offers_new_version(builder).await);
-  }
-
-  #[tokio::test]
-  async fn a_config_dependency_which_is_not_installed_leaves_the_default_age() {
     let builder = project(TWO_HOURS)
       .with_pnpm_package_manager()
-      .with_text_file("pnpm-workspace.yaml", POLICY_ROOT);
-    assert!(!offers_new_version(builder).await, "falls back to 1440");
+      .with_text_file("pnpm-workspace.yaml", POLICY_ROOT)
+      .with_config_dependency("@acme/policy", "minimumReleaseAge: 60\n");
+    assert!(offers_new_version(builder).await);
   }
 
   #[tokio::test]
@@ -3746,6 +3738,7 @@ async fn update_leaves_out_instances_of_a_catalog_a_config_dependency_owns() {
     .with_pnpm_catalogs(
       "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\noverrides:\n  \"qar@1>react\": catalog:shared\n",
     )
+    .with_config_dependency("@acme/policy", "catalogs:\n  shared:\n    react: ^18.0.0\n")
     .with_packages(vec![
       json!({"name": "package-a", "version": "1.0.0", "dependencies": {"react": "catalog:shared"}}),
       json!({"name": "package-b", "version": "1.0.0", "dependencies": {"react": "^18.0.0"}}),
@@ -3762,12 +3755,14 @@ mod config_dependency_catalog_users {
   use {super::*, crate::instance::ValidInstance::IsConfigDependencyCatalog};
 
   const ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
+  const CATALOG_CONFIG: &str = "catalogs:\n  shared:\n    react: ^18.0.0\n";
   const CATALOG_USER: &str = "react in /dependencies of package-a";
   const PLAIN_USER: &str = "react in /dependencies of package-b";
 
   fn project() -> TestBuilder {
     TestBuilder::new()
       .with_pnpm_catalogs(ROOT)
+      .with_config_dependency("@acme/policy", CATALOG_CONFIG)
       .with_packages(vec![
         json!({"name": "package-a", "version": "1.0.0", "dependencies": {"react": "catalog:shared"}}),
         json!({"name": "package-b", "version": "1.0.0", "dependencies": {"react": "^18.0.0"}}),
@@ -3821,6 +3816,7 @@ mod config_dependency_catalog_users {
   async fn a_dependency_used_only_through_the_catalog_is_offered_nothing() {
     let (ctx, updates) = TestBuilder::new()
       .with_pnpm_catalogs(ROOT)
+      .with_config_dependency("@acme/policy", CATALOG_CONFIG)
       .with_packages(vec![
         json!({"name": "package-a", "version": "1.0.0", "dependencies": {"react": "catalog:shared"}}),
       ])

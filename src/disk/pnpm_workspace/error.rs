@@ -17,6 +17,7 @@ pub enum PnpmWorkspaceError {
   UnrestrictedPackage { name: String },
   ForbiddenPackageSetting { name: String, setting: String },
   UndeclaredConfigDependency { name: String },
+  ConfigDependencyNotInstalled { name: String },
   ParseRoot { problem: String },
   ReadFragment { spec: String, source: DiskIoError },
   NotAFile { spec: String },
@@ -40,6 +41,7 @@ impl PnpmWorkspaceError {
       Self::ReadPackage { .. } | Self::MissingPackageEntry { .. } | Self::InvalidPackageEntry { .. } => {
         "ERR_PNPM_INVALID_CONFIG_DEPENDENCY_ENTRY"
       }
+      Self::ConfigDependencyNotInstalled { .. } => "ERR_PNPM_CONFIG_DEPENDENCY_SETTINGS_UNAVAILABLE",
       Self::DuplicateSetting { .. } => "ERR_PNPM_DUPLICATE_SETTING",
       Self::SettingNotDelegated { .. } => "ERR_PNPM_SETTING_NOT_DELEGATED",
       Self::DefaultCatalogDefinedTwice { .. } => "ERR_PNPM_INVALID_CATALOGS_CONFIGURATION",
@@ -64,6 +66,9 @@ impl PnpmWorkspaceError {
       Self::UnrestrictedPackage { name } => format!(r#"The config dependency "{name}" must be delegated a list of settings, not "*""#),
       Self::ForbiddenPackageSetting { name, setting } => format!(r#""{setting}" cannot be delegated to the config dependency "{name}""#),
       Self::UndeclaredConfigDependency { name } => format!(r#"The include source "{name}" is not declared in configDependencies"#),
+      Self::ConfigDependencyNotInstalled { name } => format!(
+        r#"The settings of the config dependency "{name}" cannot be loaded because it is not installed in node_modules/.pnpm-config/{name}; run pnpm install"#
+      ),
       Self::ParseRoot { problem } => format!("Failed to parse pnpm-workspace.yaml: {problem}"),
       Self::ReadFragment { spec, .. } => format!(r#"Failed to read the included file "{spec}": "#),
       Self::NotAFile { spec } => format!(r#"The included path "{spec}" is not a file"#),

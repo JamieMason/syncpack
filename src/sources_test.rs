@@ -1019,19 +1019,6 @@ mod one_source_per_pnpm_file {
   }
 
   #[test]
-  fn a_config_dependency_which_is_not_installed_has_no_source() {
-    let mut io = project();
-    io.add_file(
-      "pnpm-workspace.yaml",
-      "include:\n  '@acme/missing': [minimumReleaseAge]\nconfigDependencies:\n  '@acme/missing': 1.0.0\n".to_string(),
-    );
-    let disk = Disk::from_workspace(&io, io.root()).expect("loads");
-    let sources = Sources::from_disk(&disk, &[]);
-    let files: Vec<PnpmFileId> = yaml_sources(&sources).into_iter().map(|(_, file, _)| file).collect();
-    assert_eq!(files, vec![PnpmFileId::Root]);
-  }
-
-  #[test]
   fn a_root_without_include_has_the_one_source_it_always_had() {
     let mut io = MockDiskIo::new();
     io.add_file("pnpm-workspace.yaml", "catalog:\n  react: ^19.0.0\n".to_string());
