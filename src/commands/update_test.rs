@@ -2284,6 +2284,99 @@ mod effective_release_age {
     assert!(!offers_new_version(builder).await);
   }
 
+  const POLICY_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [minimumReleaseAge]\n";
+  const POLICY_MANIFEST: &str = "node_modules/.pnpm-config/@acme/policy/package.json";
+  const POLICY_CONFIG: &str = "node_modules/.pnpm-config/@acme/policy/config.yaml";
+
+  fn included(root: &str, path: &str, contents: &str) -> TestBuilder {
+    project(TWO_HOURS)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", root)
+      .with_text_file(path, contents)
+  }
+
+  #[tokio::test]
+  async fn an_included_file_which_owns_the_age_sets_it() {
+    let kept = included(
+      "include:\n  ./age.yaml: [minimumReleaseAge]\n",
+      "age.yaml",
+      "minimumReleaseAge: 60\n",
+    );
+    assert!(offers_new_version(kept).await, "120 minutes old passes a 60 minute age");
+
+    let filtered = project(TEN_MINUTES)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", "include:\n  ./age.yaml: [minimumReleaseAge]\n")
+      .with_text_file("age.yaml", "minimumReleaseAge: 60\n");
+    assert!(!offers_new_version(filtered).await, "10 minutes old fails a 60 minute age");
+  }
+
+  #[tokio::test]
+  async fn an_installed_config_dependency_which_owns_the_age_sets_it() {
+    let builder = included(POLICY_ROOT, POLICY_CONFIG, "minimumReleaseAge: 60\n")
+      .with_text_file(POLICY_MANIFEST, r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#);
+    assert!(offers_new_version(builder).await);
+  }
+
+  #[tokio::test]
+  async fn a_config_dependency_which_is_not_installed_leaves_the_default_age() {
+    let builder = project(TWO_HOURS)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", POLICY_ROOT);
+    assert!(!offers_new_version(builder).await, "falls back to 1440");
+  }
+
+  #[tokio::test]
+  async fn an_included_file_which_owns_the_exclude_list_exempts_its_packages() {
+    let builder = project(TEN_MINUTES)
+      .with_pnpm_package_manager()
+      .with_text_file("pnpm-workspace.yaml", "include:\n  ./age.yaml: [minimumReleaseAgeExclude]\n")
+      .with_text_file("age.yaml", "minimumReleaseAgeExclude:\n  - foo\n");
+    assert!(offers_new_version(builder).await, "foo is exempt from the default age");
+  }
+
+  #[tokio::test]
+  async fn an_invalid_age_in_an_included_file_fails_update_naming_that_file() {
+    let builder = included(
+      "include:\n  ./config/age.yaml: [minimumReleaseAge]\n",
+      "config/age.yaml",
+      "minimumReleaseAge: abc\n",
+    );
+    let Err(error) = builder.try_run_with_updates().await else {
+      panic!("update should fail");
+    };
+    let message = error.to_string();
+    let file = TestBuilder::root().join("config").join("age.yaml").display().to_string();
+    assert!(message.contains("Invalid minimumReleaseAge in"), "{message}");
+    assert!(message.contains(&file), "{message}");
+  }
+
+  #[tokio::test]
+  async fn an_invalid_age_error_escapes_control_characters_in_the_file_name() {
+    let builder = included(
+      "include:\n  \"./x\\ePWNED\\a.yaml\": [minimumReleaseAge]\n",
+      "x\u{1b}PWNED\u{7}.yaml",
+      "minimumReleaseAge: soon\n",
+    );
+    let Err(error) = builder.try_run_with_updates().await else {
+      panic!("update should fail");
+    };
+    let message = error.to_string();
+    assert!(!message.contains('\u{1b}') && !message.contains('\u{7}'), "{message:?}");
+    assert!(message.contains("x\\u{1b}PWNED\\u{7}.yaml"), "{message:?}");
+  }
+
+  #[tokio::test]
+  async fn the_rcfile_age_beats_an_included_owner() {
+    let builder = included(
+      "include:\n  ./age.yaml: [minimumReleaseAge]\n",
+      "age.yaml",
+      "minimumReleaseAge: 1440\n",
+    )
+    .with_config(json!({"minimumReleaseAge": 60}));
+    assert!(offers_new_version(builder).await);
+  }
+
   #[tokio::test]
   async fn no_release_age_anywhere_uses_one_day() {
     assert!(!offers_new_version(project(TWO_HOURS)).await);

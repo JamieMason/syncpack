@@ -122,8 +122,8 @@ fn load_registry_config<D: DiskIo>(
     return Ok((RegistryConfig::default(), vec![]));
   }
   let package_manager = disk.package_manager.unwrap_or(PackageManager::Unknown);
-  let pnpm_workspace = disk.pnpm_workspace.as_ref().map(|workspace| &workspace.root().contents);
-  RegistryConfig::load(io, env, package_manager, disk.yarn_flavour, &cli.cwd, pnpm_workspace).map_err(SyncpackError::RegistryConfigError)
+  RegistryConfig::load(io, env, package_manager, disk.yarn_flavour, &cli.cwd, disk.pnpm_workspace.as_ref())
+    .map_err(SyncpackError::RegistryConfigError)
 }
 
 /// Fetch updates from the npm registry, if applicable

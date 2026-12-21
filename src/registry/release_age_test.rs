@@ -1,5 +1,5 @@
 use crate::{
-  disk::{PackageManager, YamlFile},
+  disk::{PackageManager, PnpmWorkspace},
   registry::{
     config::RawReleaseAge,
     release_age::{DEFAULT_MINIMUM_RELEASE_AGE, bun_duration_to_minutes, days_to_minutes, resolve, yarn_duration_to_minutes},
@@ -7,11 +7,11 @@ use crate::{
   test::mock::pnpm_yaml_file_from_str,
 };
 
-fn yaml(contents: &str) -> YamlFile {
-  pnpm_yaml_file_from_str(contents)
+fn yaml(contents: &str) -> PnpmWorkspace {
+  PnpmWorkspace::from_root(pnpm_yaml_file_from_str(contents))
 }
 
-fn minutes(rcfile_minutes: Option<u64>, pnpm_workspace: Option<&YamlFile>) -> u64 {
+fn minutes(rcfile_minutes: Option<u64>, pnpm_workspace: Option<&PnpmWorkspace>) -> u64 {
   resolve(
     rcfile_minutes,
     None,

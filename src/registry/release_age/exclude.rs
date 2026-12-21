@@ -150,7 +150,7 @@ fn parse_versions(entry: &str, versions: &str) -> Result<Range, String> {
 }
 
 /// Parser errors echo the entry, which may come from an untrusted config file
-fn escape_control_chars(text: &str) -> String {
+pub(crate) fn escape_control_chars(text: &str) -> String {
   text
     .chars()
     .map(|char| match char.is_control() {

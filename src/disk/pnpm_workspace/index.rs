@@ -8,7 +8,7 @@ use {
   },
   std::{
     fmt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
   },
   yaml_serde::{Mapping, Value as YamlValue},
 };
@@ -183,7 +183,7 @@ fn parse_source(spec: &str, base_dir: &Path) -> Result<IncludeSource, PnpmWorksp
   if spec.contains(['*', '?', '[', ']', '{', '}']) {
     return Err(invalid("globs are not supported"));
   }
-  let path = base_dir.join(spec);
+  let path = join_without_cur_dir(base_dir, spec);
   if !has_yaml_extension(&path) {
     return Err(invalid("the file must have a .yaml or .yml extension"));
   }
@@ -191,6 +191,15 @@ fn parse_source(spec: &str, base_dir: &Path) -> Result<IncludeSource, PnpmWorksp
     spec: spec.to_string(),
     path,
   })
+}
+
+/// Keeps `..` so the same-file and escape checks see the path as written
+fn join_without_cur_dir(base_dir: &Path, spec: &str) -> PathBuf {
+  base_dir
+    .join(spec)
+    .components()
+    .filter(|component| !matches!(component, Component::CurDir))
+    .collect()
 }
 
 pub fn has_yaml_extension(path: &Path) -> bool {

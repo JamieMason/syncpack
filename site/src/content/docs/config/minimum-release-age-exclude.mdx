@@ -17,7 +17,7 @@ When the [rcfile](TERM_RCFILE) sets this list, even to `[]`, it replaces the inh
 
 | Package manager | Key                                           | Notes                                                                                                                                          |
 | --------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| pnpm            | `minimumReleaseAgeExclude`                    | in `pnpm-workspace.yaml`                                                                                                                       |
+| pnpm            | `minimumReleaseAgeExclude`                    | in `pnpm-workspace.yaml`, or the file its `include` delegates the setting to                                                                   |
 | npm             | `min-release-age-exclude`                     | in `.npmrc`, one `min-release-age-exclude[]=` line per entry. A plain `min-release-age-exclude=` names one package, and when repeated only the last counts, as in npm. The project list replaces the user list                                               |
 | Yarn Berry      | `npmPreapprovedPackages`                      | merged across every `.yarnrc.yml`, as Yarn does. `{onConflict}` markers are rejected, and `name@npm:...` is an error as Yarn never matches it |
 | Bun             | `minimumReleaseAgeExcludes` under `[install]` | exact names and exact versions only. A glob or range is an error. An empty project array keeps the global list                                 |

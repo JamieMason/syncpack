@@ -169,6 +169,12 @@ impl PnpmWorkspace {
     })
   }
 
+  fn setting_owner(&self, name: &str) -> PnpmFileId {
+    self
+      .owner_of_slot(&SettingSlot::Setting(name.to_string()))
+      .unwrap_or(PnpmFileId::Root)
+  }
+
   /// The file which owns the catalog called `name`, the root when no file does
   pub fn catalog_owner(&self, name: &CatalogName) -> PnpmFileId {
     self.owner_of_slot(&SettingSlot::catalog(name)).unwrap_or(PnpmFileId::Root)
@@ -176,16 +182,19 @@ impl PnpmWorkspace {
 
   /// The file which owns `overrides`, the root when no file does
   pub fn overrides_owner(&self) -> PnpmFileId {
-    self
-      .owner_of_slot(&SettingSlot::Setting("overrides".to_string()))
-      .unwrap_or(PnpmFileId::Root)
+    self.setting_owner("overrides")
   }
 
   /// The file which owns `packages`, the root when no file does
   pub fn packages_owner(&self) -> PnpmFileId {
+    self.setting_owner("packages")
+  }
+
+  /// The file which owns the setting `name` and its value, `None` when that file is not installed or leaves it out or `null`
+  pub fn setting(&self, name: &str) -> Option<(&YamlFile, &yaml_serde::Value)> {
     self
-      .owner_of_slot(&SettingSlot::Setting("packages".to_string()))
-      .unwrap_or(PnpmFileId::Root)
+      .file(self.setting_owner(name))
+      .and_then(|file| file.contents.get(name).filter(|value| !value.is_null()).map(|value| (file, value)))
   }
 
   /// The `packages` globs of the file which owns them, re-expressed from the

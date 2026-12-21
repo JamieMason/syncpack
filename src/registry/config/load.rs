@@ -6,8 +6,9 @@ use {
   super::{LoadError, RawReleaseAge, RawSetting, RegistryConfig, YARN_REGISTRY, bunfig, npmrc, pnpm, yarnrc},
   crate::{
     config_warning::ConfigWarning,
-    disk::{DiskIo, PackageManager, YarnFlavour},
+    disk::{DiskIo, PackageManager, PnpmWorkspace, YarnFlavour},
     env::Env,
+    registry::release_age::source_of,
   },
   std::{
     collections::BTreeMap,
@@ -25,7 +26,7 @@ pub(super) fn load(
   package_manager: PackageManager,
   yarn_flavour: Option<YarnFlavour>,
   cwd: &Path,
-  pnpm_workspace: Option<&yaml_serde::Value>,
+  pnpm_workspace: Option<&PnpmWorkspace>,
 ) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
   match package_manager {
     PackageManager::Npm | PackageManager::Unknown => load_npm(io, env, cwd, package_manager),
@@ -193,7 +194,7 @@ fn load_pnpm(
   io: &impl DiskIo,
   env: &Env,
   cwd: &Path,
-  workspace: Option<&yaml_serde::Value>,
+  workspace: Option<&PnpmWorkspace>,
 ) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
   let non_empty = |name: &str| env.get(name).filter(|value| !value.is_empty());
   let home = non_empty(if env.os == "windows" { "USERPROFILE" } else { "HOME" }).map(Path::new);
@@ -237,7 +238,8 @@ fn load_pnpm(
   .or_else(|| home.map(|home| home.join(".npmrc")));
   let project_path = cwd.join(".npmrc");
   let (user_path, project_trusted) = user_npmrc(user_path, &project_path);
-  let workspace_source = cwd.join("pnpm-workspace.yaml").display().to_string();
+  let registries = workspace_setting(workspace, "registries");
+  let registry = workspace_setting(workspace, "registry");
   [user_path, config_dir.map(|dir| dir.join("auth.ini")), Some(project_path)]
     .into_iter()
     .map(|path| path.map_or(Ok(None), |path| read_rc(io, &path)))
@@ -250,10 +252,18 @@ fn load_pnpm(
         project_npmrc: file(2),
         project_trusted,
         config_yaml: config_yaml.as_ref().map(|(source, yaml)| (source.as_str(), yaml)),
-        workspace: workspace.map(|yaml| (workspace_source.as_str(), yaml)),
+        registries: registries.as_ref().map(|(source, value)| (source.as_str(), *value)),
+        registry: registry.as_ref().map(|(source, value)| (source.as_str(), *value)),
       };
       pnpm::derive(&files, env).map_err(|(path, reason)| LoadError::Parse { path, reason })
     })
+}
+
+/// The value of the workspace setting `name`, with the path of the file which owns it
+fn workspace_setting<'w>(workspace: Option<&'w PnpmWorkspace>, name: &str) -> Option<(String, &'w yaml_serde::Value)> {
+  workspace
+    .and_then(|workspace| workspace.setting(name))
+    .map(|(file, value)| (source_of(file), value))
 }
 
 /// The user `.npmrc` to read and whether the project one is trusted; a user path naming the project file trusts it, so it is read once
