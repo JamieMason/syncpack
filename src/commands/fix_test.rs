@@ -4,7 +4,10 @@ use {
     context::Context,
     errors::SyncpackError,
     instance::Instance,
-    test::{builder::TestBuilder, mock_disk::MockDiskIo},
+    test::{
+      builder::{FixCycle, TestBuilder},
+      mock_disk::MockDiskIo,
+    },
     version_group::{DependencyCore, VersionGroup},
   },
   serde_json::json,
@@ -3216,5 +3219,281 @@ mod catalogs_by_owner {
       &[("pnpm-catalogs.yaml", &written(&run, "pnpm-catalogs.yaml").unwrap())],
     )
     .await;
+  }
+}
+
+/// Syncpack arrives at the final state in one run: lint, fix, lint again. Every
+/// instance which was fixable is valid, every other instance has the status
+/// and the expected specifier it had, and a second fix writes nothing.
+/// Returns what went wrong, or the cycle when nothing did.
+async fn one_fix_settles(build: impl Fn() -> TestBuilder) -> Result<FixCycle, String> {
+  use {
+    crate::{
+      instance::{InstanceState, InvalidInstance},
+      test::expect::ActualInstance,
+    },
+    std::collections::HashMap,
+  };
+  let cycle = TestBuilder::run_fix_cycle(build).await;
+  let after: HashMap<String, ActualInstance> = cycle
+    .after
+    .instances
+    .iter()
+    .map(|instance| (instance.id.clone(), ActualInstance::new(instance)))
+    .collect();
+  let mut problems = vec![];
+  if after.len() != cycle.before.instances.len() {
+    problems.push(format!("{} instances before, {} after", cycle.before.instances.len(), after.len()));
+  }
+  for instance in &cycle.before.instances {
+    let before = ActualInstance::new(instance);
+    let Some(now) = after.get(&before.id) else {
+      problems.push(format!("{} is gone", before.id));
+      continue;
+    };
+    let was_fixable = matches!(before.state, InstanceState::Invalid(InvalidInstance::Fixable(_)));
+    let describe = |it: &ActualInstance| format!("{:?} {} -> {:?}", it.state, it.actual, it.expected);
+    if was_fixable && !matches!(now.state, InstanceState::Valid(_)) {
+      problems.push(format!(
+        "{} was fixable and is not valid: {} became {}",
+        before.id,
+        describe(&before),
+        describe(now)
+      ));
+    } else if !was_fixable && (now.state != before.state || now.expected != before.expected) {
+      problems.push(format!("{} changed: {} became {}", before.id, describe(&before), describe(now)));
+    }
+  }
+  if cycle.second_fix_wrote {
+    problems.push("a second fix wrote files".to_string());
+  }
+  if problems.is_empty() {
+    Ok(cycle)
+  } else {
+    Err(problems.join("\n  "))
+  }
+}
+
+mod local_package_in_a_semver_group {
+  use {super::*, crate::test::local_fixtures::package};
+
+  const ID: &str = "ui in /dependencies of app";
+
+  /// `app` depends on `ui`, whose local version is 2.0.0. `app` is in a
+  /// semver group which prefers `range`, if there is one.
+  fn project(specifier: &str, range: Option<&str>, version_group: Option<serde_json::Value>) -> TestBuilder {
+    let mut builder = packages_at("2.0.0", specifier);
+    if let Some(range) = range {
+      builder = builder.with_semver_group(json!({"packages": ["app"], "range": range}));
+    }
+    match version_group {
+      Some(group) => builder.with_version_group(group),
+      None => builder,
+    }
+  }
+
+  /// `app` depends on a local `ui` at `version`
+  fn packages_at(version: &str, specifier: &str) -> TestBuilder {
+    TestBuilder::new().with_packages(vec![
+      json!({"name": "ui", "version": version}),
+      package("app", json!({"ui": specifier})),
+    ])
+  }
+
+  /// The version of a local package is never written by `fix`
+  fn assert_local_version_untouched(cycle: &FixCycle) {
+    assert_eq!(
+      find_instance(&cycle.after, "ui in /version of ui").descriptor.specifier.get_raw(),
+      find_instance(&cycle.before, "ui in /version of ui").descriptor.specifier.get_raw(),
+      "the version of ui"
+    );
+  }
+
+  async fn settles(specifier: &'static str, range: Option<&'static str>) {
+    let cycle = one_fix_settles(move || project(specifier, range, None))
+      .await
+      .unwrap_or_else(|problem| panic!("{problem}"));
+    assert_local_version_untouched(&cycle);
+  }
+
+  async fn settles_to(build: impl Fn() -> TestBuilder, specifier: &str) {
+    let cycle = one_fix_settles(build).await.unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(
+      find_instance(&cycle.after, ID).descriptor.specifier.get_raw(),
+      specifier,
+      "{ID} after one fix"
+    );
+    assert_local_version_untouched(&cycle);
+  }
+
+  #[tokio::test]
+  async fn a_caret_group_settles_in_one_fix() {
+    settles_to(|| project("^1.0.0", Some("^"), None), "^2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_tilde_group_settles_in_one_fix() {
+    settles_to(|| project("^1.0.0", Some("~"), None), "~2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn an_at_least_group_settles_in_one_fix() {
+    settles_to(|| project("^1.0.0", Some(">="), None), ">=2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn an_exact_group_settles_in_one_fix() {
+    settles_to(|| project("^1.0.0", Some(""), None), "2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_wildcard_group_settles_in_one_fix_for_a_wildcard_instance() {
+    settles("*", Some("*")).await;
+  }
+
+  #[tokio::test]
+  async fn a_wildcard_group_settles_in_one_fix_for_a_ranged_instance() {
+    settles("^1.0.0", Some("*")).await;
+  }
+
+  #[tokio::test]
+  async fn a_less_than_group_conflicts_and_nothing_is_written() {
+    settles("^1.0.0", Some("<")).await;
+  }
+
+  #[tokio::test]
+  async fn a_greater_than_group_conflicts_and_nothing_is_written() {
+    settles("^1.0.0", Some(">")).await;
+  }
+
+  /// Like `project`, for a local `ui` at `version`
+  fn project_at(version: &str, specifier: &str, range: &str) -> TestBuilder {
+    packages_at(version, specifier).with_semver_group(json!({"packages": ["app"], "range": range}))
+  }
+
+  /// The conflict is reported and the specifier is left as it is
+  async fn conflicts_and_leaves(version: &'static str, specifier: &'static str, range: &'static str, strict: bool, state: &str) {
+    let cycle = one_fix_settles(move || project_at(version, specifier, range).with_strict(strict))
+      .await
+      .unwrap_or_else(|problem| panic!("{problem}"));
+    for ctx in [&cycle.before, &cycle.after] {
+      let consumer = find_instance(ctx, ID);
+      assert_eq!(consumer.state.borrow().get_name(), state, "{ID} status");
+      assert_eq!(consumer.descriptor.specifier.get_raw(), specifier, "{ID} specifier");
+    }
+    assert_local_version_untouched(&cycle);
+  }
+
+  #[tokio::test]
+  async fn a_wildcard_instance_in_a_wildcard_group_conflicts_with_a_prerelease_local_version() {
+    conflicts_and_leaves("2.0.0-rc.0", "*", "*", false, "MatchConflictsWithLocal").await;
+  }
+
+  #[tokio::test]
+  async fn a_ranged_instance_in_a_wildcard_group_conflicts_with_a_prerelease_local_version() {
+    conflicts_and_leaves("2.0.0-rc.0", "^1.0.0", "*", false, "MismatchConflictsWithLocal").await;
+  }
+
+  #[tokio::test]
+  async fn in_strict_mode_a_wildcard_workspace_instance_in_a_wildcard_group_conflicts_with_a_prerelease_local_version() {
+    conflicts_and_leaves("2.0.0-rc.0", "workspace:*", "*", true, "MatchConflictsWithLocal").await;
+  }
+
+  #[tokio::test]
+  async fn a_caret_instance_of_the_prerelease_local_version_in_a_wildcard_group_conflicts_and_nothing_is_written() {
+    conflicts_and_leaves("2.0.0-rc.0", "^2.0.0-rc.0", "*", false, "MismatchConflictsWithLocal").await;
+  }
+
+  #[tokio::test]
+  async fn an_exact_instance_of_the_prerelease_local_version_in_a_wildcard_group_conflicts_and_nothing_is_written() {
+    conflicts_and_leaves("2.0.0-rc.0", "2.0.0-rc.0", "*", false, "MismatchConflictsWithLocal").await;
+  }
+
+  #[tokio::test]
+  async fn in_strict_mode_a_caret_instance_of_the_prerelease_local_version_in_a_wildcard_group_conflicts_and_nothing_is_written() {
+    conflicts_and_leaves("2.0.0-rc.0", "^2.0.0-rc.0", "*", true, "MismatchConflictsWithLocal").await;
+  }
+
+  #[tokio::test]
+  async fn an_exact_instance_of_the_prerelease_local_version_in_a_caret_group_settles_in_one_fix() {
+    settles_to(|| project_at("2.0.0-rc.0", "2.0.0-rc.0", "^"), "^2.0.0-rc.0").await;
+  }
+
+  #[tokio::test]
+  async fn an_exact_instance_of_the_prerelease_local_version_in_a_less_than_or_equal_group_settles_in_one_fix() {
+    settles_to(|| project_at("2.0.0-rc.0", "2.0.0-rc.0", "<="), "<=2.0.0-rc.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_caret_group_settles_in_one_fix_for_a_prerelease_local_version() {
+    settles_to(|| project_at("2.0.0-rc.0", "^1.0.0", "^"), "^2.0.0-rc.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_tilde_group_settles_in_one_fix_for_a_prerelease_local_version() {
+    settles_to(|| project_at("2.0.0-rc.0", "^1.0.0", "~"), "~2.0.0-rc.0").await;
+  }
+
+  #[tokio::test]
+  async fn an_at_least_group_settles_in_one_fix_for_a_prerelease_local_version() {
+    settles_to(|| project_at("2.0.0-rc.0", "^1.0.0", ">="), ">=2.0.0-rc.0").await;
+  }
+
+  #[tokio::test]
+  async fn in_strict_mode_an_exact_instance_of_the_local_version_in_a_wildcard_group_settles_in_one_fix() {
+    settles_to(|| project("2.0.0", Some("*"), None).with_strict(true), "*").await;
+  }
+
+  #[tokio::test]
+  async fn a_link_to_the_wrong_directory_settles_in_one_fix() {
+    settles_to(|| project("link:../../elsewhere/ui", Some("^"), None), "^2.0.0").await;
+  }
+
+  #[tokio::test]
+  async fn a_semver_group_which_matches_the_local_package_leaves_its_version_exact() {
+    let build = || project("^1.0.0", None, None).with_semver_group(json!({"packages": ["app", "ui"], "range": "^"}));
+    let cycle = one_fix_settles(build).await.unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(
+      find_instance(&cycle.after, "ui in /version of ui").descriptor.specifier.get_raw(),
+      "2.0.0"
+    );
+    assert_eq!(find_instance(&cycle.after, ID).descriptor.specifier.get_raw(), "^2.0.0");
+  }
+
+  #[tokio::test]
+  async fn in_strict_mode_a_workspace_specifier_in_a_wildcard_group_settles_in_one_fix() {
+    let cycle = one_fix_settles(|| project("workspace:~2.0.0", Some("*"), None).with_strict(true))
+      .await
+      .unwrap_or_else(|problem| panic!("{problem}"));
+    let consumer = find_instance(&cycle.before, ID);
+    assert_eq!(consumer.state.borrow().get_name(), "DiffersToLocal");
+    assert_eq!(find_instance(&cycle.after, ID).descriptor.specifier.get_raw(), "*");
+    assert_eq!(find_instance(&cycle.after, ID).state.borrow().get_name(), "SatisfiesLocal");
+  }
+
+  #[tokio::test]
+  async fn in_strict_mode_a_workspace_specifier_in_a_caret_group_settles_in_one_fix() {
+    let cycle = one_fix_settles(|| project("workspace:~2.0.0", Some("^"), None).with_strict(true))
+      .await
+      .unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(find_instance(&cycle.after, ID).state.borrow().get_name(), "SatisfiesLocal");
+  }
+
+  #[tokio::test]
+  async fn a_lowest_group_with_a_tilde_group_settles_in_one_fix() {
+    let build = || {
+      project(
+        "^1.0.0",
+        Some("~"),
+        Some(json!({"dependencies": ["ui"], "preferVersion": "lowestSemver"})),
+      )
+    };
+    let cycle = one_fix_settles(build).await.unwrap_or_else(|problem| panic!("{problem}"));
+    assert_local_version_untouched(&cycle);
+  }
+
+  #[tokio::test]
+  async fn no_semver_group_settles_in_one_fix() {
+    settles_to(|| project("^1.0.0", None, None), "2.0.0").await;
   }
 }

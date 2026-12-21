@@ -9,7 +9,10 @@ import SeverityTable from "@partials/severity/table-fixable.mdx";
 ## When this happens
 
 - ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
-- ✘ Instance mismatches the version of its [Local Instance](REF_GLOSSARY#local-instance)
+- ✘ Instance specifier is not the version of its [Local Instance](REF_GLOSSARY#local-instance) in the form its semver group and [strict mode](CONFIG_STRICT) require
+- ! Fix: replace the specifier with the local version, in the range of the instance's [semver group](SEMVER_GROUP_WITH_RANGE) if it has one
+
+When the range would not satisfy the local version, such as a `<` or `>` range, or `*` with a prerelease local version like `2.0.0-rc.0`, the instance is [MatchConflictsWithLocal](STATUS_MATCH_CONFLICTS_WITH_LOCAL) or [MismatchConflictsWithLocal](STATUS_MISMATCH_CONFLICTS_WITH_LOCAL) instead. The local package's own version is never changed.
 
 ## Severity
 

@@ -90,3 +90,70 @@ pub(super) fn mark_by_preferred_range(instance: &Instance, wanted_specifier: &Rc
     }
   }
 }
+
+/// Mark an instance whose version differs to `wanted_specifier`: `differs`
+/// with `wanted_specifier` written in the range its semver group prefers,
+/// valid when it already is, or a conflict when that range rules the
+/// wanted version out. With no semver group, or one whose range cannot be
+/// written onto `wanted_specifier`, it is copied as written. Debug lines
+/// start `level` steps in.
+pub(super) fn mark_differs_by_preferred_range(
+  instance: &Instance,
+  wanted_specifier: &Rc<Specifier>,
+  differs: FixableInstance,
+  wanted: &Wanted,
+  level: usize,
+) {
+  let name = wanted.name;
+  let Some(range) = &instance.preferred_semver_range else {
+    debug!("{}it differs to {name}; mark as {differs:?}", indent(level));
+    instance.mark_fixable(differs, wanted_specifier);
+    return;
+  };
+  let Some(ranged) = wanted_specifier.with_range(range) else {
+    debug!("{}its semver group cannot range {name}; mark as {differs:?}", indent(level));
+    instance.mark_fixable(differs, wanted_specifier);
+    return;
+  };
+  if !allows_version_of(&ranged, wanted_specifier) {
+    mark_its_range_conflicts(instance, wanted, level);
+  } else if instance.already_equals(&ranged) {
+    debug!("{}it is {name} in the range its semver group prefers", indent(level));
+    instance.mark_valid(wanted.satisfied.clone(), &ranged);
+  } else {
+    debug!("{}it differs to {name}; mark as {differs:?} ({ranged:?})", indent(level));
+    instance.mark_fixable(differs, &ranged);
+  }
+}
+
+/// Mark an instance which has the wanted version as `mark_by_preferred_range`
+/// does, unless the range its semver group prefers does not satisfy
+/// `wanted_specifier`, which conflicts with it. Debug lines start `level`
+/// steps in.
+pub(super) fn mark_by_preferred_range_satisfying(instance: &Instance, wanted_specifier: &Rc<Specifier>, wanted: &Wanted, level: usize) {
+  let ruled_out = instance
+    .get_specifier_with_preferred_semver_range()
+    .is_some_and(|ranged| !allows_version_of(&ranged, wanted_specifier));
+  if ruled_out {
+    mark_its_range_conflicts(instance, wanted, level);
+  } else {
+    mark_by_preferred_range(instance, wanted_specifier, wanted, level);
+  }
+}
+
+fn mark_its_range_conflicts(instance: &Instance, wanted: &Wanted, level: usize) {
+  debug!("{}the range of its semver group rules out {}", indent(level), wanted.name);
+  let conflict = if instance.matches_preferred_semver_range() {
+    &wanted.match_conflicts
+  } else {
+    &wanted.mismatch_conflicts
+  };
+  instance.mark_conflict(conflict.clone());
+}
+
+fn allows_version_of(ranged: &Specifier, wanted_specifier: &Specifier) -> bool {
+  ranged
+    .get_node_range()
+    .zip(wanted_specifier.get_node_version())
+    .is_some_and(|(range, version)| range.satisfies(&version))
+}

@@ -4,7 +4,8 @@ use {
     catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
     highest_eligible_for, indent,
     preferred_range::{
-      Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range, mark_unless_its_range_mismatches,
+      Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range, mark_by_preferred_range_satisfying,
+      mark_differs_by_preferred_range, mark_unless_its_range_mismatches,
     },
     sort_updates_desc,
   },
@@ -191,17 +192,21 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   debug!("{L5}its version number (without a range):");
   if !instance.descriptor.specifier.has_same_version_number_as(local_specifier) {
     debug!("{L6}differs to the local instance");
-    debug!("{L7}mark as error");
-    instance.mark_fixable(FixableInstance::DiffersToLocal, local_specifier);
+    mark_differs_by_preferred_range(instance, local_specifier, FixableInstance::DiffersToLocal, &THE_LOCAL_VERSION, 7);
     return;
   }
   debug!("{L6}is the same as the local instance");
+  if its_preferred_range_drops_the_local_version(instance, local_specifier) {
+    debug!("{L7}strict mode rejects the workspace specifier its semver group prefers, which has no version");
+    mark_differs_by_preferred_range(instance, local_specifier, FixableInstance::DiffersToLocal, &THE_LOCAL_VERSION, 8);
+    return;
+  }
   if instance.must_match_preferred_semver_range_which_is_not(&SemverRange::Exact) {
     debug!(
       "{L7}it is in a semver group which prefers a different semver range to the local instance ({:?})",
       instance.preferred_semver_range.as_ref().unwrap()
     );
-    mark_by_preferred_range(instance, local_specifier, &THE_LOCAL_VERSION, 8);
+    mark_by_preferred_range_satisfying(instance, local_specifier, &THE_LOCAL_VERSION, 8);
     return;
   }
   debug!("{L7}it is not in a semver group which prefers a different semver range to the local instance");
@@ -216,6 +221,15 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   }
 }
 
+/// Would writing the workspace specifier of `instance` in the range its
+/// semver group prefers lose the local version, as `workspace:*` does?
+fn its_preferred_range_drops_the_local_version(instance: &Instance, local_specifier: &Rc<Specifier>) -> bool {
+  instance.descriptor.specifier.is_workspace_protocol()
+    && instance
+      .get_specifier_with_preferred_semver_range()
+      .is_some_and(|ranged| !ranged.has_same_version_number_as(local_specifier))
+}
+
 /// A `link:` to the directory of the local package is as good as its
 /// version, and a link to anywhere else is not.
 fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, ctx: &Context, local_specifier: &Rc<Specifier>) {
@@ -225,8 +239,7 @@ fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, c
     instance.mark_valid(ValidInstance::SatisfiesLocal, &instance.descriptor.specifier);
   } else {
     debug!("{L6}link resolves to a different directory");
-    debug!("{L7}mark as differs to local");
-    instance.mark_fixable(FixableInstance::DiffersToLocal, local_specifier);
+    mark_differs_by_preferred_range(instance, local_specifier, FixableInstance::DiffersToLocal, &THE_LOCAL_VERSION, 7);
   }
 }
 

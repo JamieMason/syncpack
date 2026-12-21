@@ -242,7 +242,9 @@ pub enum FixableInstance {
     catalog_name: CatalogName,
     winning_specifier: Rc<Specifier>,
   },
-  /// - ✘ Instance mismatches the version of its locally-developed package
+  /// - ✘ Instance specifier is not the local version in the form its semver group and strict mode require
+  /// - ! Fix: replace the specifier with the local version, in the range of its semver group if it has one
+  /// - ! A range that would not satisfy the local version gives MatchConflictsWithLocal or MismatchConflictsWithLocal instead
   DiffersToLocal,
   /// - ✘ Instance mismatches highest/lowest semver in its group
   DiffersToHighestOrLowestSemver,
@@ -383,15 +385,15 @@ pub enum SemverGroupAndVersionConflict {
   /// - ✘ Range preferred by semver group will not satisfy the matching snapTo instance
   /// - ? We can't know whether the incompatible range matters or not and have to ask
   MismatchConflictsWithSnapTarget,
-  /// - ✓ Instance has same semver number as local instance in its group
   /// - ✓ Instance matches its semver group
-  /// - ✘ Range preferred by semver group will not satisfy the local instance
-  /// - ? We can't know whether the incompatible range matters or not and have to ask
+  /// - ✘ Range of its semver group, applied to the local version, would not satisfy the local version (such as `<`, `>`, or `*` with a
+  ///   prerelease)
+  /// - ? Syncpack cannot follow both, so it asks and writes nothing
   MatchConflictsWithLocal,
-  /// - ✓ Instance has same semver number as local instance
   /// - ✘ Instance mismatches its semver group
-  /// - ✘ Range preferred by semver group will not satisfy the local instance
-  /// - ? We can't know whether the incompatible range matters or not and have to ask
+  /// - ✘ Range of its semver group, applied to the local version, would not satisfy the local version (such as `<`, `>`, or `*` with a
+  ///   prerelease)
+  /// - ? Syncpack cannot follow both, so it asks and writes nothing
   MismatchConflictsWithLocal,
 }
 
