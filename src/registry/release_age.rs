@@ -10,7 +10,7 @@ use {
     rcfile::Rcfile,
     registry::{
       config::{LoadError, RawReleaseAge, RawSetting, RegistryConfig},
-      release_age::exclude::ReleaseAgeExclude,
+      release_age::exclude::{ReleaseAgeExclude, escape_control_chars},
     },
   },
   log::debug,
@@ -42,7 +42,7 @@ impl ReleaseAgePolicy {
       rcfile.minimum_release_age,
       rcfile.minimum_release_age_exclude.as_deref(),
       package_manager,
-      disk.pnpm_workspace.as_ref().map(PnpmWorkspace::root),
+      disk.pnpm_workspace.as_ref(),
       &registry_config.raw_release_age,
     )
   }
@@ -53,7 +53,7 @@ fn resolve(
   rcfile_minutes: Option<u64>,
   rcfile_exclude: Option<&[String]>,
   package_manager: PackageManager,
-  pnpm_workspace: Option<&YamlFile>,
+  pnpm_workspace: Option<&PnpmWorkspace>,
   raw: &RawReleaseAge,
 ) -> Result<ReleaseAgePolicy, LoadError> {
   let minutes = match rcfile_minutes {
@@ -67,7 +67,7 @@ fn resolve(
 fn resolve_exclude(
   rcfile_exclude: Option<&[String]>,
   package_manager: PackageManager,
-  pnpm_workspace: Option<&YamlFile>,
+  pnpm_workspace: Option<&PnpmWorkspace>,
   raw: &RawReleaseAge,
 ) -> Result<ReleaseAgeExclude, LoadError> {
   match rcfile_exclude {
@@ -79,7 +79,7 @@ fn resolve_exclude(
 /// The `minimumReleaseAge` set in the config files this package manager reads, converted from its units
 fn package_manager_minutes(
   package_manager: PackageManager,
-  pnpm_workspace: Option<&YamlFile>,
+  pnpm_workspace: Option<&PnpmWorkspace>,
   raw: &RawReleaseAge,
 ) -> Result<Option<u64>, LoadError> {
   match package_manager {
@@ -102,7 +102,7 @@ fn package_manager_minutes(
 /// The `minimumReleaseAgeExclude` set in the config files this package manager reads
 fn package_manager_exclude(
   package_manager: PackageManager,
-  pnpm_workspace: Option<&YamlFile>,
+  pnpm_workspace: Option<&PnpmWorkspace>,
   raw: &RawReleaseAge,
 ) -> Result<ReleaseAgeExclude, LoadError> {
   match package_manager {
@@ -132,39 +132,40 @@ fn merged_exclude(
     })
 }
 
-fn pnpm_minutes(pnpm_workspace: &YamlFile) -> Result<Option<u64>, LoadError> {
+fn pnpm_minutes(pnpm_workspace: &PnpmWorkspace) -> Result<Option<u64>, LoadError> {
   pnpm_setting(
     pnpm_workspace,
     "minimumReleaseAge",
     yaml_serde::Value::as_u64,
     "must be a whole number of minutes, 0 or more",
   )
+  .map(|minutes| minutes.map(|(_, minutes)| minutes))
 }
 
-fn pnpm_exclude(pnpm_workspace: &YamlFile) -> Result<ReleaseAgeExclude, LoadError> {
+fn pnpm_exclude(pnpm_workspace: &PnpmWorkspace) -> Result<ReleaseAgeExclude, LoadError> {
   pnpm_setting(pnpm_workspace, KEY, list_of_strings, "must be a list of strings").and_then(|entries| {
-    entries.map_or(Ok(ReleaseAgeExclude::default()), |entries| {
-      compile_exclude(&source_of(pnpm_workspace), KEY, &entries)
+    entries.map_or(Ok(ReleaseAgeExclude::default()), |(source, entries)| {
+      compile_exclude(&source, KEY, &entries)
     })
   })
 }
 
-/// A missing or `null` value is absent, a value `parse` rejects is an error naming the file
+/// The value of the file which owns `key`, with that file's path; absent, `null` or not installed is `None`, a value `parse` rejects
+/// is an error naming the file
 fn pnpm_setting<T: Debug>(
-  pnpm_workspace: &YamlFile,
+  pnpm_workspace: &PnpmWorkspace,
   key: &str,
   parse: fn(&yaml_serde::Value) -> Option<T>,
   reason: &str,
-) -> Result<Option<T>, LoadError> {
-  let source = source_of(pnpm_workspace);
+) -> Result<Option<(String, T)>, LoadError> {
   pnpm_workspace
-    .contents
-    .get(key)
-    .filter(|value| !value.is_null())
-    .map(|value| {
+    .setting(key)
+    .map(|(file, value)| {
+      let source = source_of(file);
       parse(value)
         .inspect(|parsed| debug!("Using {key}={parsed:?} from {source}"))
         .ok_or_else(|| invalid_value(&source, key, reason.to_string()))
+        .map(|parsed| (source, parsed))
     })
     .transpose()
 }
@@ -263,8 +264,9 @@ fn whole_minutes(minutes: f64) -> Option<u64> {
   (whole < u64::MAX as f64).then_some(whole as u64)
 }
 
-fn source_of(file: &YamlFile) -> String {
-  file.filepath.display().to_string()
+/// The file's path for messages; control characters are escaped as a file name may come from an untrusted config
+pub(crate) fn source_of(file: &YamlFile) -> String {
+  escape_control_chars(&file.filepath.display().to_string())
 }
 
 fn list_of_strings(value: &yaml_serde::Value) -> Option<Vec<String>> {

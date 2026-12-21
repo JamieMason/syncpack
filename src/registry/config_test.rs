@@ -1,7 +1,7 @@
 use {
   crate::{
     config_warning::ConfigWarning,
-    disk::{DiskIo, DiskIoError, File, NodeJsError, PackageManager, YamlFile, YarnFlavour},
+    disk::{DiskIo, DiskIoError, File, NodeJsError, PackageManager, PnpmWorkspace, YamlFile, YarnFlavour},
     env::Env,
     registry::config::{Auth, AuthEntry, MatchRule, RegistryConfig, RequestError, Route, ScopeRoute},
     test::mock_disk::MockDiskIo,
@@ -1477,11 +1477,40 @@ fn try_load_pnpm(
   pairs: &[(&str, &str)],
   workspace: Option<&str>,
 ) -> Result<(RegistryConfig, Vec<ConfigWarning>), String> {
-  let workspace: Option<yaml_serde::Value> = workspace.map(|text| yaml_serde::from_str(text).expect("test yaml should parse"));
+  let mut scratch = MockDiskIo::new();
+  if let Some(text) = workspace {
+    scratch.add_file("project/pnpm-workspace.yaml", text.to_string());
+  }
+  let workspace = loaded_workspace(&scratch);
   let env = Env::from_pairs(os, pairs.iter().copied());
   RegistryConfig::load(
     disk,
     &env,
+    PackageManager::Pnpm,
+    None,
+    &disk.root().join("project"),
+    workspace.as_ref(),
+  )
+  .map_err(|error| error.to_string())
+}
+
+/// The `project/pnpm-workspace.yaml` of `disk` with the files it includes, if there is one
+fn loaded_workspace(disk: &MockDiskIo) -> Option<PnpmWorkspace> {
+  disk
+    .read_pnpm_yaml_file(&disk.root().join("project").join("pnpm-workspace.yaml"))
+    .map(|root| PnpmWorkspace::load(disk, root.expect("the root file should read")).expect("the workspace should load"))
+}
+
+/// The config, or the error text, loading pnpm's config from the `project/` files of `files`, which include each other
+fn try_load_included(files: &[(&str, &str)]) -> Result<(RegistryConfig, Vec<ConfigWarning>), String> {
+  let mut disk = MockDiskIo::new();
+  for (path, contents) in files {
+    disk.add_file(&format!("project/{path}"), contents.to_string());
+  }
+  let workspace = loaded_workspace(&disk);
+  RegistryConfig::load(
+    &disk,
+    &Env::from_pairs("linux", [] as [(&str, &str); 0]),
     PackageManager::Pnpm,
     None,
     &disk.root().join("project"),
@@ -1744,6 +1773,65 @@ fn a_refused_registries_map_stops_loading_with_an_error_naming_the_workspace_fil
   let error = try_load_pnpm(&disk, "linux", &[], Some(refused)).expect_err("a map with both shapes is refused");
 
   assert!(error.contains(&file_text(&disk, "project", "pnpm-workspace.yaml")), "{error}");
+}
+
+#[test]
+fn registry_beats_registries_default_when_different_files_own_them() {
+  let registries = "registries:\n  default: https://default.example/\n";
+  let registry = "registry: https://registry.example/\n";
+  let cases: [(&str, &[(&str, &str)]); 2] = [
+    (
+      "registry in the root",
+      &[
+        (
+          "pnpm-workspace.yaml",
+          "include:\n  ./a.yaml: [registries]\nregistry: https://registry.example/\n",
+        ),
+        ("a.yaml", registries),
+      ],
+    ),
+    (
+      "registry in an include",
+      &[
+        (
+          "pnpm-workspace.yaml",
+          "include:\n  ./a.yaml: [registries]\n  ./b.yaml: [registry]\n",
+        ),
+        ("a.yaml", registries),
+        ("b.yaml", registry),
+      ],
+    ),
+  ];
+  for (label, files) in cases {
+    let (config, _) = try_load_included(files).unwrap_or_else(|error| panic!("{label}: {error}"));
+
+    assert_eq!(sent(&config, "pkg"), sent_without_auth("https://registry.example/pkg"), "{label}");
+  }
+}
+
+#[test]
+fn a_placeholder_in_the_registry_of_an_included_file_stops_loading_with_an_error_naming_that_file() {
+  let error = try_load_included(&[
+    ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: [registry]\n"),
+    ("config/ws.yaml", "registry: 'https://${HOST}/'\n"),
+  ])
+  .expect_err("a placeholder in a project file is refused");
+
+  let included = MockDiskIo::new().root().join("project").join("config").join("ws.yaml");
+  assert!(error.contains(&included.display().to_string()), "{error}");
+  assert!(!error.contains("pnpm-workspace.yaml"), "{error}");
+}
+
+#[test]
+fn a_registry_refusal_escapes_control_characters_in_the_file_name() {
+  let error = try_load_included(&[
+    ("pnpm-workspace.yaml", "include:\n  \"./x\\ePWNED\\a.yaml\": [registry]\n"),
+    ("x\u{1b}PWNED\u{7}.yaml", "registry: 'https://${HOST}/'\n"),
+  ])
+  .expect_err("a placeholder in a project file is refused");
+
+  assert!(!error.contains('\u{1b}') && !error.contains('\u{7}'), "{error:?}");
+  assert!(error.contains("x\\u{1b}PWNED\\u{7}.yaml"), "{error:?}");
 }
 
 #[test]

@@ -10,7 +10,7 @@ mod yarnrc;
 use {
   crate::{
     config_warning::ConfigWarning,
-    disk::{DiskIo, DiskIoError, PackageManager, YarnFlavour},
+    disk::{DiskIo, DiskIoError, PackageManager, PnpmWorkspace, YarnFlavour},
     env::Env,
   },
   base64::{Engine, engine::general_purpose::STANDARD},
@@ -230,14 +230,14 @@ impl ScopeRoute {
 
 impl RegistryConfig {
   /// Reads the npm config, which Yarn classic also follows, Yarn Berry's `.yarnrc.yml` files, Bun's `bunfig.toml` and `.npmrc` files,
-  /// or pnpm's `.npmrc`, `auth.ini` and `config.yaml` files with the parsed `pnpm-workspace.yaml`
+  /// or pnpm's `.npmrc`, `auth.ini` and `config.yaml` files with the loaded `pnpm-workspace.yaml` and the files it includes
   pub fn load(
     io: &impl DiskIo,
     env: &Env,
     package_manager: PackageManager,
     yarn_flavour: Option<YarnFlavour>,
     cwd: &Path,
-    pnpm_workspace: Option<&yaml_serde::Value>,
+    pnpm_workspace: Option<&PnpmWorkspace>,
   ) -> Result<(RegistryConfig, Vec<ConfigWarning>), LoadError> {
     load::load(io, env, package_manager, yarn_flavour, cwd, pnpm_workspace)
   }

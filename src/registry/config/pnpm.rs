@@ -33,7 +33,10 @@ pub struct Files<'a> {
   pub project_npmrc: Option<(&'a str, &'a str)>,
   pub project_trusted: bool,
   pub config_yaml: Option<(&'a str, &'a Value)>,
-  pub workspace: Option<(&'a str, &'a Value)>,
+  /// The workspace's `registries` value, with the file which owns it
+  pub registries: Option<(&'a str, &'a Value)>,
+  /// The workspace's `registry` value, with the file which owns it
+  pub registry: Option<(&'a str, &'a Value)>,
 }
 
 /// `.npmrc` keys from one source
@@ -52,14 +55,18 @@ struct JsonEntry {
 
 /// pnpm's layers, lowest first, read as `.npmrc` keys so later layers win per key
 pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWarning>), Refusal> {
-  let mut warnings = unread_include_warnings(files);
+  let mut warnings = vec![];
   let config_routes = files
     .config_yaml
     .map(|(source, yaml)| yaml_routes(source, yaml, |text| expand_strict(text, env)))
     .transpose()?;
-  let workspace_routes = files
-    .workspace
-    .map(|(source, yaml)| yaml_routes(source, yaml, refuse_placeholder))
+  let workspace_registries = files
+    .registries
+    .map(|(source, registries)| registries_layer(source, registries, refuse_placeholder))
+    .transpose()?;
+  let workspace_registry = files
+    .registry
+    .map(|(source, registry)| registry_layer(source, registry, refuse_placeholder))
     .transpose()?;
   let config_auth = config_file_auth(files, env, &mut warnings)?;
   let env_auth = env_var_auth(env, &mut warnings)?;
@@ -68,7 +75,7 @@ pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWar
   let mut layers = npmrc_layers(files, env, &mut warnings, &mut withheld);
   let helpers = token_helpers(&layers);
   layers.extend(env_key_layers(env, "npm_config_").chain(env_key_layers(env, "pnpm_config_")));
-  layers.extend(config_routes.into_iter().chain(workspace_routes));
+  layers.extend(config_routes.into_iter().chain(workspace_registries).chain(workspace_registry));
 
   let env_entries = env_auth.as_ref().map_or(&[][..], |(_, entries)| entries.as_slice());
   let (file_routes, env_routes) = auth_routes(&layers, config_auth.as_deref().unwrap_or_default(), env_entries);
@@ -89,20 +96,6 @@ pub fn derive(files: &Files, env: &Env) -> Result<(RegistryConfig, Vec<ConfigWar
   config.withheld_keys = withheld;
   config.pnpm_keys = true;
   Ok((config, warnings))
-}
-
-/// pnpm-workspace.yaml can `include` other files, which syncpack does not read
-fn unread_include_warnings(files: &Files) -> Vec<ConfigWarning> {
-  files
-    .workspace
-    .filter(|(_, yaml)| yaml.get("include").is_some())
-    .map(|(source, _)| ConfigWarning {
-      source: source.to_string(),
-      key: "include".to_string(),
-      message: "lists files syncpack does not read, so any registries they set are not used".to_string(),
-    })
-    .into_iter()
-    .collect()
 }
 
 /// The `_auth` entries of pnpm's config.yaml
@@ -329,10 +322,48 @@ fn pinned_registry(values: &BTreeMap<String, String>, source: &str) -> Option<(S
 
 /// A yaml file's `registries`, then its `registry`, as `.npmrc` route keys, with `text` reading each url
 fn yaml_routes<'s>(source: &'s str, yaml: &Value, text: impl Fn(&str) -> Result<String, String>) -> Result<Layer<'s>, Refusal> {
+  let registries = yaml
+    .get("registries")
+    .map_or(Ok(BTreeMap::new()), |registries| registries_routes(source, registries, &text))?;
+  let registry = yaml
+    .get("registry")
+    .map_or(Ok(None), |registry| registry_route(source, registry, &text))?;
+  Ok((source, registries.into_iter().chain(registry).collect()))
+}
+
+/// The routes of a `registries` value as a layer of its own
+fn registries_layer<'s>(source: &'s str, registries: &Value, text: impl Fn(&str) -> Result<String, String>) -> Result<Layer<'s>, Refusal> {
+  registries_routes(source, registries, &text).map(|routes| (source, routes))
+}
+
+/// The route of a `registry` value as a layer of its own
+fn registry_layer<'s>(source: &'s str, registry: &Value, text: impl Fn(&str) -> Result<String, String>) -> Result<Layer<'s>, Refusal> {
+  registry_route(source, registry, &text).map(|route| (source, route.into_iter().collect()))
+}
+
+/// A `registry` url as the default route; a value which is not text routes nothing
+fn registry_route(
+  source: &str,
+  registry: &Value,
+  text: &impl Fn(&str) -> Result<String, String>,
+) -> Result<Option<(String, String)>, Refusal> {
+  registry
+    .as_str()
+    .map(|registry| text(registry).map_err(|reason| (source.to_string(), format!("registry {reason}"))))
+    .transpose()
+    .map(|url| url.map(|url| ("registry".to_string(), url)))
+}
+
+/// A `registries` value as `.npmrc` route keys
+fn registries_routes(
+  source: &str,
+  registries: &Value,
+  text: &impl Fn(&str) -> Result<String, String>,
+) -> Result<BTreeMap<String, String>, Refusal> {
   let refuse = |reason: &str| (source.to_string(), format!("registries {reason}"));
-  let entries: Vec<(&str, &Value)> = match yaml.get("registries") {
-    None | Some(Value::Null) => vec![],
-    Some(Value::Mapping(map)) => map
+  let entries: Vec<(&str, &Value)> = match registries {
+    Value::Null => vec![],
+    Value::Mapping(map) => map
       .iter()
       .map(|(key, value)| {
         key
@@ -341,10 +372,10 @@ fn yaml_routes<'s>(source: &'s str, yaml: &Value, text: impl Fn(&str) -> Result<
           .ok_or_else(|| refuse("has a key which is not text"))
       })
       .collect::<Result<_, _>>()?,
-    Some(_) => return Err(refuse("is not a map")),
+    _ => return Err(refuse("is not a map")),
   };
   let scope_routes = entries.iter().filter(|(_, value)| value.is_string()).count();
-  let mut routes = match scope_routes == entries.len() {
+  let routes = match scope_routes == entries.len() {
     true => entries
       .iter()
       .map(|(scope, url)| match scope.contains("://") {
@@ -355,15 +386,9 @@ fn yaml_routes<'s>(source: &'s str, yaml: &Value, text: impl Fn(&str) -> Result<
       })
       .collect::<Result<BTreeMap<_, _>, _>>()?,
     false if scope_routes > 0 => return Err(refuse("mixes scope keys with registry url keys")),
-    false => declarations(&entries, &text).map_err(|reason| refuse(&reason))?,
+    false => declarations(&entries, text).map_err(|reason| refuse(&reason))?,
   };
-  if let Some(registry) = yaml.get("registry").and_then(Value::as_str) {
-    routes.insert(
-      "registry".to_string(),
-      text(registry).map_err(|reason| (source.to_string(), format!("registry {reason}")))?,
-    );
-  }
-  Ok((source, routes))
+  Ok(routes)
 }
 
 /// The routes of `registries` keyed by url; an entry for another ecosystem routes nothing

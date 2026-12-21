@@ -24,7 +24,7 @@ import SourceModeOption from "@partials/option/source-mode.mdx";
 import SpecifierTypesOption from "@partials/option/specifier-types.mdx";
 import TargetOption from "@partials/option/target.mdx";
 
-Update dependencies in your monorepo to newer versions from the registries your package manager is configured to use (see [Registries](#registries)). Checks for available updates and modifies package.json files (and catalog entries in `pnpm-workspace.yaml` or the root `.yarnrc.yml` when present) to use them. Unlike `fix` which synchronises versions across packages, `update` fetches the latest published versions. Use `--target` to control update strategy (latest, minor, patch), or define [updateGroups](CONFIG_UPDATE_GROUPS) for per-dependency control. Versions newer than [minimumReleaseAge](CONFIG_MINIMUM_RELEASE_AGE) are excluded by default to reduce supply chain attack risk. The threshold is inherited from your package manager's config when the rcfile does not set it, and [minimumReleaseAgeExclude](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) exempts packages from it.
+Update dependencies in your monorepo to newer versions from the registries your package manager is configured to use (see [Registries](#registries)). Checks for available updates and modifies package.json files (and catalog entries in `pnpm-workspace.yaml` or the root `.yarnrc.yml` when present) to use them. Unlike `fix` which synchronises versions across packages, `update` fetches the latest published versions. Use `--target` to control update strategy (latest, minor, patch), or define [updateGroups](CONFIG_UPDATE_GROUPS) for per-dependency control. Versions newer than [minimumReleaseAge](CONFIG_MINIMUM_RELEASE_AGE) are excluded by default to reduce supply chain attack risk. The threshold is inherited from your package manager's config, including a file pnpm's `include` delegates it to, when the rcfile does not set it, and [minimumReleaseAgeExclude](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) exempts packages from it.
 
 `update` makes no registry request for:
 
@@ -138,7 +138,7 @@ pnpm has the most sources. For each key, the later source in this list wins:
 3. `.npmrc` in the project root
 4. Credential variables named like the key they set, with the prefix in any case, such as `npm_config_//npm.example.com/:_authToken` and, winning over it, `pnpm_config_//npm.example.com/:_authToken`
 5. `registries` and `registry` in `config.yaml` in the pnpm config directory
-6. `registries` and `registry` in `pnpm-workspace.yaml`
+6. `registries` and `registry` in the file which owns them: `pnpm-workspace.yaml`, a file its `include` delegates them to, or an installed config dependency (read only). A config dependency which is not installed gets a warning and its setting counts as unset
 7. `_auth` in `config.yaml`, then the JSON in `pnpm_config__auth` or `PNPM_CONFIG__AUTH` (the first set)
 8. `PNPM_CONFIG_REGISTRY` or `pnpm_config_registry` (the first set)
 
@@ -171,7 +171,7 @@ _auth:
       authToken: ${GITHUB_TOKEN}
 ```
 
-In `config.yaml` and `pnpm_config__auth`, `${VAR}`, `${VAR?}`, `${VAR-default}` and `${VAR:-default}` are expanded in registry URLs and tokens, but not in the URL keys of `_auth`. A `${VAR}` which is unset or empty in a registry URL stops `update`, whether or not a package needs that registry, and in a token it leaves the token empty, with a warning. `pnpm-workspace.yaml` is a project file, so any `${` in its `registry` or `registries` stops `update`. The user `.npmrc`, `auth.ini` and `PNPM_CONFIG_REGISTRY` are expanded the same way, but an unset variable in a registry URL, including `@scope:registry`, makes only that route invalid, with the warning set out in [Project files](#project-files).
+In `config.yaml` and `pnpm_config__auth`, `${VAR}`, `${VAR?}`, `${VAR-default}` and `${VAR:-default}` are expanded in registry URLs and tokens, but not in the URL keys of `_auth`. A `${VAR}` which is unset or empty in a registry URL stops `update`, whether or not a package needs that registry, and in a token it leaves the token empty, with a warning. `pnpm-workspace.yaml` is a project file, as are the files its `include` delegates settings to and config dependencies, so any `${` in their `registry` or `registries` stops `update`. The user `.npmrc`, `auth.ini` and `PNPM_CONFIG_REGISTRY` are expanded the same way, but an unset variable in a registry URL, including `@scope:registry`, makes only that route invalid, with the warning set out in [Project files](#project-files).
 
 The project `.npmrc` is not trusted with your environment, whatever the pnpm version, see [Project files](#project-files). To supply a token instead, put it in `~/.npmrc` or `auth.ini`, set it in `config.yaml` `_auth` or `pnpm_config__auth`, set a `pnpm_config_//host/:_authToken` variable, or point `PNPM_CONFIG_NPMRC_AUTH_FILE` at the project `.npmrc`, which then counts as a user file and is expanded.
 
@@ -180,7 +180,6 @@ More pnpm rules:
 - A credential with no `//host/` prefix is sent only to the registry set by `registry=` in the same file, else `https://registry.npmjs.org/`, and a warning names that URL. When that `registry=` is invalid, it is not sent, with a warning.
 - A scoped key, `//host/:@acme:_authToken` or `//host/@acme/:_authToken`, or an `_auth` entry for `"@acme"`, is for the packages of `@acme`. For those packages it is tried before the general keys, in each directory of the registry URL up to the host root, with the port and then without it.
 - Entries for an `ecosystem` other than `npm` are skipped. `serverType: pnpr` entries are routed like npm.
-- `include:` in `pnpm-workspace.yaml` is not followed, so registries set in included files are not used. A warning says so.
 - Config pnpm itself rejects stops `update`, naming the file: both `registries` shapes mixed, a scope routed to two registries, an unknown field, a scope without `@`, credentials in a registry URL which is a `registries` key, or a malformed `_auth`. An error in `pnpm_config__auth` names the variable.
 
 ```text
@@ -287,7 +286,7 @@ registry=https://my-domain-123456789012.d.codeartifact.eu-west-1.amazonaws.com/n
 - `always-auth` in `.npmrc`, and `cafile`, `strict-ssl`, `proxy` and `https-proxy` in config files, and `NODE_EXTRA_CA_CERTS`
 - Per-package `.npmrc` files, Yarn classic's `.yarnrc`, and global and built-in npmrc files
 - `npm_config_@scope:registry` and `pnpm_config_@scope:registry` variables, and `npm_config_//host/:_authToken` variables outside pnpm
-- `.env`, `.env.yarn` and Bun `.env*` files, `YARN_RC_FILENAME`, `onConflict`, `unsafeHttpWhitelist`, Yarn plugin auth hooks and pnpm `include:`
+- `.env`, `.env.yarn` and Bun `.env*` files, `YARN_RC_FILENAME`, `onConflict`, `unsafeHttpWhitelist` and Yarn plugin auth hooks
 
 ### Secrets and untrusted repositories
 

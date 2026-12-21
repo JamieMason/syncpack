@@ -1472,3 +1472,143 @@ mod source_globs {
     );
   }
 }
+
+mod setting {
+  use super::*;
+
+  /// The path of the file and the value `setting` gives for `name`
+  fn setting(files: &[(&str, &str)], name: &str) -> Option<(PathBuf, yaml_serde::Value)> {
+    let disk = load_ok(files);
+    workspace(&disk)
+      .setting(name)
+      .map(|(file, value)| (file.filepath.clone(), value.clone()))
+  }
+
+  fn number(minutes: u64) -> yaml_serde::Value {
+    yaml_serde::Value::Number(minutes.into())
+  }
+
+  #[test]
+  fn the_root_owns_a_setting_when_there_is_no_include() {
+    assert_eq!(
+      setting(&[("pnpm-workspace.yaml", "minimumReleaseAge: 60\n")], "minimumReleaseAge"),
+      Some((path("pnpm-workspace.yaml"), number(60)))
+    );
+  }
+
+  #[test]
+  fn the_root_owns_a_setting_which_the_include_does_not_delegate() {
+    assert_eq!(
+      setting(
+        &[
+          ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [nodeLinker]\nminimumReleaseAge: 60\n"),
+          ("a.yaml", "nodeLinker: hoisted\n"),
+        ],
+        "minimumReleaseAge"
+      ),
+      Some((path("pnpm-workspace.yaml"), number(60)))
+    );
+  }
+
+  #[test]
+  fn an_included_file_owns_a_setting_it_is_delegated() {
+    assert_eq!(
+      setting(
+        &[
+          ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [minimumReleaseAge]\n"),
+          ("a.yaml", "minimumReleaseAge: 90\n"),
+        ],
+        "minimumReleaseAge"
+      ),
+      Some((path("a.yaml"), number(90)))
+    );
+  }
+
+  #[test]
+  fn an_included_file_delegated_everything_owns_the_settings_it_sets() {
+    assert_eq!(
+      setting(
+        &[
+          ("pnpm-workspace.yaml", "include:\n  ./a.yaml: '*'\n"),
+          ("a.yaml", "minimumReleaseAge: 90\n"),
+        ],
+        "minimumReleaseAge"
+      ),
+      Some((path("a.yaml"), number(90)))
+    );
+  }
+
+  #[test]
+  fn an_included_file_in_a_subfolder_owns_a_setting_it_is_delegated() {
+    assert_eq!(
+      setting(
+        &[
+          ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: [registry]\n"),
+          ("config/ws.yaml", "registry: https://sub.example/\n"),
+        ],
+        "registry"
+      ),
+      Some((
+        path("config/ws.yaml"),
+        yaml_serde::Value::String("https://sub.example/".to_string())
+      ))
+    );
+  }
+
+  #[test]
+  fn an_installed_config_dependency_owns_a_setting_it_is_delegated() {
+    assert_eq!(
+      setting(
+        &[
+          ("pnpm-workspace.yaml", POLICY_ROOT),
+          (POLICY_MANIFEST, r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#),
+          (POLICY_CONFIG, "minimumReleaseAge: 1440\n"),
+        ],
+        "minimumReleaseAge"
+      ),
+      Some((path(POLICY_CONFIG), number(1440)))
+    );
+  }
+
+  #[test]
+  fn a_config_dependency_which_is_not_installed_gives_no_setting() {
+    assert_eq!(setting(&[("pnpm-workspace.yaml", POLICY_ROOT)], "minimumReleaseAge"), None);
+  }
+
+  #[test]
+  fn a_null_setting_is_absent() {
+    assert_eq!(
+      setting(&[("pnpm-workspace.yaml", "minimumReleaseAge: null\n")], "minimumReleaseAge"),
+      None
+    );
+    assert_eq!(
+      setting(
+        &[
+          ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [minimumReleaseAge]\n"),
+          ("a.yaml", "minimumReleaseAge:\n"),
+        ],
+        "minimumReleaseAge"
+      ),
+      None
+    );
+  }
+
+  #[test]
+  fn an_owner_which_omits_the_setting_gives_none() {
+    assert_eq!(
+      setting(
+        &[
+          ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [minimumReleaseAge]\n"),
+          ("a.yaml", "# no settings\n"),
+        ],
+        "minimumReleaseAge"
+      ),
+      None
+    );
+  }
+
+  #[test]
+  fn a_setting_nobody_sets_is_absent() {
+    assert_eq!(setting(&[("pnpm-workspace.yaml", "packages: ['a']\n")], "registry"), None);
+  }
+}

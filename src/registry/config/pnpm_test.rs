@@ -90,7 +90,8 @@ impl Case {
       project_npmrc: file(PROJECT, &self.project),
       project_trusted: self.trusted,
       config_yaml: config.as_ref().map(|value| (CONFIG, value)),
-      workspace: workspace.as_ref().map(|value| (WORKSPACE, value)),
+      registries: setting(&workspace, "registries"),
+      registry: setting(&workspace, "registry"),
     };
     derive(&files, &Env::from_pairs("linux", self.vars.clone()))
   }
@@ -98,6 +99,15 @@ impl Case {
 
 fn file<'a>(source: &'a str, text: &'a str) -> Option<(&'a str, &'a str)> {
   (!text.is_empty()).then_some((source, text))
+}
+
+/// The workspace's value for `name`, from the one workspace file, as `PnpmWorkspace::setting` gives it
+fn setting<'a>(workspace: &'a Option<Value>, name: &str) -> Option<(&'a str, &'a Value)> {
+  workspace
+    .as_ref()
+    .and_then(|yaml| yaml.get(name))
+    .filter(|value| !value.is_null())
+    .map(|value| (WORKSPACE, value))
 }
 
 fn yaml(text: &str) -> Option<Value> {
@@ -397,12 +407,11 @@ fn registries_which_two_files_route_differently_are_not_refused() {
 }
 
 #[test]
-fn a_workspace_include_warns_once_that_included_files_are_not_read_and_does_not_stop() {
+fn a_workspace_include_gives_no_warning_and_does_not_stop() {
   let (config, warnings) = load(Case::default().workspace("include:\n  - extra.yaml\n  - more.yaml\nregistry: https://ws.example/\n"));
 
   assert_eq!(header(&config, "react"), at("https://ws.example/react", None));
-  assert_eq!(warnings.len(), 1, "{warnings:?}");
-  assert_eq!((warnings[0].source.as_str(), warnings[0].key.as_str()), (WORKSPACE, "include"));
+  assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 // {P}/crates/resolving-resolver-base/src/registries.rs#L12
