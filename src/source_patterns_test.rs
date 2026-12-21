@@ -308,3 +308,62 @@ mod source_mode {
     }
   }
 }
+
+/// Source patterns of a workspace whose `packages` setting lives in a file
+/// pulled in through pnpm-workspace.yaml `include`
+mod pnpm_include {
+  use {
+    super::get_source_patterns,
+    crate::{
+      disk::Disk,
+      test::{mock, mock_disk::MockDiskIo},
+    },
+    serde_json::json,
+  };
+
+  const DEFAULTS: [&str; 2] = ["/package.json", "packages/*/package.json"];
+
+  fn patterns(files: &[(&str, &str)]) -> Vec<String> {
+    let mut io = MockDiskIo::new();
+    for (path, contents) in files {
+      io.add_file(path, contents.to_string());
+    }
+    let disk = Disk::from_workspace(&io, io.root()).expect("the workspace loads");
+    get_source_patterns(&mock::config_from_mock(json!({})), &disk)
+  }
+
+  #[test]
+  fn packages_of_an_included_file_in_a_subfolder_are_rebased_to_the_root() {
+    assert_eq!(
+      patterns(&[
+        ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: [packages]\n"),
+        ("config/ws.yaml", "packages:\n  - 'libs/*'\n  - '!../packages/skip'\n"),
+      ]),
+      ["config/libs/*/package.json", "!packages/skip/package.json", "/package.json"]
+    );
+  }
+
+  #[test]
+  fn an_owner_without_packages_falls_back_to_the_defaults() {
+    assert_eq!(
+      patterns(&[
+        ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: [packages]\n"),
+        ("config/ws.yaml", "# no packages here\n"),
+      ]),
+      DEFAULTS
+    );
+  }
+
+  #[test]
+  fn an_owner_with_empty_packages_reads_only_the_root_package() {
+    let root_only = patterns(&[("pnpm-workspace.yaml", "packages: []\n")]);
+    assert_eq!(root_only, ["/package.json"]);
+    assert_eq!(
+      patterns(&[
+        ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: [packages]\n"),
+        ("config/ws.yaml", "packages: []\n"),
+      ]),
+      root_only
+    );
+  }
+}

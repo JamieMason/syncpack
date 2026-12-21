@@ -19,6 +19,10 @@ use {
 #[path = "disk/pnpm_workspace_test.rs"]
 mod pnpm_workspace_test;
 
+/// Re-anchoring globs and paths from an included file to the workspace root
+#[path = "disk/pnpm_workspace/rebase_test.rs"]
+mod rebase_test;
+
 fn legacy() -> CatalogName {
   CatalogName::Named("legacy".to_string())
 }

@@ -91,14 +91,7 @@ fn get_npm_and_yarn_patterns(disk: &Disk) -> Option<Vec<String>> {
 
 /// Look for source patterns in the `pnpm-workspace.yaml` file
 fn get_pnpm_patterns(disk: &Disk) -> Option<Vec<String>> {
-  disk
-    .pnpm_workspace
-    .as_ref()?
-    .root()
-    .contents
-    .get("packages")
-    .and_then(|v| v.as_sequence())
-    .map(|seq| seq.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+  disk.pnpm_workspace.as_ref()?.source_globs()
 }
 
 /// Look for source patterns in the `lerna.json` file

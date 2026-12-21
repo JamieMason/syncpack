@@ -1354,3 +1354,94 @@ mod overrides_owner {
     assert!(matches!(error, PnpmWorkspaceError::SettingNotDelegated { .. }), "{error:?}");
   }
 }
+
+mod packages_owner {
+  use super::*;
+
+  fn packages_owner(files: &[(&str, &str)]) -> PnpmFileId {
+    workspace(&load_ok(files)).packages_owner()
+  }
+
+  #[test]
+  fn an_included_file_owns_packages_when_it_is_delegated_them_or_everything() {
+    assert_eq!(
+      packages_owner(&[
+        ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: [packages]\n"),
+        ("config/ws.yaml", "packages:\n  - 'libs/*'\n"),
+      ]),
+      PnpmFileId::Local(0)
+    );
+    assert_eq!(
+      packages_owner(&[
+        ("pnpm-workspace.yaml", "include:\n  ./a.yaml: [nodeLinker]\n  ./ws.yaml: '*'\n"),
+        ("a.yaml", "nodeLinker: hoisted\n"),
+        ("ws.yaml", "packages:\n  - 'libs/*'\n"),
+      ]),
+      PnpmFileId::Local(1)
+    );
+  }
+}
+
+mod source_globs {
+  use super::*;
+
+  fn source_globs(files: &[(&str, &str)]) -> Option<Vec<String>> {
+    workspace(&load_ok(files)).source_globs()
+  }
+
+  fn strings(globs: &[&str]) -> Option<Vec<String>> {
+    Some(globs.iter().map(|glob| glob.to_string()).collect())
+  }
+
+  #[test]
+  fn the_root_packages_are_read_when_there_is_no_include() {
+    assert_eq!(
+      source_globs(&[("pnpm-workspace.yaml", "packages:\n  - 'libs/*'\n  - '!libs/skip'\n")]),
+      strings(&["libs/*", "!libs/skip"])
+    );
+  }
+
+  #[test]
+  fn packages_of_a_file_beside_the_root_are_unchanged() {
+    assert_eq!(
+      source_globs(&[
+        ("pnpm-workspace.yaml", "include:\n  ./ws.yaml: [packages]\n"),
+        ("ws.yaml", "packages:\n  - 'libs/*'\n"),
+      ]),
+      strings(&["libs/*"])
+    );
+  }
+
+  #[test]
+  fn packages_of_a_file_in_a_subfolder_are_rebased_to_the_root() {
+    assert_eq!(
+      source_globs(&[
+        ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: [packages]\n"),
+        ("config/ws.yaml", "packages:\n  - 'libs/*'\n  - '!../packages/skip'\n"),
+      ]),
+      strings(&["config/libs/*", "!packages/skip"])
+    );
+  }
+
+  #[test]
+  fn an_absolute_glob_is_kept_as_written() {
+    assert_eq!(
+      source_globs(&[
+        ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: '*'\n"),
+        ("config/ws.yaml", "packages:\n  - '/abs/libs/*'\n  - 'libs/*'\n"),
+      ]),
+      strings(&["/abs/libs/*", "config/libs/*"])
+    );
+  }
+
+  #[test]
+  fn an_owner_without_packages_has_no_globs() {
+    assert_eq!(
+      source_globs(&[
+        ("pnpm-workspace.yaml", "include:\n  ./config/ws.yaml: [packages]\n"),
+        ("config/ws.yaml", "# no packages here\n"),
+      ]),
+      None
+    );
+  }
+}
