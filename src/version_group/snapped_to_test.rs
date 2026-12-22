@@ -1410,3 +1410,36 @@ mod severity {
       .await;
   }
 }
+
+#[tokio::test]
+async fn earlier_packages_in_snap_to_take_precedence_over_later_ones() {
+  // "aaa" is read before "zzz", and is only the fallback
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "aaa", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "3.0.0"}}),
+      json!({"name": "zzz", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+    ])
+    .with_version_group(json!({
+      "dependencies": ["foo"],
+      "snapTo": ["zzz", "aaa"]
+    }))
+    .run()
+    .await;
+  let foo_in = |package: &str| {
+    let id = format!("foo in /dependencies of {package}");
+    let instance = ctx.instances.iter().find(|instance| instance.id == id).unwrap();
+    let expected = instance.expected_specifier.borrow();
+    (
+      instance.state.borrow().clone(),
+      expected.as_ref().map(|specifier| specifier.get_raw().to_string()),
+    )
+  };
+  let move_to_first_choice = (InstanceState::fixable(DiffersToSnapTarget), Some("2.0.0".to_string()));
+  assert_eq!(
+    foo_in("zzz"),
+    (InstanceState::valid(IsIdenticalToSnapTarget), Some("2.0.0".to_string()))
+  );
+  assert_eq!(foo_in("aaa"), move_to_first_choice);
+  assert_eq!(foo_in("follower"), move_to_first_choice);
+}
