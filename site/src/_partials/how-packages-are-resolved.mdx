@@ -2,7 +2,7 @@ Syncpack will look in the following places for [glob](HREF_GLOB) patterns matchi
 
 1. If `--source` CLI options are provided, use those.
 1. If [`source`](CONFIG_SOURCE) is defined in configuration, use that.
-1. If the project uses [pnpm](HREF_PNPM), read `packages` from `./pnpm-workspace.yaml`. Otherwise read `workspaces` from `./package.json`, as [npm](HREF_NPM_WORKSPACES), [Yarn](HREF_YARN_WORKSPACES) and Bun do.
+1. If the project uses [pnpm](HREF_PNPM), read `packages` from `./pnpm-workspace.yaml`, or from the file its `include` delegates `packages` to. Otherwise read `workspaces` from `./package.json`, as [npm](HREF_NPM_WORKSPACES), [Yarn](HREF_YARN_WORKSPACES) and Bun do.
 1. If using [Lerna](HREF_LERNA), read `packages` from `./lerna.json`.
 1. Default to `'package.json'` and `'packages/*/package.json'`.
 
@@ -17,6 +17,8 @@ Patterns are matched as [node-glob](HREF_GLOB) matches them, which is how npm, Y
 - Unlike node-glob, a leading `/` means the root of the project, not of the disk.
 
 A leading `./` and a trailing `/` are ignored. Syncpack warns about a pattern which matches no package.json, and about a directory matched by a pattern ending in `/*` which has none. If not one pattern matches, syncpack exits with an error.
+
+Globs in an included pnpm file in another folder are read from the workspace root, as pnpm does: `libs/*` in `config/ws.yaml` is `config/libs/*`, and `!../packages/skip` is `!packages/skip`. If the file which owns `packages` does not define it, the defaults in the last step apply.
 
 Paths ignored by `.gitignore` are always skipped, even when a pattern matches them, as are `node_modules` and `.git`. Un-ignore a generated workspace package if syncpack should process it.
 

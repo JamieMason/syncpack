@@ -253,6 +253,8 @@ trustedDependencies:
 }
 ```
 
+When `pnpm-workspace.yaml` uses `include`, the custom type reads the file which owns the first segment of its `path`, or the owner of the catalog for `/catalogs/<name>`. A setting no file owns is read from `pnpm-workspace.yaml`. If a config dependency owns the setting, syncpack warns when it loads the rcfile, never writes to it and finds no instances, so a version group rule on that type does nothing. See [Included pnpm Files](REF_DEPENDENCY_TYPES#included-pnpm-files).
+
 ### \[name\].source <Badge text="Optional" variant="note" />
 
 Which file the custom type reads from. One of `"PackageJson"` (the default) or `"PnpmWorkspace"`.

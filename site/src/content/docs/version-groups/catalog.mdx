@@ -17,6 +17,8 @@ Use this group when you want a single source of truth for a dependency's version
 
 When no catalog yet exists and the project uses pnpm or Bun, Syncpack creates the implicit `default` catalog at fix time, as `catalog`. When `catalogs.default` already exists, entries are added to it instead. The default catalog is `catalog` or `catalogs.default`; defining both is an error. In a Yarn project it adds entries to the top-level `catalog` in `.yarnrc.yml`, creating the file if needed, but only when the project is known to use Yarn 4.10.0 or later: the root package.json `packageManager` is `yarn@4.10.0` or later (not a prerelease), or `.yarnrc.yml` already has a `catalog` or `catalogs` key. For npm, Yarn classic, Yarn before 4.10, or unknown package managers there is no catalog system to write to and instances are flagged as [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE).
 
+When `pnpm-workspace.yaml` uses `include`, each catalog is read from and written to the file which owns it, and a catalog nobody owns goes in `pnpm-workspace.yaml`. A catalog which a config dependency owns is left out, with a warning: `catalog:` users of it are [IsConfigDependencyCatalog](STATUS_IS_CONFIG_DEPENDENCY_CATALOG), and an entry which would be added to it is [CatalogOwnedByConfigDependency](STATUS_CATALOG_OWNED_BY_CONFIG_DEPENDENCY). See [Included pnpm Files](REF_DEPENDENCY_TYPES#included-pnpm-files).
+
 ## Configuration
 
 ### policy <Badge text="Required" variant="danger" />
