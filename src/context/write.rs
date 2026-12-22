@@ -6,7 +6,10 @@ use {
   super::Context,
   crate::{
     catalog_name::CatalogName,
-    disk::{PnpmFileId, copy_expected_specifier_json, copy_expected_specifier_yaml, remove_instance_json, remove_instance_yaml},
+    disk::{
+      PnpmFileId, PnpmWorkspace, copy_expected_specifier_json, copy_expected_specifier_yaml, remove_instance_json, remove_instance_yaml,
+      write_specifier_yaml,
+    },
     instance::{Instance, InstanceIdx},
     source::Source,
     specifier::Specifier,
@@ -30,8 +33,11 @@ impl Context {
     match self.file_of(instance) {
       FileOf::PackageJson(file_idx) => copy_expected_specifier_json(&mut self.disk.package_json_files[file_idx], instance),
       FileOf::PnpmWorkspace(id) => {
-        if let Some(yaml) = self.disk.pnpm_workspace.as_mut().and_then(|workspace| workspace.file_mut(id)) {
-          copy_expected_specifier_yaml(yaml, instance);
+        if let Some(workspace) = self.disk.pnpm_workspace.as_mut()
+          && let Some(written) = expected_as_written(workspace, id, instance)
+          && let Some(yaml) = workspace.file_mut(id)
+        {
+          write_specifier_yaml(yaml, instance, &written);
         }
       }
       FileOf::YarnRc => {
@@ -76,4 +82,17 @@ impl Context {
       Source::YarnRc => FileOf::YarnRc,
     }
   }
+}
+
+/// The expected specifier of an instance read from a pnpm file, written as
+/// that file writes paths. `None` when there is none, or when the instance
+/// already reads as it from the workspace root.
+fn expected_as_written(workspace: &PnpmWorkspace, id: PnpmFileId, instance: &Instance) -> Option<Rc<Specifier>> {
+  let section = instance.descriptor.dependency_type.section();
+  instance
+    .expected_specifier
+    .borrow()
+    .clone()
+    .filter(|expected| !(instance.descriptor.in_root_terms && instance.already_equals(expected)))
+    .map(|expected| Specifier::new(&workspace.specifier_as_written(id, &section, expected.get_raw())))
 }

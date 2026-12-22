@@ -13,7 +13,7 @@ use {
   crate::{
     catalog_strategy::CatalogStrategy,
     dependency::{DependencyType, Strategy},
-    disk::{Disk, PnpmFileId, PnpmWorkspace, YarnFlavour, json_view, package_map_pointer, yarn_catalogs_view},
+    disk::{Disk, PnpmFileId, PnpmWorkspace, YarnFlavour, package_map_pointer, reads_in_root_terms, yarn_catalogs_view},
     instance::{Exemption, InstanceDescriptor, Name},
     npm_override_key::{NpmOverride, visit_overrides},
     parallel::{chunk_size, par_map},
@@ -53,7 +53,10 @@ impl Sources {
     // ONE yaml→json conversion per file per call, owned, borrowed by every read of it
     let yaml_json = YamlJson {
       pnpm_files: disk.pnpm_workspace.as_ref().map_or(vec![], |workspace| {
-        workspace.files().map(|(id, file)| (id, json_view(file))).collect()
+        workspace
+          .files()
+          .filter_map(|(id, _)| workspace.view_in_root_terms(id).map(|view| (id, view)))
+          .collect()
       }),
       // Already read once when the disk was loaded, so it cannot fail here
       yarnrc: disk.yarnrc.as_ref().and_then(|file| yarn_catalogs_view(file).ok()),
@@ -61,7 +64,8 @@ impl Sources {
     let dep_types = at_real_locations(dep_types, disk);
     let reads = self.dependency_reads(disk, &dep_types, &yaml_json);
     let found = find_on_threads(&reads, disk.yarn_flavour);
-    let read = share_names_and_specifiers(&found, &dep_types, &self.local_package_names());
+    let mut read = share_names_and_specifiers(&found, &dep_types, &self.local_package_names());
+    self.mark_those_read_in_root_terms(disk, &mut read.descriptors);
     InstancesRead {
       config_dependency_catalog_users: config_dependency_catalog_users(disk, &read.descriptors),
       ..read
@@ -189,6 +193,26 @@ impl Sources {
       contents: yaml,
       source_idx: SourceIdx(yaml_idx),
     })
+  }
+
+  /// Flag each of `descriptors` whose paths were read from the workspace root
+  fn mark_those_read_in_root_terms(&self, disk: &Disk, descriptors: &mut [InstanceDescriptor]) {
+    if let Some(workspace) = &disk.pnpm_workspace {
+      for descriptor in descriptors.iter_mut() {
+        let section = descriptor.dependency_type.section();
+        match &self.all[descriptor.source_idx.0] {
+          Source::PnpmYaml { .. } => descriptor.in_root_terms = reads_in_root_terms(&section),
+          Source::Package { file_idx, .. } => {
+            descriptor.from_root = disk.package_json_files[*file_idx]
+              .filepath
+              .parent()
+              .and_then(|dir| workspace.specifier_from_dir(dir, &section, descriptor.specifier.get_raw()))
+              .map(String::into_boxed_str);
+          }
+          Source::YarnRc => {}
+        }
+      }
+    }
   }
 
   /// The slot in `all` of the pnpm file `file`
@@ -552,6 +576,8 @@ fn share_names_and_specifiers(
         name: name.clone(),
         source_idx: read.source_idx,
         specifier: Rc::clone(&specifiers[specifier_positions[dependency.specifier as usize]]),
+        in_root_terms: false,
+        from_root: None,
       });
       out.name_positions.push(name_position);
     }

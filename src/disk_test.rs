@@ -1139,6 +1139,8 @@ mod disk_ops {
       write_pointer: None,
       source_idx: SourceIdx(0),
       specifier: Specifier::new("0.0.0"), // ignored — overridden by mark_fixable below
+      in_root_terms: false,
+      from_root: None,
     };
     let instance = Instance::new(descriptor, "test-pkg", None, None);
     instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, &specifier);

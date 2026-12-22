@@ -6526,3 +6526,45 @@ async fn an_alias_stays_reported_once_a_git_url_allows_any_tagged_version() {
   assert!(after[0].starts_with("a npm:bar@1.0.0 AliasPackageMismatch"), "{after:?}");
   assert!(after[1].starts_with("b github:a/foo#semver:* "), "{after:?}");
 }
+
+/// A path in a pnpm file is where it points to, and one in a package.json is
+/// read from that file's folder when the two are compared.
+mod paths_shared_with_a_pnpm_file {
+  use super::*;
+  use crate::test::after_fix::before_and_after_fix;
+
+  async fn found(workspace: &str, override_file: Option<&str>, manifest: &str, specifier: &str) -> Vec<String> {
+    let new = || {
+      let builder = TestBuilder::new().with_pnpm_catalogs(workspace).with_manifest_at(
+        manifest,
+        json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": specifier}}),
+      );
+      match override_file {
+        Some(contents) => builder.with_text_file("config/ov.yaml", contents),
+        None => builder,
+      }
+    };
+    before_and_after_fix(new).await[0].clone()
+  }
+
+  const INCLUDED: &str = "packages: ['packages/*']\ninclude:\n  ./config/ov.yaml: [overrides]\n";
+
+  fn statuses(rows: Vec<String>) -> Vec<String> {
+    rows.iter().map(|row| row.split(' ').nth(2).unwrap().to_string()).collect()
+  }
+
+  #[tokio::test]
+  async fn a_root_override_and_the_root_package_json_may_spell_a_folder_two_ways() {
+    let rows = found("overrides:\n  foo: link:vendor/x\n", None, "package.json", "link:./vendor/x").await;
+    assert_eq!(statuses(rows), ["IsNonSemverButIdentical", "IsNonSemverButIdentical"]);
+  }
+
+  #[tokio::test]
+  async fn a_package_json_in_another_folder_points_from_that_folder() {
+    let ov = "overrides:\n  foo: link:../vendor/x\n";
+    let rows = found(INCLUDED, Some(ov), "packages/a/package.json", "link:./vendor/x").await;
+    assert_eq!(statuses(rows), ["NonSemverMismatch", "NonSemverMismatch"]);
+    let rows = found(INCLUDED, Some(ov), "packages/a/package.json", "link:../../vendor/x").await;
+    assert_eq!(statuses(rows), ["IsNonSemverButIdentical", "IsNonSemverButIdentical"]);
+  }
+}

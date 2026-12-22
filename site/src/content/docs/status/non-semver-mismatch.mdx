@@ -13,6 +13,8 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 - ✘ The specifiers are not all identical
 - ? We can't know what's right or what isn't
 
+A path in a catalog or override of a pnpm file, root or included, is compared by the folder it points to, so `link:vendor/x` in the root `pnpm-workspace.yaml` does not mismatch `link:./vendor/x` in the root `package.json`. A `package.json` path beside it is read from that file's folder. Paths which are only in `package.json` files are compared as written.
+
 ## Severity
 
 <SeverityUnfixable />

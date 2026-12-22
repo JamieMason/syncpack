@@ -1,7 +1,7 @@
 use {
   crate::{
     catalog_name::CatalogName,
-    disk::{Disk, DiskIoError, DiskLoadError, PnpmFileId, PnpmWorkspace, PnpmWorkspaceError},
+    disk::{Disk, DiskIoError, DiskLoadError, PnpmFileId, PnpmWorkspace, PnpmWorkspaceError, reads_in_root_terms},
     errors::SyncpackError,
     test::{builder::TestBuilder, mock_disk::MockDiskIo},
   },
@@ -1800,5 +1800,80 @@ mod setting {
   #[test]
   fn a_setting_nobody_sets_is_absent() {
     assert_eq!(setting(&[("pnpm-workspace.yaml", "packages: ['a']\n")], "registry"), None);
+  }
+}
+
+/// Paths in a file included from another directory are read from the root of
+/// the workspace and written back relative to the file.
+mod rebased_paths {
+  use super::*;
+
+  const FILES: &[(&str, &str)] = &[
+    (
+      "pnpm-workspace.yaml",
+      "include:\n  ./config/ov.yaml: [overrides]\n  ./cat.yaml: [catalog]\ncatalogs:\n  shared:\n    r: link:./vendor/r\n",
+    ),
+    ("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n"),
+    ("cat.yaml", "catalog:\n  y: link:./vendor/y\n"),
+  ];
+
+  fn view(id: PnpmFileId) -> serde_json::Value {
+    workspace(&load_ok(FILES)).view_in_root_terms(id).expect("the file is loaded")
+  }
+
+  #[test]
+  fn a_file_in_another_directory_is_viewed_from_the_root() {
+    assert_eq!(view(PnpmFileId::Local(0)), json!({"overrides": {"x": "link:vendor/x"}}));
+  }
+
+  #[test]
+  fn the_root_and_a_file_in_the_root_directory_are_viewed_as_written() {
+    assert_eq!(view(PnpmFileId::Local(1)), json!({"catalog": {"y": "link:./vendor/y"}}));
+    assert_eq!(view(PnpmFileId::Root)["catalogs"]["shared"]["r"], "link:./vendor/r");
+  }
+
+  #[test]
+  fn a_config_dependency_is_viewed_as_written() {
+    let disk = load_ok(&[
+      ("pnpm-workspace.yaml", POLICY_ROOT),
+      (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+      (POLICY_CONFIG, "catalogs:\n  shared:\n    r: link:../vendor/r\n"),
+    ]);
+    let view = workspace(&disk)
+      .view_in_root_terms(PnpmFileId::ConfigDep(0))
+      .expect("the config entry is loaded");
+    assert_eq!(view["catalogs"]["shared"]["r"], "link:../vendor/r");
+  }
+
+  #[test]
+  fn a_specifier_is_written_as_the_file_it_goes_in_reads_it() {
+    let disk = load_ok(FILES);
+    let workspace = workspace(&disk);
+    for (id, section, specifier, expected) in [
+      (PnpmFileId::Local(0), "overrides", "link:vendor/x", "link:../vendor/x"),
+      (PnpmFileId::Local(0), "overrides", "workspace:./p", "workspace:../p"),
+      (PnpmFileId::Local(0), "overrides", "^1.0.0", "^1.0.0"),
+      (PnpmFileId::Local(0), "catalog", "workspace:./p", "workspace:./p"),
+      (PnpmFileId::Local(1), "catalog", "link:./vendor/y", "link:./vendor/y"),
+      (PnpmFileId::Root, "catalogs", "link:vendor/r", "link:vendor/r"),
+    ] {
+      assert_eq!(
+        workspace.specifier_as_written(id, section, specifier),
+        expected,
+        "{id:?} {section} {specifier}"
+      );
+    }
+  }
+}
+
+mod sections_read_in_root_terms {
+  use super::*;
+
+  #[test]
+  fn catalogs_and_overrides_of_any_pnpm_file_are_read_in_root_terms() {
+    for section in ["catalog", "catalogs", "overrides"] {
+      assert!(reads_in_root_terms(section), "{section}");
+    }
+    assert!(!reads_in_root_terms("peerDependencyRules"));
   }
 }

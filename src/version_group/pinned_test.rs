@@ -840,3 +840,38 @@ async fn a_pin_to_a_catalog_leaves_the_catalog_itself_alone() {
     ]
   );
 }
+
+mod path_pins {
+  use super::*;
+
+  /// A pin is compared as written against a file in the root of the project,
+  /// whose paths are not re-anchored.
+  #[tokio::test]
+  async fn a_pin_is_compared_as_written_with_a_specifier_in_the_root_of_the_project() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![json!({"name": "package-a", "dependencies": {"x": "link:vendor/x"}})])
+      .with_version_group(json!({"dependencies": ["x"], "pinVersion": "link:./vendor/x"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::suspect(InvalidLocalVersion),
+        dependency_name: "package-a",
+        id: "package-a in /version of package-a",
+        actual: "",
+        expected: Some(""),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(DiffersToPin),
+        dependency_name: "x",
+        id: "x in /dependencies of package-a",
+        actual: "link:vendor/x",
+        expected: Some("link:./vendor/x"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+}

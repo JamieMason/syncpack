@@ -1265,3 +1265,163 @@ mod custom_types_by_owner {
     assert_eq!(rows, []);
   }
 }
+
+/// A path specifier in a file included from another directory is read as pnpm
+/// reads it, from the workspace root.
+mod rebased_specifiers {
+  use {crate::test::builder::TestBuilder, serde_json::json};
+
+  async fn read_from(root: &str, files: &[(&str, &str)], config: serde_json::Value) -> crate::context::Context {
+    let mut builder = TestBuilder::new()
+      .with_pnpm_catalogs(root)
+      .with_config(config)
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})]);
+    for (path, contents) in files {
+      builder = builder.with_text_file(path, contents);
+    }
+    builder.run().await
+  }
+
+  /// (key, specifier) of each instance whose id ends with ` in {block}`, sorted
+  fn specifiers(ctx: &crate::context::Context, block: &str) -> Vec<(String, String)> {
+    let suffix = format!(" in {block}");
+    let mut rows: Vec<_> = ctx
+      .instances
+      .iter()
+      .filter(|instance| instance.id.ends_with(&suffix))
+      .map(|instance| {
+        (
+          instance.descriptor.key.to_string(),
+          instance.descriptor.specifier.get_raw().to_string(),
+        )
+      })
+      .collect();
+    rows.sort();
+    rows
+  }
+
+  fn row(key: &str, specifier: &str) -> (String, String) {
+    (key.to_string(), specifier.to_string())
+  }
+
+  #[tokio::test]
+  async fn override_paths_in_a_subfolder_file_are_read_relative_to_the_root() {
+    let ctx = read_from(
+      "include:\n  ./config/ov.yaml: [overrides]\n",
+      &[(
+        "config/ov.yaml",
+        "overrides:\n  a: file:../vendor/a\n  b: link:./b\n  c: ../c\n  d: workspace:../d\n  e: ^1.0.0\n  f: workspace:^\n  g: $g\n  h: \"catalog:\"\n",
+      )],
+      json!({}),
+    )
+    .await;
+    assert_eq!(
+      specifiers(&ctx, "/overrides of config/ov.yaml"),
+      [
+        row("a", "file:vendor/a"),
+        row("b", "link:config/b"),
+        row("c", "./c"),
+        row("d", "workspace:./d"),
+        row("e", "^1.0.0"),
+        row("f", "workspace:^"),
+        row("g", "$g"),
+        row("h", "catalog:"),
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn nested_override_rules_are_read_relative_to_the_root() {
+    let ctx = read_from(
+      "include:\n  ./config/ov.yaml: [overrides]\n",
+      &[(
+        "config/ov.yaml",
+        "overrides:\n  rules:\n    a: link:../vendor/a\n  unused: ignore\n",
+      )],
+      json!({}),
+    )
+    .await;
+    assert_eq!(specifiers(&ctx, "/overrides/rules of config/ov.yaml"), [row("a", "link:vendor/a")]);
+  }
+
+  #[tokio::test]
+  async fn catalog_paths_in_a_subfolder_file_are_read_relative_to_the_root() {
+    let ctx = read_from(
+      "include:\n  ./config/cat.yaml: [catalog, catalogs.shared]\n",
+      &[(
+        "config/cat.yaml",
+        "catalog:\n  a: link:../vendor/a\ncatalogs:\n  shared:\n    b: file:../vendor/b\n    c: workspace:../c\n    d: ^1.0.0\n",
+      )],
+      json!({}),
+    )
+    .await;
+    assert_eq!(specifiers(&ctx, "/catalog of config/cat.yaml"), [row("a", "link:vendor/a")]);
+    assert_eq!(
+      specifiers(&ctx, "/catalogs/shared of config/cat.yaml"),
+      [row("b", "file:vendor/b"), row("c", "workspace:../c"), row("d", "^1.0.0")]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_custom_type_under_overrides_reads_the_specifier_relative_to_the_root() {
+    let ctx = read_from(
+      "include:\n  ./config/ov.yaml: [overrides]\n",
+      &[("config/ov.yaml", "overrides:\n  a: link:../vendor/a\n")],
+      json!({"customTypes": {"trusted": {"strategy": "versionsByName", "path": "overrides", "source": "PnpmWorkspace"}}}),
+    )
+    .await;
+    let mut rows: Vec<_> = ctx
+      .instances
+      .iter()
+      .filter(|instance| instance.descriptor.dependency_type.name == "trusted")
+      .map(|instance| instance.descriptor.specifier.get_raw().to_string())
+      .collect();
+    rows.sort();
+    assert_eq!(rows, ["link:vendor/a"]);
+  }
+
+  /// (id, in_root_terms) of each instance whose id ends with ` of {file}`
+  fn flags(ctx: &crate::context::Context, file: &str) -> Vec<(String, bool)> {
+    let suffix = format!(" of {file}");
+    let mut rows: Vec<_> = ctx
+      .instances
+      .iter()
+      .filter(|instance| instance.id.ends_with(&suffix))
+      .map(|instance| (instance.id.clone(), instance.descriptor.in_root_terms))
+      .collect();
+    rows.sort();
+    rows
+  }
+
+  #[tokio::test]
+  async fn only_the_catalogs_and_overrides_of_pnpm_files_are_in_root_terms() {
+    let ctx = read_from(
+      "include:\n  ./config/ov.yaml: [overrides]\n  ./config/c.yaml: [peerDependencyRules]\ncatalog:\n  r: link:./vendor/r\n",
+      &[
+        ("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n"),
+        (
+          "config/c.yaml",
+          "peerDependencyRules:\n  allowedVersions:\n    x: link:./vendor/x\n",
+        ),
+      ],
+      json!({"customTypes": {"peer": {
+        "strategy": "versionsByName",
+        "path": "peerDependencyRules.allowedVersions",
+        "source": "PnpmWorkspace"
+      }}}),
+    )
+    .await;
+    assert_eq!(
+      flags(&ctx, "config/ov.yaml"),
+      [("x in /overrides of config/ov.yaml".to_string(), true)]
+    );
+    assert_eq!(
+      flags(&ctx, "config/c.yaml"),
+      [("x in /peerDependencyRules/allowedVersions of config/c.yaml".to_string(), false)]
+    );
+    assert_eq!(
+      flags(&ctx, "pnpm-workspace.yaml"),
+      [("r in /catalog of pnpm-workspace.yaml".to_string(), true)]
+    );
+  }
+}
