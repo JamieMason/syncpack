@@ -27,6 +27,8 @@ Catalog dependency types are added automatically when syncpack detects [pnpm cat
 | `yarnCatalog`        | root `.yarnrc.yml` `catalog`                          | the Yarn top-level catalog has entries |
 | `yarnCatalog:<name>` | root `.yarnrc.yml` `catalogs.<name>`                  | one per named Yarn catalog             |
 
+The `pnpmCatalog` types are read from the file which owns each catalog, which is not always `pnpm-workspace.yaml` when it uses `include`. See [Included pnpm Files](#included-pnpm-files).
+
 Bun also recognises `workspaces.catalog` and `workspaces.catalogs.<name>`. These names work everywhere a dependency type is accepted.
 
 In a Yarn project (detected from `yarn.lock`), syncpack reads the root `.yarnrc.yml` only, not parent or home rc files or `YARN_RC_FILENAME`. Versions are read as written, so `react: 18` is `18`. YAML aliases are resolved, as Yarn resolves them.
@@ -42,6 +44,45 @@ syncpack lint --dependency-types pnpmCatalog
 syncpack list --dependency-types 'pnpmCatalog:react18'
 syncpack list --dependency-types yarnCatalog
 ```
+
+## Included pnpm Files
+
+pnpm 12.15 and later let `include` in `pnpm-workspace.yaml` delegate settings to other YAML files and to [config dependencies](https://pnpm.io/config-dependencies). syncpack always follows `include`, whatever the pnpm version. It reads each setting from the file which owns it and writes changes back to that file. A setting no file owns belongs to `pnpm-workspace.yaml`. A file delegated `'*'` owns every setting it defines. syncpack never edits `include`.
+
+This applies to `pnpmCatalog`, `pnpmCatalog:<name>` and `pnpmOverrides`, to `packages` ([how packages are resolved](CONFIG_SOURCE)), to [`minimumReleaseAge`](CONFIG_MINIMUM_RELEASE_AGE), [`minimumReleaseAgeExclude`](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) and the registry settings [`update`](COMMAND_UPDATE#registries) reads, and to a [custom type](CONFIG_CUSTOM_TYPES#reading-from-pnpm-workspaceyaml) which reads `pnpm-workspace.yaml`. In JSON output, `package` names the owning file by its path from the workspace root.
+
+pnpm 12 also accepts `catalog` as `{ entries: {...} }` and `overrides` as `{ rules: {...} }`. Both forms are read and written in every pnpm file, and `property` in [`json`](COMMAND_JSON) output shows the real location, such as `["catalog", "entries"]`. Removing the last entry leaves `entries: {}` or `rules: {}`.
+
+Paths in the catalogs and overrides of an included file in another folder, such as `link:`, `file:`, `./` and `../` (and `workspace:` in overrides only), are read from the workspace root, as pnpm reads them. `link:../vendor/x` in `config/ov.yaml` is shown as `link:vendor/x`. A bare path keeps or gains `./`, so `../vendor/w` in `config/ov.yaml` is shown as `./vendor/w`. Values are written back relative to `config/ov.yaml`. Paths are compared in this root form in every version group, so [NonSemverMismatch](STATUS_NON_SEMVER_MISMATCH) does not report two paths which name the same folder.
+
+### Config dependencies
+
+A config dependency is an npm package which `include` delegates settings to, installed in `node_modules/.pnpm-config/<name>`. syncpack reads its plain settings, such as `minimumReleaseAge` and `registry`, and never writes to it.
+
+Catalogs and overrides which a config dependency owns are left out. Each config dependency which owns them is named in a warning:
+
+```text
+! pnpm-workspace.yaml: include delegates catalogs to the config dependency @acme/policy; syncpack does not check or write them, and leaves out every dependency which uses one with catalog:
+```
+
+- A dependency which uses `catalog:` on such a catalog is [IsConfigDependencyCatalog](STATUS_IS_CONFIG_DEPENDENCY_CATALOG)
+- A [catalog](VERSION_GROUP_CATALOG) group which would add an entry to such a catalog reports [CatalogOwnedByConfigDependency](STATUS_CATALOG_OWNED_BY_CONFIG_DEPENDENCY)
+- A [snapped to](VERSION_GROUP_SNAPPED_TO) group whose target uses such a catalog reports [SnapTargetUsesConfigDependencyCatalog](STATUS_SNAP_TARGET_USES_CONFIG_DEPENDENCY_CATALOG)
+
+A custom type whose `path` is under a plain setting a config dependency owns, such as `allowedDeprecatedVersions`, also gets a warning and finds no instances.
+
+### Errors
+
+A problem with `include` stops every command with the code pnpm fails with, and a message naming the setting or file. syncpack never quotes the content of a file.
+
+| Code                                          | When                                                                                                                                                                                  |
+| :-------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ERR_PNPM_INVALID_WORKSPACE_INCLUDE`          | `include` is not a mapping of sources to a list of settings or `'*'`, a source is not a path starting `./` or `../` or a name declared in `configDependencies`, an included file cannot be read, is not a file or a mapping, or has its own `include`. Also any other invalid `include`, such as `'*'` for a config dependency, a setting a config dependency may not own, a repeated or invalid selector, two sources naming the same file, or `pnpm-workspace.yaml` as a source |
+| `ERR_PNPM_INVALID_CONFIG_DEPENDENCY_ENTRY`    | a config dependency's `package.json` cannot be read, does not declare `pnpm.config`, or names an invalid entry                                                                         |
+| `ERR_PNPM_CONFIG_DEPENDENCY_SETTINGS_UNAVAILABLE` | a config dependency is listed by `include` but not installed. Run `pnpm install`                                                                                                  |
+| `ERR_PNPM_DUPLICATE_SETTING`                  | two files own the same setting, by delegation or by defining it, including `catalog` in one file and `catalogs.default` in another                                                                                                                                             |
+| `ERR_PNPM_SETTING_NOT_DELEGATED`              | an included file defines a setting which `include` does not delegate to it                                                                                                             |
+| `ERR_PNPM_INVALID_CATALOGS_CONFIGURATION`     | a file defines the default catalog as both a non-empty `catalog` and `catalogs.default`                                                                                                            |
 
 ## pnpm Override Keys
 

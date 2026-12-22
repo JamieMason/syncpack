@@ -19,7 +19,7 @@ Only the detected package manager's files are read, and only values set explicit
 | Package manager | Key                                         | Unit                                                      | Files                                                                                         |
 | --------------- | ------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
 | npm             | `min-release-age`                           | days, fractions allowed                                   | project `.npmrc`, then user `.npmrc` (`NPM_CONFIG_USERCONFIG` or `~/.npmrc`)                  |
-| pnpm            | `minimumReleaseAge`                         | minutes                                                   | `pnpm-workspace.yaml`, or the file its `include` delegates the setting to                     |
+| pnpm            | `minimumReleaseAge`                         | minutes                                                   | `pnpm-workspace.yaml`, the file its `include` delegates the setting to (including one delegated `'*'`), or a config dependency |
 | Yarn Berry      | `npmMinimalAgeGate`                         | bare number is minutes, or `ms`, `s`, `m`, `h`, `d`, `w`  | nearest `.yarnrc.yml`: project, its ancestors, then `~/.yarnrc.yml`                           |
 | Bun             | `minimumReleaseAge` under `[install]`       | number is seconds, or a string such as `"3d"`, `"1 week"` | project `bunfig.toml`, then global `$XDG_CONFIG_HOME/.bunfig.toml` or `~/.bunfig.toml`        |
 
@@ -29,6 +29,8 @@ Only the detected package manager's files are read, and only values set explicit
 - Yarn classic is not supported.
 - An unknown package manager uses the rcfile or the default only.
 - A very large value in the rcfile or `pnpm-workspace.yaml` filters every version which has a publish time. From `.npmrc`, `.yarnrc.yml` or `bunfig.toml`, a value too large to convert to minutes is invalid.
+
+A config dependency which `include` lists but which is not installed stops every command with `ERR_PNPM_CONFIG_DEPENDENCY_SETTINGS_UNAVAILABLE`, so run `pnpm install` first. See [Included pnpm Files](REF_DEPENDENCY_TYPES#included-pnpm-files).
 
 An invalid value fails [update](COMMAND_UPDATE) with `Invalid <key> in <source>`, where the source is a file path or `rcfile`. A bad inherited value is ignored when the rcfile sets `minimumReleaseAge`. Other commands are unaffected.
 

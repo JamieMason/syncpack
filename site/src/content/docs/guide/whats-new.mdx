@@ -5,6 +5,10 @@ description: High-level summary of changes to syncpack's public API and document
 
 import { Badge } from "@astrojs/starlight/components";
 
+## pnpm `include` is followed <Badge text="15.6.0" variant="note" />
+
+Syncpack follows `include` in `pnpm-workspace.yaml`, whatever the pnpm version. Catalogs, `overrides`, `packages`, [`minimumReleaseAge`](CONFIG_MINIMUM_RELEASE_AGE), [`minimumReleaseAgeExclude`](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE), registry settings and custom types which read `pnpm-workspace.yaml` are read from, and written to, the file which owns them. Catalogs and overrides which a config dependency owns are left out with a warning, and a config dependency which is not installed stops every command with `ERR_PNPM_CONFIG_DEPENDENCY_SETTINGS_UNAVAILABLE`. pnpm 12's `catalog.entries` and `overrides.rules` forms are read and written too. See [Included pnpm Files](REF_DEPENDENCY_TYPES#included-pnpm-files).
+
 ## `update` inherits release age settings from your package manager <Badge text="15.6.0" variant="note" />
 
 [`minimumReleaseAge`](CONFIG_MINIMUM_RELEASE_AGE) is now read from `.npmrc`, `pnpm-workspace.yaml`, `.yarnrc.yml` or `bunfig.toml` when the rcfile does not set it, and the new [`minimumReleaseAgeExclude`](CONFIG_MINIMUM_RELEASE_AGE_EXCLUDE) exempts packages from it, also inherited from your package manager. Before, only `pnpm-workspace.yaml` was read, and not the exclude list. An invalid value fails `update` with `Invalid <key> in <source>`.
