@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, PreferVersion},
+  super::{Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, PreferVersion, plainest},
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance},
@@ -41,7 +41,11 @@ fn get_highest_or_lowest_minor_specifier(
         })
         .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
     });
-  if prefer_highest { specifiers.max() } else { specifiers.min() }
+  if prefer_highest {
+    plainest::highest(specifiers)
+  } else {
+    plainest::lowest(specifiers)
+  }
 }
 
 pub(super) fn visit(dependencies: &Dependencies, prefer_version: &Option<PreferVersion>, ctx: &Context) {

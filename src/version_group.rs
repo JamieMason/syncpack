@@ -45,6 +45,7 @@ mod dependencies_by_position;
 mod dependency_core;
 mod ignored;
 mod pinned;
+pub mod plainest;
 mod preferred_range;
 mod preferred_semver;
 mod registry_updates;

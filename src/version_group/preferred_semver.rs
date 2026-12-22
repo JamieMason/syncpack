@@ -2,7 +2,7 @@ use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9,
     catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
-    highest_eligible_for, indent,
+    highest_eligible_for, indent, plainest,
     preferred_range::{
       Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range, mark_unless_its_range_mismatches,
     },
@@ -72,7 +72,11 @@ fn get_highest_or_lowest_specifier(prefer_highest: bool, dep: &DependencyCore, a
         .and_then(|range| instance.descriptor.specifier.with_range(range))
         .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
     });
-  if prefer_highest { specifiers.max() } else { specifiers.min() }
+  if prefer_highest {
+    plainest::highest(specifiers)
+  } else {
+    plainest::lowest(specifiers)
+  }
 }
 
 pub(super) fn visit(dependencies: &Dependencies, prefer_highest: bool, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
