@@ -37,7 +37,7 @@ pub use {
   io::*,
   package_json::*,
   package_manager::*,
-  pnpm_workspace::{PnpmFileId, PnpmWorkspace, PnpmWorkspaceError},
+  pnpm_workspace::{PnpmFileId, PnpmWorkspace, PnpmWorkspaceError, root_form_of},
   yaml::*,
 };
 

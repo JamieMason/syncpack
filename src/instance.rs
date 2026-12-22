@@ -22,11 +22,12 @@ mod source_idx_test;
 
 use {
   crate::{
-    catalog_name::CatalogName, dependency::DependencyType, rcfile::update_group::UpdatePolicy, semver_range::SemverRange,
-    sources::SourceIdx, specifier::Specifier, version_group::L3,
+    catalog_name::CatalogName, dependency::DependencyType, disk::root_form_of, rcfile::update_group::UpdatePolicy,
+    semver_range::SemverRange, sources::SourceIdx, specifier::Specifier, version_group::L3,
   },
+  itertools::Itertools,
   log::debug,
-  std::{cell::RefCell, rc::Rc},
+  std::{borrow::Cow, cell::RefCell, rc::Rc},
 };
 
 /// Index into the Context.instances arena.
@@ -72,6 +73,9 @@ pub struct InstanceDescriptor {
   pub source_idx: SourceIdx,
   /// The original specifier, never mutated.
   pub specifier: Rc<Specifier>,
+  /// Set when its paths were read from the workspace root, as pnpm reads a
+  /// catalog or override in an included file in another directory.
+  pub in_root_terms: bool,
 }
 
 /// Why an instance is left out of the versions a version group keeps the same.
@@ -280,13 +284,41 @@ impl Instance {
     matches!(&*self.descriptor.specifier, Specifier::None)
   }
 
-  /// Does this instance's actual specifier match the expected specifier?
+  /// Does this instance's actual specifier match the expected specifier? One
+  /// read in root terms also matches a path which names the same place.
   pub fn already_equals(&self, expected: &Rc<Specifier>) -> bool {
-    self.descriptor.specifier.get_raw() == expected.get_raw()
+    let actual = self.descriptor.specifier.get_raw();
+    let sections = [self.descriptor.dependency_type.section()];
+    actual == expected.get_raw()
+      || (self.descriptor.in_root_terms && in_root_form(&sections, actual) == in_root_form(&sections, expected.get_raw()))
+  }
+
+  /// Do all of `instances` hold the same specifier? Paths are compared in root
+  /// form only against an instance read in root terms, so it never makes two
+  /// others which differ as written agree, and read as every section of those
+  /// instances reads them.
+  pub fn holds_same_specifier_as_all<'a>(instances: &[&'a Instance]) -> bool {
+    let raw = |instance: &&'a Instance| instance.descriptor.specifier.get_raw();
+    let (in_root_terms, as_written): (Vec<&&Instance>, Vec<&&Instance>) =
+      instances.iter().partition(|instance| instance.descriptor.in_root_terms);
+    let sections: Vec<String> = in_root_terms
+      .iter()
+      .map(|instance| instance.descriptor.dependency_type.section())
+      .collect();
+    !instances.is_empty()
+      && (instances.iter().map(raw).all_equal()
+        || (!in_root_terms.is_empty()
+          && as_written.into_iter().map(raw).all_equal()
+          && instances.iter().map(|instance| in_root_form(&sections, raw(instance))).all_equal()))
   }
 
   /// Does this instance's specifier match every one of `specifiers`?
   pub fn already_satisfies_all(&self, specifiers: &[Rc<Specifier>]) -> bool {
     !matches!(&*self.descriptor.specifier, Specifier::None) && self.descriptor.specifier.satisfies_all(specifiers)
   }
+}
+
+/// `specifier` as pnpm writes a path from the workspace root, or as it is
+fn in_root_form<'a>(sections: &[String], specifier: &'a str) -> Cow<'a, str> {
+  root_form_of(sections, specifier).map_or(Cow::Borrowed(specifier), Cow::Owned)
 }

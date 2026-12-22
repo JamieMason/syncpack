@@ -20,6 +20,8 @@ Pin the version of all dependencies in this group to match a specific version yo
 
 The version specifier you would like to use, this can be anything supported by a package manager.
 
+A path pin such as `link:./vendor/x` also matches the same path from an included pnpm file in another folder, such as `link:../vendor/x` in `config/ov.yaml`.
+
 ```json title=".syncpackrc.json"
 {
   "versionGroups": [

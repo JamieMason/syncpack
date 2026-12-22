@@ -3695,3 +3695,556 @@ mod custom_types_by_owner {
     }
   }
 }
+
+/// A path specifier is compared from the workspace root and written back
+/// relative to the file it is in, as pnpm reads and writes included files.
+mod path_specifiers_by_owner {
+  use {
+    super::*,
+    crate::{
+      instance::{
+        FixableInstance::{self, DiffersToPin, DiffersToSnapTarget, IsBanned},
+        InstanceState, InvalidInstance,
+        UnfixableInstance::{NonSemverMismatch, SameRangeMismatch},
+        ValidInstance::*,
+      },
+      test::builder::CommandRun,
+    },
+  };
+
+  const OVERRIDES_IN_SUBFOLDER: &str = "packages: []\ninclude:\n  ./config/ov.yaml: [overrides]\n";
+  const OVERRIDE_ID: &str = "x in /overrides of config/ov.yaml";
+
+  fn written(run: &CommandRun, relative: &str) -> Option<String> {
+    run.disk.written_text(&run.disk.root().join(relative))
+  }
+
+  fn project(root_yaml: &str, files: &[(&str, &str)], root_manifest: serde_json::Value, groups: Vec<serde_json::Value>) -> TestBuilder {
+    let mut builder = TestBuilder::new()
+      .with_pnpm_catalogs(root_yaml)
+      .with_manifest_at("package.json", root_manifest)
+      .with_version_groups(groups);
+    for (path, contents) in files {
+      builder = builder.with_text_file(path, contents);
+    }
+    builder
+  }
+
+  fn pinned_override(pin: &str, overridden: &str) -> TestBuilder {
+    project(
+      OVERRIDES_IN_SUBFOLDER,
+      &[("config/ov.yaml", &format!("overrides:\n  x: \"{overridden}\"\n"))],
+      json!({"name": "root", "version": "0.0.0"}),
+      vec![json!({"dependencies": ["x"], "dependencyTypes": ["pnpmOverrides"], "pinVersion": pin})],
+    )
+  }
+
+  async fn fix(builder: TestBuilder) -> CommandRun {
+    let run = builder.with_subcommand("fix").run_command().await;
+    assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+    run
+  }
+
+  fn state_of(ctx: &Context, id: &str) -> InstanceState {
+    find_instance(ctx, id).state.borrow().clone()
+  }
+
+  #[tokio::test]
+  async fn an_override_in_a_subfolder_is_identical_to_a_package_json_specifier_which_means_the_same_path() {
+    let ctx = project(
+      OVERRIDES_IN_SUBFOLDER,
+      &[("config/ov.yaml", "overrides:\n  x: file:../vendor/x\n")],
+      json!({"name": "root", "version": "0.0.0", "dependencies": {"x": "file:vendor/x"}}),
+      vec![],
+    )
+    .run()
+    .await;
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::valid(IsNonSemverButIdentical));
+    assert_eq!(
+      state_of(&ctx, "x in /dependencies of root"),
+      InstanceState::valid(IsNonSemverButIdentical)
+    );
+  }
+
+  #[tokio::test]
+  async fn a_catalog_entry_defined_from_a_root_dependency_is_written_relative_to_its_file() {
+    let build = || {
+      project(
+        "packages: []\ninclude:\n  ./config2/cat.yaml: [catalogs]\n",
+        &[("config2/cat.yaml", "catalogs:\n  default:\n    z: 1.0.0\n")],
+        json!({"name": "root", "version": "0.0.0", "dependencies": {"y": "file:vendor/y"}}),
+        vec![json!({"dependencies": ["y"], "policy": "catalog"})],
+      )
+    };
+    let run = fix(build()).await;
+    let catalog = written(&run, "config2/cat.yaml").expect("the owner of the catalog is written");
+    assert!(catalog.contains("y: file:../vendor/y"), "{catalog}");
+    assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
+    let cycle = TestBuilder::run_fix_cycle(build).await;
+    assert!(!cycle.second_fix_wrote, "a second fix writes nothing");
+    let unsettled: Vec<_> = cycle
+      .after
+      .instances
+      .iter()
+      .filter(|instance| instance.descriptor.internal_name == "y")
+      .filter(|instance| !matches!(instance.state.borrow().clone(), InstanceState::Valid(_)))
+      .map(|instance| instance.id.clone())
+      .collect();
+    assert!(unsettled.is_empty(), "every instance of y is valid: {unsettled:?}");
+  }
+
+  #[tokio::test]
+  async fn a_snapped_override_is_written_relative_to_its_file() {
+    let run = fix(project(
+      OVERRIDES_IN_SUBFOLDER,
+      &[("config/ov.yaml", "overrides:\n  x: link:../vendor/old\n")],
+      json!({"name": "root", "version": "0.0.0", "dependencies": {"x": "link:vendor/x"}}),
+      vec![json!({"dependencies": ["x"], "snapTo": ["root"]})],
+    ))
+    .await;
+    assert_eq!(
+      written(&run, "config/ov.yaml").as_deref(),
+      Some("overrides:\n  x: link:../vendor/x\n")
+    );
+    assert_eq!(written(&run, "package.json"), None, "the root manifest is not written");
+  }
+
+  #[tokio::test]
+  async fn a_pin_matches_an_override_in_a_subfolder_whichever_way_the_pin_is_written() {
+    for pin in ["link:./vendor/x", "link:vendor/x"] {
+      let build = || pinned_override(pin, "link:../vendor/x");
+      let ctx = build().run().await;
+      assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::valid(IsIdenticalToPin), "{pin}");
+      let run = fix(build()).await;
+      assert_eq!(written(&run, "config/ov.yaml"), None, "{pin}: nothing is written");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_pinned_workspace_path_spelled_another_way_matches_a_rebased_override() {
+    for pin in ["workspace:./packages/a/", "workspace:./packages/./a"] {
+      let build = || pinned_override(pin, "workspace:../packages/a");
+      let ctx = build().run().await;
+      assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::valid(IsIdenticalToPin), "{pin}");
+      let run = fix(build()).await;
+      assert_eq!(written(&run, "config/ov.yaml"), None, "{pin}: nothing is written");
+      let cycle = TestBuilder::run_fix_cycle(build).await;
+      assert!(!cycle.second_fix_wrote, "{pin}: a second fix writes nothing");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_pin_which_differs_is_written_relative_to_the_file_and_settles() {
+    let build = || pinned_override("link:./vendor/y", "link:../vendor/x");
+    let ctx = build().run().await;
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::fixable(DiffersToPin));
+    assert_eq!(
+      find_instance(&ctx, OVERRIDE_ID)
+        .expected_specifier
+        .borrow()
+        .as_ref()
+        .map(|s| s.get_raw().to_string()),
+      Some("link:./vendor/y".to_string())
+    );
+    let run = fix(build()).await;
+    assert_eq!(
+      written(&run, "config/ov.yaml").as_deref(),
+      Some("overrides:\n  x: link:../vendor/y\n")
+    );
+    one_fix_settles(build).await.unwrap_or_else(|problem| panic!("{problem}"));
+  }
+
+  #[tokio::test]
+  async fn a_specifier_which_already_means_the_pin_is_left_as_written() {
+    let run = fix(pinned_override("link:config/vendor/x", "link:./vendor/x")).await;
+    assert_eq!(written(&run, "config/ov.yaml"), None);
+  }
+
+  #[tokio::test]
+  async fn a_file_in_the_root_directory_is_written_as_the_pin_is_written() {
+    let run = fix(project(
+      "packages: []\ninclude:\n  ./ov.yaml: [overrides]\n",
+      &[("ov.yaml", "overrides:\n  x: link:./vendor/old\n")],
+      json!({"name": "root", "version": "0.0.0"}),
+      vec![json!({"dependencies": ["x"], "dependencyTypes": ["pnpmOverrides"], "pinVersion": "link:./vendor/x"})],
+    ))
+    .await;
+    assert_eq!(written(&run, "ov.yaml").as_deref(), Some("overrides:\n  x: link:./vendor/x\n"));
+  }
+
+  #[tokio::test]
+  async fn a_catalog_workspace_path_and_an_override_naming_one_folder_still_differ() {
+    let build = || {
+      project(
+        "packages: []\ninclude:\n  ./config/ov.yaml: [catalog, overrides]\n",
+        &[(
+          "config/ov.yaml",
+          "catalog:\n  w: workspace:./packages/a/\noverrides:\n  w: workspace:../packages/a\n",
+        )],
+        json!({"name": "root", "version": "0.0.0"}),
+        vec![json!({"dependencies": ["w"], "preferVersion": "highestSemver"})],
+      )
+    };
+    let ctx = build().run().await;
+    assert_eq!(
+      state_of(&ctx, "w in /overrides of config/ov.yaml"),
+      InstanceState::unfixable(NonSemverMismatch)
+    );
+    assert_nothing_is_written(build()).await;
+  }
+
+  #[tokio::test]
+  async fn a_catalog_workspace_path_spelled_another_way_differs_from_the_pin() {
+    let build = || {
+      project(
+        "packages: []\ninclude:\n  ./config/ov.yaml: [catalog]\n",
+        &[("config/ov.yaml", "catalog:\n  w: workspace:../packages/a/\n")],
+        json!({"name": "root", "version": "0.0.0"}),
+        vec![json!({"dependencies": ["w"], "pinVersion": "workspace:../packages/a"})],
+      )
+    };
+    let ctx = build().run().await;
+    assert_eq!(
+      state_of(&ctx, "w in /catalog of config/ov.yaml"),
+      InstanceState::fixable(DiffersToPin)
+    );
+    let run = fix(build()).await;
+    assert_eq!(
+      written(&run, "config/ov.yaml").as_deref(),
+      Some("catalog:\n  w: workspace:../packages/a\n")
+    );
+    let cycle = TestBuilder::run_fix_cycle(build).await;
+    assert!(!cycle.second_fix_wrote, "a second fix writes nothing");
+  }
+
+  const MANIFEST_ID: &str = "x in /dependencies of root";
+  const ROOT_OVERRIDE_ID: &str = "x in /overrides of pnpm-workspace.yaml";
+
+  /// The root manifest depends on `x` as `link:./vendor/x`, and `config/ov.yaml`
+  /// overrides it as `link:../vendor/x`, which is the same folder
+  fn same_folder(groups: Vec<serde_json::Value>) -> TestBuilder {
+    project(
+      OVERRIDES_IN_SUBFOLDER,
+      &[("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n")],
+      json!({"name": "root", "version": "0.0.0", "dependencies": {"x": "link:./vendor/x"}}),
+      groups,
+    )
+  }
+
+  /// The root manifest depends on `x` as `link:./vendor/x`, and the root
+  /// pnpm-workspace.yaml overrides it as `link:vendor/x`
+  fn same_folder_overridden_at(root_yaml: &str, files: &[(&str, &str)], groups: Vec<serde_json::Value>) -> TestBuilder {
+    project(
+      root_yaml,
+      files,
+      json!({"name": "root", "version": "0.0.0", "dependencies": {"x": "link:./vendor/x"}}),
+      groups,
+    )
+  }
+
+  fn group_for_x(rule: serde_json::Value) -> serde_json::Value {
+    let mut group = json!({"dependencies": ["x"]});
+    group.as_object_mut().unwrap().extend(rule.as_object().unwrap().clone());
+    group
+  }
+
+  /// Runs fix, which may leave unfixable instances behind, and checks it wrote nothing
+  async fn assert_nothing_is_written(builder: TestBuilder) {
+    let run = builder.with_subcommand("fix").run_command().await;
+    assert!(!run.disk.has_writes(), "nothing is written");
+  }
+
+  fn is_missing_from_catalog(state: &InstanceState) -> bool {
+    matches!(
+      state,
+      InstanceState::Invalid(InvalidInstance::Fixable(FixableInstance::MissingFromCatalog { .. }))
+    )
+  }
+
+  #[tokio::test]
+  async fn identical_paths_are_identical_in_every_non_semver_group() {
+    let cases: Vec<(Vec<serde_json::Value>, Option<serde_json::Value>)> = vec![
+      (vec![], None),
+      (vec![group_for_x(json!({"preferVersion": "highestSemver"}))], None),
+      (vec![group_for_x(json!({"preferVersion": "lowestSemver"}))], None),
+      (vec![group_for_x(json!({"policy": "sameMinor"}))], None),
+      (vec![], Some(json!({"range": "^"}))),
+    ];
+    for (groups, semver_group) in cases {
+      let build = || {
+        let builder = same_folder(groups.clone());
+        match &semver_group {
+          Some(group) => builder.with_semver_group(group.clone()),
+          None => builder,
+        }
+      };
+      let ctx = build().run().await;
+      assert_eq!(
+        state_of(&ctx, OVERRIDE_ID),
+        InstanceState::valid(IsNonSemverButIdentical),
+        "{groups:?} {semver_group:?}"
+      );
+      assert_eq!(
+        state_of(&ctx, MANIFEST_ID),
+        InstanceState::valid(IsNonSemverButIdentical),
+        "{groups:?} {semver_group:?}"
+      );
+      assert_nothing_is_written(build()).await;
+      one_fix_settles(build)
+        .await
+        .unwrap_or_else(|problem| panic!("{groups:?} {semver_group:?}: {problem}"));
+    }
+  }
+
+  #[tokio::test]
+  async fn a_catalog_entry_and_a_rebased_override_naming_one_file_are_identical() {
+    let build = || {
+      project(
+        "packages: []\ninclude:\n  ./config/ov.yaml: [overrides]\ncatalog:\n  y: file:./vendor/x.tgz\n",
+        &[("config/ov.yaml", "overrides:\n  y: file:../vendor/x.tgz\n")],
+        json!({"name": "root", "version": "0.0.0"}),
+        vec![json!({"dependencies": ["y"], "preferVersion": "highestSemver"})],
+      )
+    };
+    let ctx = build().run().await;
+    assert_eq!(
+      state_of(&ctx, "y in /overrides of config/ov.yaml"),
+      InstanceState::valid(IsNonSemverButIdentical)
+    );
+    assert_eq!(
+      state_of(&ctx, "y in /catalog of pnpm-workspace.yaml"),
+      InstanceState::valid(IsCatalogDefinition)
+    );
+    assert_nothing_is_written(build()).await;
+  }
+
+  #[tokio::test]
+  async fn catalog_policy_treats_identical_paths_as_one_specifier() {
+    let build = || {
+      project(
+        "packages: []\ninclude:\n  ./config/ov.yaml: [overrides]\ncatalog:\n  z: 1.0.0\n",
+        &[("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n")],
+        json!({"name": "root", "version": "0.0.0", "dependencies": {"x": "link:./vendor/x"}}),
+        vec![json!({"dependencies": ["x"], "policy": "catalog"})],
+      )
+    };
+    let ctx = build().run().await;
+    assert!(
+      is_missing_from_catalog(&state_of(&ctx, OVERRIDE_ID)),
+      "{:?}",
+      state_of(&ctx, OVERRIDE_ID)
+    );
+    assert!(
+      is_missing_from_catalog(&state_of(&ctx, MANIFEST_ID)),
+      "{:?}",
+      state_of(&ctx, MANIFEST_ID)
+    );
+    let run = fix(build()).await;
+    let catalog = written(&run, "pnpm-workspace.yaml").expect("the entry is added to the root catalog");
+    assert!(
+      catalog.contains("x: link:./vendor/x") || catalog.contains("x: link:vendor/x"),
+      "{catalog}"
+    );
+    let cycle = TestBuilder::run_fix_cycle(build).await;
+    assert!(!cycle.second_fix_wrote, "a second fix writes nothing");
+    let unsettled: Vec<_> = cycle
+      .after
+      .instances
+      .iter()
+      .filter(|instance| !matches!(instance.state.borrow().clone(), InstanceState::Valid(_)))
+      .map(|instance| instance.id.clone())
+      .collect();
+    assert!(unsettled.is_empty(), "every instance is valid: {unsettled:?}");
+  }
+
+  #[tokio::test]
+  async fn a_pin_written_in_root_form_does_not_match_a_root_manifest_written_with_a_dot() {
+    let ctx = project(
+      OVERRIDES_IN_SUBFOLDER,
+      &[("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n")],
+      json!({"name": "root", "version": "0.0.0", "dependencies": {"x": "link:./vendor/x"}}),
+      vec![json!({"dependencies": ["x"], "pinVersion": "link:vendor/x"})],
+    )
+    .run()
+    .await;
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::valid(IsIdenticalToPin));
+    assert_eq!(state_of(&ctx, MANIFEST_ID), InstanceState::fixable(DiffersToPin));
+  }
+
+  #[tokio::test]
+  async fn a_snapped_override_spelled_another_way_is_left_alone() {
+    for target in ["link:vendor/x", "link:./vendor/x"] {
+      let build = || {
+        project(
+          OVERRIDES_IN_SUBFOLDER,
+          &[("config/ov.yaml", "overrides:\n  x: \"link:./../vendor/x\"\n")],
+          json!({"name": "root", "version": "0.0.0", "dependencies": {"x": target}}),
+          vec![json!({"dependencies": ["x"], "snapTo": ["root"]})],
+        )
+      };
+      let ctx = build().run().await;
+      assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::fixable(DiffersToSnapTarget), "{target}");
+      let run = fix(build()).await;
+      assert_eq!(written(&run, "config/ov.yaml"), None, "{target}: the override is left alone");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_custom_type_outside_the_rebased_sections_is_compared_as_written() {
+    let build = |pin: &str| {
+      project(
+        "packages: []\ninclude:\n  ./config/c.yaml: [peerDependencyRules]\n",
+        &[(
+          "config/c.yaml",
+          "peerDependencyRules:\n  allowedVersions:\n    x: link:./vendor/x\n",
+        )],
+        json!({"name": "root", "version": "0.0.0"}),
+        vec![json!({"dependencies": ["x"], "dependencyTypes": ["peer"], "pinVersion": pin})],
+      )
+      .with_config(json!({"customTypes": {"peer": {
+        "strategy": "versionsByName",
+        "path": "peerDependencyRules.allowedVersions",
+        "source": "PnpmWorkspace"
+      }}}))
+    };
+    let id = "x in /peerDependencyRules/allowedVersions of config/c.yaml";
+    let ctx = build("link:./vendor/x").run().await;
+    assert_eq!(state_of(&ctx, id), InstanceState::valid(IsIdenticalToPin));
+    assert_nothing_is_written(build("link:./vendor/x")).await;
+    let ctx = build("link:./vendor/y").run().await;
+    assert_eq!(state_of(&ctx, id), InstanceState::fixable(DiffersToPin));
+    let run = fix(build("link:./vendor/y")).await;
+    assert_eq!(
+      written(&run, "config/c.yaml").as_deref(),
+      Some("peerDependencyRules:\n  allowedVersions:\n    x: link:./vendor/y\n")
+    );
+  }
+
+  #[tokio::test]
+  async fn a_catalog_entry_with_a_workspace_path_is_compared_as_written() {
+    let build = || {
+      project(
+        "packages: []\ninclude:\n  ./config/c.yaml: [catalog]\n",
+        &[("config/c.yaml", "catalog:\n  x: workspace:./packages/a/\n")],
+        json!({"name": "root", "version": "0.0.0"}),
+        vec![json!({"dependencies": ["x"], "pinVersion": "workspace:./packages/a/"})],
+      )
+    };
+    let ctx = build().run().await;
+    assert_eq!(
+      state_of(&ctx, "x in /catalog of config/c.yaml"),
+      InstanceState::valid(IsIdenticalToPin)
+    );
+    assert_nothing_is_written(build()).await;
+  }
+
+  #[tokio::test]
+  async fn an_override_with_a_workspace_path_is_read_from_the_root() {
+    let build = || pinned_override("workspace:./packages/a", "workspace:../packages/a");
+    let ctx = build().run().await;
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::valid(IsIdenticalToPin));
+    assert_nothing_is_written(build()).await;
+  }
+
+  #[tokio::test]
+  async fn paths_which_are_both_read_as_written_are_compared_as_written() {
+    let builders: Vec<(&str, TestBuilder)> = vec![
+      (
+        "root override",
+        same_folder_overridden_at("packages: []\noverrides:\n  x: link:vendor/x\n", &[], vec![]),
+      ),
+      (
+        "override in a file in the root directory",
+        same_folder_overridden_at(
+          "packages: []\ninclude:\n  ./ov.yaml: [overrides]\n",
+          &[("ov.yaml", "overrides:\n  x: link:vendor/x\n")],
+          vec![],
+        ),
+      ),
+    ];
+    for (label, builder) in builders {
+      let ctx = builder.run().await;
+      let override_id = if label == "root override" {
+        ROOT_OVERRIDE_ID
+      } else {
+        "x in /overrides of ov.yaml"
+      };
+      assert_eq!(state_of(&ctx, override_id), InstanceState::unfixable(NonSemverMismatch), "{label}");
+      assert_eq!(state_of(&ctx, MANIFEST_ID), InstanceState::unfixable(NonSemverMismatch), "{label}");
+    }
+    assert_nothing_is_written(same_folder_overridden_at(
+      "packages: []\noverrides:\n  x: link:vendor/x\n",
+      &[],
+      vec![],
+    ))
+    .await;
+  }
+
+  #[tokio::test]
+  async fn a_rebased_override_of_one_dependency_does_not_change_how_another_is_compared() {
+    let ctx = project(
+      OVERRIDES_IN_SUBFOLDER,
+      &[("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n")],
+      json!({
+        "name": "root",
+        "version": "0.0.0",
+        "dependencies": {"x": "link:./vendor/x", "y": "link:./vendor/y"},
+        "devDependencies": {"y": "link:vendor/y"}
+      }),
+      vec![],
+    )
+    .run()
+    .await;
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::valid(IsNonSemverButIdentical));
+    assert_eq!(
+      state_of(&ctx, "y in /dependencies of root"),
+      InstanceState::unfixable(NonSemverMismatch)
+    );
+    assert_eq!(
+      state_of(&ctx, "y in /devDependencies of root"),
+      InstanceState::unfixable(NonSemverMismatch)
+    );
+  }
+
+  #[tokio::test]
+  async fn two_instances_read_as_written_stay_different_when_a_rebased_instance_matches_both() {
+    let ctx = project(
+      OVERRIDES_IN_SUBFOLDER,
+      &[("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n")],
+      json!({
+        "name": "root",
+        "version": "0.0.0",
+        "dependencies": {"x": "link:./vendor/x"},
+        "devDependencies": {"x": "link:vendor/x"}
+      }),
+      vec![],
+    )
+    .run()
+    .await;
+    for id in [OVERRIDE_ID, MANIFEST_ID, "x in /devDependencies of root"] {
+      assert_eq!(state_of(&ctx, id), InstanceState::unfixable(NonSemverMismatch), "{id}");
+    }
+  }
+
+  #[tokio::test]
+  async fn identical_paths_are_not_a_mismatch_under_other_policies_and_bans() {
+    let ctx = same_folder(vec![group_for_x(json!({"policy": "sameRange"}))]).run().await;
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::unfixable(SameRangeMismatch));
+    assert_nothing_is_written(same_folder(vec![group_for_x(json!({"policy": "sameRange"}))])).await;
+
+    let build = || {
+      project(
+        OVERRIDES_IN_SUBFOLDER,
+        &[("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n")],
+        json!({"name": "root", "version": "0.0.0", "dependencies": {"x": "link:./vendor/x"}}),
+        vec![json!({"dependencies": ["x"], "snapTo": ["root"]})],
+      )
+    };
+    let ctx = build().run().await;
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::fixable(DiffersToSnapTarget));
+    assert_nothing_is_written(build()).await;
+
+    let ctx = same_folder(vec![group_for_x(json!({"isBanned": true}))]).run().await;
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::fixable(IsBanned));
+  }
+}

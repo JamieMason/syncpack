@@ -102,6 +102,10 @@ impl DependencyCore {
   }
 
   pub fn every_specifier_is_already_identical(&self, arena: &[Instance]) -> bool {
+    self.every_raw_specifier_is_identical(arena) || self.every_specifier_names_the_same_path(arena)
+  }
+
+  fn every_raw_specifier_is_identical(&self, arena: &[Instance]) -> bool {
     if let Some(first_actual) = self.peers(arena).next().map(|instance| &instance.descriptor.specifier) {
       self.peers(arena).all(|instance| {
         Rc::ptr_eq(&instance.descriptor.specifier, first_actual) || instance.descriptor.specifier.get_raw() == first_actual.get_raw()
@@ -109,6 +113,12 @@ impl DependencyCore {
     } else {
       false
     }
+  }
+
+  /// Only an instance read in root terms can match another by path
+  fn every_specifier_names_the_same_path(&self, arena: &[Instance]) -> bool {
+    self.peers(arena).any(|instance| instance.descriptor.in_root_terms)
+      && Instance::holds_same_specifier_as_all(&self.peers(arena).collect::<Vec<_>>())
   }
 
   /// Does any instance use the `catalog:` protocol?

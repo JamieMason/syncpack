@@ -13,6 +13,8 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 - ✘ One or more Instances are not [Simple Semver](REF_GLOSSARY#simple-semver)
 - ? We can't know what's right or what isn't
 
+A path from an included pnpm file in another folder is compared in pnpm's root-relative form, so `link:./vendor/x` in `package.json` and `link:../vendor/x` in `config/ov.yaml` do not mismatch. Two paths from any other source are compared exactly as written, so `link:./vendor/x` in `package.json` and `link:vendor/x` in the root `pnpm-workspace.yaml` do.
+
 ## Severity
 
 <SeverityUnfixable />

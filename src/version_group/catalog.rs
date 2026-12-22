@@ -181,26 +181,26 @@ pub(super) fn missing_from_catalog_by_name(
   arena: &[Instance],
   prefer_highest: bool,
 ) -> HashMap<Name, Missing> {
-  specifiers_of_others_by_name(dep, arena)
+  others_by_name(dep, arena)
     .into_iter()
-    .map(|(name, specifiers)| (name, missing_from_catalog(catalog_name, &specifiers, prefer_highest)))
+    .map(|(name, others)| (name, missing_from_catalog(catalog_name, &others, prefer_highest)))
     .collect()
 }
 
-fn specifiers_of_others_by_name(dep: &DependencyCore, arena: &[Instance]) -> HashMap<Name, Vec<Rc<Specifier>>> {
+fn others_by_name<'a>(dep: &'a DependencyCore, arena: &'a [Instance]) -> HashMap<Name, Vec<&'a Instance>> {
   dep
     .peers(arena)
     .filter(|i| !i.is_catalog_instance())
     .filter(|i| !i.descriptor.specifier.is_catalog())
-    .map(|i| (i.descriptor.name.clone(), Rc::clone(&i.descriptor.specifier)))
+    .map(|i| (i.descriptor.name.clone(), i))
     .into_group_map()
 }
 
 /// What an instance of a dependency which `catalog_name` lacks should be:
 /// referencing the catalog, once it defines the winner of `specifiers`, or
 /// reported when there is no winner.
-fn missing_from_catalog(catalog_name: &CatalogName, specifiers: &[Rc<Specifier>], prefer_highest: bool) -> Missing {
-  pick_winning_specifier(specifiers, prefer_highest)
+fn missing_from_catalog(catalog_name: &CatalogName, others: &[&Instance], prefer_highest: bool) -> Missing {
+  pick_winning_specifier(others, prefer_highest)
     .map(|winning_specifier| {
       let missing = FixableInstance::MissingFromCatalog {
         catalog_name: catalog_name.clone(),
@@ -212,20 +212,21 @@ fn missing_from_catalog(catalog_name: &CatalogName, specifiers: &[Rc<Specifier>]
 }
 
 /// Resolve the specifier to enshrine in the catalog when the dep is missing.
-/// - All `specifiers` agree on a single raw specifier (byte-identical) → `Ok(that specifier)`.
-/// - All `specifiers` are simple semver → `Ok(highest semver)`, or the lowest unless `prefer_highest`.
+/// - All `others` hold the same specifier (see `Instance::holds_same_specifier_as_all`) → `Ok(the first one's)`.
+/// - All `others` are simple semver → `Ok(highest semver)`, or the lowest unless `prefer_highest`.
 /// - Otherwise (mixed semver/non-semver, or all-non-semver-but-different) → `Err(())` to signal `MissingFromCatalogAndNonSemverMismatch`.
-fn pick_winning_specifier(specifiers: &[Rc<Specifier>], prefer_highest: bool) -> Result<Rc<Specifier>, ()> {
-  let Some(first) = specifiers.first() else {
+fn pick_winning_specifier(others: &[&Instance], prefer_highest: bool) -> Result<Rc<Specifier>, ()> {
+  let Some(first) = others.first() else {
     // No consumers means no-one to mark as missing — caller skips this branch.
     // Return Err so the unfixable path is not taken either.
     return Err(());
   };
-  if specifiers.iter().all(|s| s.get_raw() == first.get_raw()) {
-    return Ok(Rc::clone(first));
+  if Instance::holds_same_specifier_as_all(others) {
+    return Ok(Rc::clone(&first.descriptor.specifier));
   }
+  let specifiers: Vec<&Rc<Specifier>> = others.iter().map(|other| &other.descriptor.specifier).collect();
   if specifiers.iter().all(|s| s.get_node_version().is_some()) {
-    let candidates = specifiers.iter();
+    let candidates = specifiers.into_iter();
     let preferred = if prefer_highest { candidates.max() } else { candidates.min() };
     return Ok(Rc::clone(preferred.expect("non-empty")));
   }

@@ -2,13 +2,13 @@ use {
   crate::{
     catalog_name::CatalogName,
     disk::{
-      DiskIo, YamlFile,
+      DiskIo, YamlFile, json_view,
       pnpm_workspace::{
         config_dependency::{LeftOut, read_config_dependencies},
         index::{Delegation, Include, IncludeSource, check_package_sources, parse_index},
         local::{LocalFile, read_local_files},
         ownership::{Claimant, Ownership},
-        rebase::rebase_glob,
+        rebase::{RebasedSection, is_same_dir, rebase_glob, rebase_view},
         selector::{INCLUDE_KEY, SettingSlot},
         settings::{reject_default_catalog_defined_twice, settings_of},
       },
@@ -229,6 +229,48 @@ impl PnpmWorkspace {
       .map(|globs| globs.iter().filter_map(|glob| glob.as_str()).map(rebase).collect())
   }
 
+  /// The JSON of the file `id` names, with the paths in its catalogs and
+  /// overrides read from the workspace root, as pnpm reads them
+  pub fn view_in_root_terms(&self, id: PnpmFileId) -> Option<serde_json::Value> {
+    self.file(id).map(|file| match self.rebased_from(id) {
+      Some(file_dir) => rebase_view(&json_view(file), file_dir, self.workspace_dir()),
+      None => json_view(file),
+    })
+  }
+
+  /// `specifier`, read from the workspace root, as it is written under
+  /// `section` of the file `id` names
+  pub fn specifier_as_written(&self, id: PnpmFileId, section: &str, specifier: &str) -> String {
+    self
+      .rebased_from(id)
+      .zip(RebasedSection::named(section))
+      .and_then(|(file_dir, section)| section.rebase(specifier, self.workspace_dir(), file_dir))
+      .unwrap_or_else(|| specifier.to_string())
+  }
+
+  /// Whether the paths under `section` of the file `id` names are read from
+  /// the workspace root rather than as written
+  pub fn reads_in_root_terms(&self, id: PnpmFileId, section: &str) -> bool {
+    RebasedSection::named(section).is_some() && self.rebased_from(id).is_some()
+  }
+
+  /// The directory of a local file outside the workspace root, which its
+  /// paths are written from. Config dependencies are never rebased.
+  fn rebased_from(&self, id: PnpmFileId) -> Option<&Path> {
+    match id {
+      PnpmFileId::Local(i) => self
+        .local_files
+        .get(i)
+        .map(|file| dir_of(&file.filepath))
+        .filter(|file_dir| !is_same_dir(file_dir, self.workspace_dir())),
+      PnpmFileId::Root | PnpmFileId::ConfigDep(_) => None,
+    }
+  }
+
+  fn workspace_dir(&self) -> &Path {
+    dir_of(&self.root.filepath)
+  }
+
   /// Whether a config dependency owns the catalog called `name`
   pub fn owns_catalog_via_config_dependency(&self, name: &CatalogName) -> bool {
     self
@@ -286,4 +328,15 @@ fn relative_name(workspace_dir: &Path, path: &Path) -> String {
 /// The directory holding `path`, or the current directory when it has none
 fn dir_of(path: &Path) -> &Path {
   path.parent().unwrap_or_else(|| Path::new("."))
+}
+
+/// `specifier` as pnpm writes it from the workspace root, such as `link:x`
+/// for `link:./x`, read as a path the way every one of `sections` reads it:
+/// a `workspace:` path only when all are overrides. `None` when it is not one.
+pub fn root_form_of(sections: &[impl AsRef<str>], specifier: &str) -> Option<String> {
+  sections
+    .iter()
+    .filter_map(|section| RebasedSection::named(section.as_ref()))
+    .reduce(RebasedSection::stricter)
+    .and_then(|section| section.root_form(specifier))
 }

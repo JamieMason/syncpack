@@ -220,8 +220,15 @@ pub fn remove_instance_yaml(file: &mut YamlFile, instance: &Instance) {
 /// type's `path`, such as a catalog or pnpm `overrides`. No-op when the
 /// instance has no expected specifier.
 pub fn copy_expected_specifier_yaml(file: &mut YamlFile, instance: &Instance) {
-  if let (Some(expected), Some(segments)) = (instance.expected_specifier.borrow().clone(), versions_by_name_segments(instance)) {
-    insert_into_target(file, &segments, &instance.descriptor.key, &expected);
+  if let Some(expected) = instance.expected_specifier.borrow().clone() {
+    write_specifier_yaml(file, instance, &expected);
+  }
+}
+
+/// Write `specifier` for an instance to the block at its dep type's `path`
+pub fn write_specifier_yaml(file: &mut YamlFile, instance: &Instance, specifier: &Rc<Specifier>) {
+  if let Some(segments) = versions_by_name_segments(instance) {
+    insert_into_target(file, &segments, &instance.descriptor.key, specifier);
   }
 }
 

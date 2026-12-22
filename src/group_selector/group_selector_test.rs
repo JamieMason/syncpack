@@ -33,6 +33,7 @@ fn descriptor(name: &str, is_local_dependency: bool) -> InstanceDescriptor {
     write_pointer: None,
     source_idx: SourceIdx(0),
     specifier: Specifier::new("1.0.0"),
+    in_root_terms: false,
   }
 }
 

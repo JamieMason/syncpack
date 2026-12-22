@@ -9,3 +9,5 @@ description: Non-semver dependency is valid because all instances use identical 
 - ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
 - ! No Instances have [Simple Semver](REF_GLOSSARY#simple-semver) version specifiers
 - ✓ Instance is identical to every other instance in its version group
+
+A path from an included pnpm file in another folder is compared in pnpm's root-relative form, so `link:./vendor/x` in `package.json` is identical to `link:../vendor/x` in `config/ov.yaml`. Two paths from any other source are compared exactly as written.

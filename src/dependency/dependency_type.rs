@@ -1,5 +1,5 @@
 use {
-  crate::{catalog_name::CatalogName, errors::UnsupportedConfigError, rcfile::CustomType, source::SourceKind},
+  crate::{catalog_name::CatalogName, errors::UnsupportedConfigError, json_pointer, rcfile::CustomType, source::SourceKind},
   serde::Serialize,
 };
 
@@ -67,6 +67,11 @@ impl DependencyType {
       source,
       catalog: None,
     })
+  }
+
+  /// The top-level key of the file section this dependency type is read from
+  pub fn section(&self) -> String {
+    json_pointer::keys(&self.path).next().unwrap_or_default()
   }
 
   /// Whether the keys are pnpm overrides, such as `qar@1>zoo`, which name a

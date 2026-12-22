@@ -1802,3 +1802,114 @@ mod setting {
     assert_eq!(setting(&[("pnpm-workspace.yaml", "packages: ['a']\n")], "registry"), None);
   }
 }
+
+/// Paths in a file included from another directory are read from the root of
+/// the workspace and written back relative to the file.
+mod rebased_paths {
+  use super::*;
+
+  const FILES: &[(&str, &str)] = &[
+    (
+      "pnpm-workspace.yaml",
+      "include:\n  ./config/ov.yaml: [overrides]\n  ./cat.yaml: [catalog]\ncatalogs:\n  shared:\n    r: link:./vendor/r\n",
+    ),
+    ("config/ov.yaml", "overrides:\n  x: link:../vendor/x\n"),
+    ("cat.yaml", "catalog:\n  y: link:./vendor/y\n"),
+  ];
+
+  fn view(id: PnpmFileId) -> serde_json::Value {
+    workspace(&load_ok(FILES)).view_in_root_terms(id).expect("the file is loaded")
+  }
+
+  #[test]
+  fn a_file_in_another_directory_is_viewed_from_the_root() {
+    assert_eq!(view(PnpmFileId::Local(0)), json!({"overrides": {"x": "link:vendor/x"}}));
+  }
+
+  #[test]
+  fn the_root_and_a_file_in_the_root_directory_are_viewed_as_written() {
+    assert_eq!(view(PnpmFileId::Local(1)), json!({"catalog": {"y": "link:./vendor/y"}}));
+    assert_eq!(view(PnpmFileId::Root)["catalogs"]["shared"]["r"], "link:./vendor/r");
+  }
+
+  #[test]
+  fn a_config_dependency_is_viewed_as_written() {
+    let disk = load_ok(&[
+      ("pnpm-workspace.yaml", POLICY_ROOT),
+      (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+      (POLICY_CONFIG, "catalogs:\n  shared:\n    r: link:../vendor/r\n"),
+    ]);
+    let view = workspace(&disk)
+      .view_in_root_terms(PnpmFileId::ConfigDep(0))
+      .expect("the config entry is loaded");
+    assert_eq!(view["catalogs"]["shared"]["r"], "link:../vendor/r");
+  }
+
+  #[test]
+  fn a_specifier_is_written_as_the_file_it_goes_in_reads_it() {
+    let disk = load_ok(FILES);
+    let workspace = workspace(&disk);
+    for (id, section, specifier, expected) in [
+      (PnpmFileId::Local(0), "overrides", "link:vendor/x", "link:../vendor/x"),
+      (PnpmFileId::Local(0), "overrides", "workspace:./p", "workspace:../p"),
+      (PnpmFileId::Local(0), "overrides", "^1.0.0", "^1.0.0"),
+      (PnpmFileId::Local(0), "catalog", "workspace:./p", "workspace:./p"),
+      (PnpmFileId::Local(1), "catalog", "link:./vendor/y", "link:./vendor/y"),
+      (PnpmFileId::Root, "catalogs", "link:vendor/r", "link:vendor/r"),
+    ] {
+      assert_eq!(
+        workspace.specifier_as_written(id, section, specifier),
+        expected,
+        "{id:?} {section} {specifier}"
+      );
+    }
+  }
+}
+
+mod reads_in_root_terms {
+  use super::*;
+
+  const FILES: &[(&str, &str)] = &[
+    (
+      "pnpm-workspace.yaml",
+      "include:\n  ./config/c.yaml: [catalog, catalogs.alpha, overrides, peerDependencyRules, patchedDependencies]\n  ./d.yaml: [catalogs.beta]\n",
+    ),
+    ("config/c.yaml", "catalog:\n  a: 1.0.0\ncatalogs:\n  alpha:\n    c: 1.0.0\n"),
+    ("d.yaml", "catalogs:\n  beta:\n    b: 1.0.0\n"),
+  ];
+
+  #[test]
+  fn a_file_in_another_directory_is_read_in_root_terms_for_catalogs_and_overrides() {
+    let disk = load_ok(FILES);
+    for section in ["catalog", "catalogs", "overrides"] {
+      assert!(workspace(&disk).reads_in_root_terms(PnpmFileId::Local(0), section), "{section}");
+    }
+  }
+
+  #[test]
+  fn the_root_and_a_file_in_the_root_directory_are_read_as_written() {
+    let disk = load_ok(FILES);
+    for section in ["catalog", "catalogs", "overrides"] {
+      assert!(!workspace(&disk).reads_in_root_terms(PnpmFileId::Root, section), "root {section}");
+      assert!(
+        !workspace(&disk).reads_in_root_terms(PnpmFileId::Local(1), section),
+        "root dir {section}"
+      );
+    }
+  }
+
+  #[test]
+  fn a_config_dependency_is_read_as_written() {
+    let disk = load_ok(&[
+      ("pnpm-workspace.yaml", POLICY_ROOT),
+      (POLICY_MANIFEST, r#"{"pnpm":{"config":"./config.yaml"}}"#),
+      (POLICY_CONFIG, "catalogs:\n  shared:\n    r: link:../vendor/r\n"),
+    ]);
+    for section in ["catalog", "catalogs", "overrides"] {
+      assert!(
+        !workspace(&disk).reads_in_root_terms(PnpmFileId::ConfigDep(0), section),
+        "{section}"
+      );
+    }
+  }
+}
