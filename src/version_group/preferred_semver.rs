@@ -495,7 +495,7 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
     if instance.specifier_with_preferred_semver_range_will_satisfy(preferred_specifier) {
       debug!("{L6}the preferred semver range will satisfy the highest semver version");
       debug!("{L7}mark as fixable error");
-      instance.mark_fixable(FixableInstance::SemverRangeMismatch, &its_specifier_with_preferred_range(instance));
+      mark_range_or_version_mismatch(instance, preferred_specifier);
     }
   } else if instance.already_equals(preferred_specifier) {
     debug!("{L5}it is identical to the highest semver version");
@@ -504,6 +504,17 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
   } else {
     debug!("{L5}it is different to the highest semver version");
     debug!("{L6}mark as error");
+    instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, preferred_specifier);
+  }
+}
+
+/// Adding its semver group's range is only enough if the result is written as
+/// the preferred specifier is. It may differ by more, such as by `workspace:`.
+fn mark_range_or_version_mismatch(instance: &Instance, preferred_specifier: &Rc<Specifier>) {
+  let with_its_range = its_specifier_with_preferred_range(instance);
+  if with_its_range.get_raw() == preferred_specifier.get_raw() {
+    instance.mark_fixable(FixableInstance::SemverRangeMismatch, &with_its_range);
+  } else {
     instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, preferred_specifier);
   }
 }

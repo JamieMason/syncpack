@@ -1669,6 +1669,21 @@ mod highest_or_lowest {
   }
 
   #[tokio::test]
+  async fn an_instance_which_differs_by_more_than_its_range_is_given_the_whole_specifier_at_once() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "workspace:2.0.1"}}),
+        json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "2.0.1"}}),
+      ])
+      .with_semver_group(json!({"packages": ["**"], "range": "^"}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    assert_eq!(instance.state.borrow().get_name(), "DiffersToHighestOrLowestSemver");
+    assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "^2.0.1");
+  }
+
+  #[tokio::test]
   async fn regression_test_for_issue_314() {
     let ctx = TestBuilder::new()
       .with_packages(vec![
