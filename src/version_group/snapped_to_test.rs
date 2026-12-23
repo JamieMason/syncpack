@@ -1443,3 +1443,49 @@ async fn earlier_packages_in_snap_to_take_precedence_over_later_ones() {
   assert_eq!(foo_in("aaa"), move_to_first_choice);
   assert_eq!(foo_in("follower"), move_to_first_choice);
 }
+
+/// The state `lint` gives `foo` in a follower whose semver group prefers `*`,
+/// and what it expects `foo` to be.
+async fn follower_preferring_any_version(target: &str, follower: &str) -> (InstanceState, Option<String>) {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": target}}),
+      json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": follower}}),
+    ])
+    .with_semver_group(json!({"packages": ["follower"], "range": "*"}))
+    .with_version_group(json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}))
+    .run()
+    .await;
+  let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of follower").unwrap();
+  let expected = instance.expected_specifier.borrow();
+  (
+    instance.state.borrow().clone(),
+    expected.as_ref().map(|specifier| specifier.get_raw().to_string()),
+  )
+}
+
+#[tokio::test]
+async fn a_follower_allowing_any_version_satisfies_the_target() {
+  for (target, follower) in [
+    ("1.1.0", "*"),
+    ("1.1.0", "latest"),
+    ("^1.1.0", "workspace:*"),
+    ("npm:bar@^1.1.0", "npm:bar@*"),
+  ] {
+    assert_eq!(
+      follower_preferring_any_version(target, follower).await,
+      (InstanceState::valid(SatisfiesSnapTarget), Some(follower.to_string())),
+    );
+  }
+}
+
+/// `*` of one package does not allow a version of another.
+#[tokio::test]
+async fn a_follower_is_moved_to_any_version_of_the_target_package() {
+  for follower in ["1.0.0", "*", "npm:baz@*"] {
+    assert_eq!(
+      follower_preferring_any_version("npm:bar@^1.1.0", follower).await,
+      (InstanceState::fixable(DiffersToSnapTarget), Some("npm:bar@*".to_string())),
+    );
+  }
+}

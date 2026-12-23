@@ -15,7 +15,7 @@ use {
     test::{
       random::{Random, first_to_break},
       samples::{
-        Judged, Project, Sample, consumer, judged, left_to_fix, samples, samples_with_catalogs, samples_with_snap_targets,
+        Judged, Project, Sample, consumer, judged, left_to_fix, local, samples, samples_with_catalogs, samples_with_snap_targets,
         samples_with_update_groups, small_sets, target, universe,
       },
     },
@@ -94,15 +94,9 @@ fn has_a_known_flaw(samples: &[Sample], project: &Project) -> bool {
   let is_same_minor = rule.and_then(|rule| rule.get("policy")).and_then(Value::as_str) == Some("sameMinor");
   let is_snapped_to = rule.is_some_and(|rule| rule.get("snapTo").is_some());
   samples.iter().any(|sample| {
-    is_preferred_any_version(sample)
-      || (is_same_minor && (sample.preferred_range.is_some() || is_short(sample)))
+    (is_same_minor && (sample.preferred_range.is_some() || is_short(sample)))
       || (is_snapped_to && sample.snap_place.is_some() && has_no_one_version(sample))
   })
-}
-
-/// In a semver group which prefers `*`.
-fn is_preferred_any_version(sample: &Sample) -> bool {
-  matches!(sample.preferred_range, Some(SemverRange::Any))
 }
 
 /// A version written without its minor or patch number, such as `^1`.
@@ -325,9 +319,14 @@ async fn any_version_is_left_as_it_is() {
 }
 
 #[tokio::test]
-#[ignore = "known flaw: a semver group which prefers `*` has `fix` write `*`, which is then told to change"]
 async fn a_semver_group_can_prefer_any_version() {
   assert_fix_settles(&[consumer("2.2.0", Some(SemverRange::Any))], &Project::default(), 2).await;
+  let follower = || consumer("2.2.0", Some(SemverRange::Any));
+  assert_fix_settles(&[target("npm:foo@^1.1.0", 0, false), follower()], &snapped_to(), 2).await;
+  assert_fix_settles(&[target("1.1.0", 0, false), follower()], &snapped_to(), 2).await;
+  assert_fix_settles(&[local("2.2.1"), follower()], &Project::default(), 2).await;
+  let lowest = group(json!({"preferVersion": "lowestSemver"}));
+  assert_fix_settles(&[consumer("1.0.0", None), follower()], &lowest, 2).await;
 }
 
 #[tokio::test]

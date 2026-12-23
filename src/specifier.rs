@@ -460,9 +460,9 @@ impl Specifier {
   /// - "1.2.3" + "^" → Some("^1.2.3")
   /// - "npm:@scope/package@1.2.3" + "^" → Some("npm:@scope/package@^1.2.3")
   /// - "*" + "^" → None
-  /// - "npm:@scope/package@1.2.3" + "*" → Some("npm:@scope/package")
+  /// - "npm:@scope/package@1.2.3" + "*" → Some("npm:@scope/package@*")
   /// - "^1" + "*" → "*"
-  /// - "npm:foo@^1" + "*" → "npm:foo"
+  /// - "npm:foo@^1" + "*" → "npm:foo@*"
   /// - "workspace:^1" + "*" → "workspace:*"
   /// - "git@github.com:npm/cli.git#^1" + "*" → "git@github.com:npm/cli.git"
   pub fn with_range(&self, range: &SemverRange) -> Option<Rc<Self>> {
@@ -474,7 +474,7 @@ impl Specifier {
         Self::WorkspaceProtocol(_) => Some(Self::new("workspace:*")),
         Self::Alias(s) => {
           if s.inner_specifier.get_semver_number().is_some() {
-            Some(Self::new(&format!("npm:{}", s.name)))
+            Some(Self::new(&format!("npm:{}@*", s.name)))
           } else {
             None
           }
@@ -767,10 +767,23 @@ impl Specifier {
     matches!(self, Self::WorkspaceProtocol(_))
   }
 
-  /// Is this `*`, `latest` or `x`, or an alias of one of them?
+  /// The package an `npm:` alias installs, when this is one.
+  pub fn get_alias_name(&self) -> Option<&str> {
+    match self {
+      Self::Alias(a) => Some(&a.name),
+      _ => None,
+    }
+  }
+
+  /// Is this `*`, `latest` or `x`, or one of them behind `npm:` or
+  /// `workspace:`?
   pub fn allows_any_version(&self) -> bool {
     match self {
       Self::Alias(a) => a.inner_specifier.allows_any_version(),
+      Self::WorkspaceProtocol(w) => matches!(
+        w.inner_specifier,
+        workspace_specifier::WorkspaceSpecifier::RangeOnly(SemverRange::Any)
+      ),
       _ => matches!(self, Self::Latest(_)),
     }
   }

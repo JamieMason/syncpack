@@ -6,6 +6,7 @@ use {
   super::indent,
   crate::{
     instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, ValidInstance},
+    semver_range::SemverRange,
     specifier::Specifier,
   },
   log::debug,
@@ -38,6 +39,16 @@ pub(super) fn its_own_specifier(instance: &Instance) -> Rc<Specifier> {
 /// group prefers.
 pub(super) fn its_specifier_with_preferred_range(instance: &Instance) -> Rc<Specifier> {
   instance.get_specifier_with_preferred_semver_range().unwrap()
+}
+
+/// Is this instance written to allow any version of the wanted package, as
+/// its semver group prefers? Then there is nothing more to ask of it.
+pub(super) fn follows_any_version(instance: &Instance, wanted_specifier: &Specifier) -> bool {
+  let written = &instance.descriptor.specifier;
+  instance.preferred_semver_range_is(&SemverRange::Any)
+    && written.allows_any_version()
+    && wanted_specifier.get_node_version().is_some()
+    && written.get_alias_name() == wanted_specifier.get_alias_name()
 }
 
 /// Mark an instance whose version no version group decides as `state`,

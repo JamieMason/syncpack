@@ -4,7 +4,8 @@ use {
     catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
     highest_eligible_for, indent, plainest,
     preferred_range::{
-      Wanted, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range, mark_unless_its_range_mismatches,
+      Wanted, follows_any_version, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range,
+      mark_unless_its_range_mismatches,
     },
     sort_updates_desc,
   },
@@ -191,6 +192,12 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
     debug!("{L6}strict mode is on");
   } else {
     debug!("{L5}it is not using the workspace protocol");
+  }
+  if follows_any_version(instance, local_specifier) {
+    debug!("{L5}it allows any version, as its semver group prefers");
+    debug!("{L6}mark as satisfying local");
+    instance.mark_valid(ValidInstance::SatisfiesLocal, &instance.descriptor.specifier);
+    return;
   }
   debug!("{L5}its version number (without a range):");
   if !instance.descriptor.specifier.has_same_version_number_as(local_specifier) {
@@ -392,6 +399,12 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
   if is_the_preferred_any_version(instance, preferred_specifier) {
     debug!("{L4}it is identical to the highest semver version, which allows any version");
     mark_unless_its_range_mismatches(instance, ValidInstance::IsHighestOrLowestSemver, 5);
+    return;
+  }
+  if follows_any_version(instance, preferred_specifier) {
+    debug!("{L4}it allows any version, as its semver group prefers");
+    debug!("{L5}mark as satisfying the highest semver version");
+    instance.mark_valid(ValidInstance::SatisfiesHighestOrLowestSemver, &instance.descriptor.specifier);
     return;
   }
   debug!("{L4}its version number (without a range):");

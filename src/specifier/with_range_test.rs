@@ -149,7 +149,7 @@ fn to_any() {
   test_pattern("", "*", &full_version_set);
 
   // Test npm aliases
-  test_pattern("npm:foo@", "npm:foo", &full_version_set);
+  test_pattern("npm:foo@", "npm:foo@*", &full_version_set);
 
   // Test workspace protocol
   test_pattern("workspace:", "workspace:*", &full_version_set);

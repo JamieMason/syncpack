@@ -601,6 +601,20 @@ mod local {
       },
     ]);
   }
+
+  #[tokio::test]
+  async fn any_version_satisfies_local_when_its_semver_group_prefers_it() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "foo", "version": "2.2.1"}),
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "*"}}),
+      ])
+      .with_semver_group(json!({"packages": ["package-a"], "range": "*"}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    assert_eq!(*instance.state.borrow(), InstanceState::valid(SatisfiesLocal));
+  }
 }
 
 mod highest_or_lowest {
@@ -1547,6 +1561,21 @@ mod highest_or_lowest {
         severity: None,
       },
     ]);
+  }
+
+  #[tokio::test]
+  async fn any_version_satisfies_the_lowest_semver_when_its_semver_group_prefers_it() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "*"}}),
+      ])
+      .with_semver_group(json!({"packages": ["package-b"], "range": "*"}))
+      .with_version_group(json!({"dependencies": ["foo"], "preferVersion": "lowestSemver"}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-b").unwrap();
+    assert_eq!(*instance.state.borrow(), InstanceState::valid(SatisfiesHighestOrLowestSemver));
   }
 
   #[tokio::test]
