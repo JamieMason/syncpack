@@ -121,6 +121,7 @@ export function linkAliases() {
     STATUS_IS_HIGHEST_OR_LOWEST_SEMVER: '/status/is-highest-or-lowest-semver/',
     STATUS_IS_IDENTICAL_TO_LOCAL: '/status/is-identical-to-local/',
     STATUS_IS_IDENTICAL_TO_PIN: '/status/is-identical-to-pin/',
+    STATUS_IS_IDENTICAL_TO_PIN_OVER_SEMVER_RANGE: '/status/is-identical-to-pin-over-semver-range/',
     STATUS_IS_IDENTICAL_TO_SNAP_TARGET: '/status/is-identical-to-snap-target/',
     STATUS_IS_IGNORED: '/status/is-ignored/',
     STATUS_IS_LOCAL_AND_VALID: '/status/is-local-and-valid/',

@@ -168,8 +168,12 @@ pub enum ValidInstance {
   /// - ✓ Instance is identical to every other instance in its version group
   IsNonSemverButIdentical,
   /// - ✓ Instance is identical to its pinned version group
-  /// - ✓ Instance matches its semver group
+  /// - ✓ No semver group asks for a different range which could be written on it
   IsIdenticalToPin,
+  /// - ✓ Instance is identical to the pinned version
+  /// - ! Its semver group asks for a different range
+  /// - ! Pinned version wins
+  IsIdenticalToPinOverSemverRange,
   /// - ✓ Instance's range satisfies all other ranges in its same range group
   /// - ✓ Instance matches its semver group
   SatisfiesSameRangeGroup,

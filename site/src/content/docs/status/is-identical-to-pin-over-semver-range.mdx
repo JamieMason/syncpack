@@ -1,0 +1,12 @@
+---
+title: IsIdenticalToPinOverSemverRange
+status: valid
+description: Dependency is the pinned version, so the range its semver group asks for is ignored
+---
+
+## When this happens
+
+- ✓ Instance is in a [Pinned](VERSION_GROUP_PINNED) version group
+- ✓ Instance is identical to the pinned version
+- ! Its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks for a different range
+- ! Pinned version wins

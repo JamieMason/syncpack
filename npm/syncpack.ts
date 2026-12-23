@@ -350,6 +350,7 @@ export type StatusCode =
   | 'IsHighestOrLowestSemver'
   | 'IsIdenticalToLocal'
   | 'IsIdenticalToPin'
+  | 'IsIdenticalToPinOverSemverRange'
   | 'IsIdenticalToSnapTarget'
   | 'IsIgnored'
   | 'IsScopedOverride'

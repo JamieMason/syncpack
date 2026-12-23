@@ -31,10 +31,7 @@ fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
     return refuse_to_pin_local(instance, pinned_specifier);
   }
   if instance.already_equals(pinned_specifier) {
-    debug!("{L3}it is identical to the pinned version");
-    debug!("{L4}mark as valid");
-    instance.mark_valid(ValidInstance::IsIdenticalToPin, pinned_specifier);
-    return;
+    return accept_the_pinned_specifier(instance, pinned_specifier);
   }
   debug!("{L3}it depends on the local instance");
   debug!("{L4}its version number (without a range):");
@@ -52,6 +49,22 @@ fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
   debug!("{L7}it differs to the pinned version");
   debug!("{L8}mark as error");
   instance.mark_fixable(FixableInstance::DiffersToPin, pinned_specifier);
+}
+
+/// The pin wins over a semver group which asks for it to be written with
+/// another range, so there is nothing to change.
+fn accept_the_pinned_specifier(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
+  debug!("{L3}it is identical to the pinned version");
+  let goes_against_its_semver_group = instance.must_match_preferred_semver_range()
+    && !instance.matches_preferred_semver_range()
+    && instance.get_specifier_with_preferred_semver_range().is_some();
+  let state = if goes_against_its_semver_group {
+    ValidInstance::IsIdenticalToPinOverSemverRange
+  } else {
+    ValidInstance::IsIdenticalToPin
+  };
+  debug!("{L4}mark as {state:?}");
+  instance.mark_valid(state, pinned_specifier);
 }
 
 /// Syncpack refuses to change a package's own /version property.

@@ -797,3 +797,19 @@ mod severity {
     );
   }
 }
+
+#[tokio::test]
+async fn an_instance_identical_to_the_pin_says_when_its_semver_group_is_not_applied() {
+  for (range, state) in [("^", "IsIdenticalToPinOverSemverRange"), ("", "IsIdenticalToPin")] {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      ])
+      .with_semver_group(json!({"packages": ["package-a"], "dependencies": ["foo"], "range": range}))
+      .with_version_group(json!({"dependencies": ["foo"], "pinVersion": "1.0.0"}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    assert_eq!(instance.state.borrow().get_name(), state, "{range}");
+  }
+}
