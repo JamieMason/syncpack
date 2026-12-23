@@ -1,0 +1,13 @@
+---
+title: IsHighestOrLowestSemverOverSemverRange
+status: valid
+description: Dependency keeps the winning version, so the `*` its semver group asks for is ignored
+---
+
+## When this happens
+
+- ✓ Instance is in a [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
+- ✓ Instance is identical to the lowest version in the group
+- ! Its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks for `*`
+- ✘ Another instance cannot take that version, so writing `*` would leave it with nothing to match
+- ! The version group wins

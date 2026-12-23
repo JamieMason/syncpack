@@ -100,6 +100,14 @@ pub(super) fn follows_any_version(instance: &Instance, wanted_specifier: &Specif
     && installed_package(instance, written) == installed_package(instance, wanted_specifier)
 }
 
+/// Will this instance in a `*` semver group still install a different package
+/// once it allows any version? Then adding the range is not enough.
+pub(super) fn allows_any_version_of_another_package(instance: &Instance, wanted_specifier: &Specifier) -> bool {
+  let written = &instance.descriptor.specifier;
+  instance.preferred_semver_range_is(&SemverRange::Any)
+    && installed_package(instance, written) != installed_package(instance, wanted_specifier)
+}
+
 /// The package which `specifier` installs where `instance` is: the one its
 /// `npm:` alias names, or else the dependency's own.
 fn installed_package<'a>(instance: &'a Instance, specifier: &'a Specifier) -> &'a str {

@@ -4,8 +4,8 @@ use {
     catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
     highest_eligible_for, indent, plainest,
     preferred_range::{
-      Wanted, excludes_its_own_version, follows_any_version, its_own_specifier, its_specifier_with_preferred_range,
-      mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
+      Wanted, allows_any_version_of_another_package, excludes_its_own_version, follows_any_version, its_own_specifier,
+      its_specifier_with_preferred_range, mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
     },
     sort_updates_desc,
   },
@@ -13,7 +13,10 @@ use {
     catalog_name::CatalogName,
     cli::UpdateTarget,
     context::Context,
-    instance::{FixableInstance, Instance, Name, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance, ValidInstance},
+    instance::{
+      FixableInstance, Instance, InstanceState, InvalidInstance, Name, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance,
+      ValidInstance,
+    },
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
     semver_range::SemverRange,
@@ -63,10 +66,15 @@ const THE_PREFERRED_VERSION: Wanted = Wanted {
 };
 
 fn get_highest_or_lowest_specifier(prefer_highest: bool, dep: &DependencyCore, arena: &[Instance]) -> Option<Rc<Specifier>> {
+  // `*` outranks every version. That is what highestSemver wants, and what
+  // happens when every instance is to be written that way. Otherwise, under
+  // lowestSemver, it would let any version count as lower than the one written
+  // in front of a `*` semver group.
+  let any_version_outranks = prefer_highest || consumer_peers(dep, arena).all(is_in_a_star_group);
   let specifiers = dep
     .peers(arena)
     .filter(|instance| instance.descriptor.specifier.get_node_version().is_some())
-    .map(as_ranked);
+    .map(|instance| as_ranked(instance, any_version_outranks));
   let preferred_of: fn(Vec<Rc<Specifier>>) -> Option<Rc<Specifier>> = if prefer_highest { plainest::highest } else { plainest::lowest };
   preferred_of(specifiers.collect()).map(|preferred| with_range_from_a_semver_group(preferred, preferred_of, dep, arena))
 }
@@ -74,13 +82,24 @@ fn get_highest_or_lowest_specifier(prefer_highest: bool, dep: &DependencyCore, a
 /// What an instance is ranked by: its specifier with the range its semver
 /// group asks for. `workspace:*` would have no version left to rank, so then
 /// it is ranked as it is written.
-fn as_ranked(instance: &Instance) -> Rc<Specifier> {
+fn as_ranked(instance: &Instance, any_version_outranks: bool) -> Rc<Specifier> {
   instance
     .preferred_semver_range
     .as_ref()
     .and_then(|range| instance.descriptor.specifier.with_range(range))
-    .filter(|with_range| with_range.get_node_version().is_some())
+    .filter(|with_range| {
+      if any_version_outranks {
+        with_range.get_node_version().is_some()
+      } else {
+        names_a_version(with_range)
+      }
+    })
     .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
+}
+
+/// Is there a version number in it? `*` allows every one of them.
+fn names_a_version(specifier: &Specifier) -> bool {
+  specifier.get_node_version().is_some() && !specifier.allows_any_version()
 }
 
 /// Does this instance already follow a `*` semver group, or will following its
@@ -132,7 +151,9 @@ pub(super) fn visit(dependencies: &Dependencies, prefer_highest: bool, ctx: &Con
       DecidedBy::LocalPackage(local_specifier) => visit_local_package(dep, ctx, &local_specifier),
       DecidedBy::CatalogProtocol => visit_catalog_protocol(dep, ctx, prefer_highest),
       DecidedBy::RegistryUpdates(highest_first) => visit_registry_updates(dep, ctx, &highest_first),
-      DecidedBy::PreferredSemver(preferred_specifier) => visit_preferred_semver(dep, &ctx.instances, &preferred_specifier, is_updating),
+      DecidedBy::PreferredSemver(preferred_specifier) => {
+        visit_preferred_semver(dep, &ctx.instances, &preferred_specifier, prefer_highest, is_updating)
+      }
       DecidedBy::Nothing => visit_non_semver(dep, &ctx.instances),
     }
   }
@@ -424,11 +445,66 @@ fn offer_highest_eligible_update(instance: &Instance, cli_target: UpdateTarget, 
   }
 }
 
-fn visit_preferred_semver(dep: &DependencyCore, arena: &[Instance], preferred_specifier: &Rc<Specifier>, is_updating: bool) {
+fn visit_preferred_semver(
+  dep: &DependencyCore,
+  arena: &[Instance],
+  preferred_specifier: &Rc<Specifier>,
+  prefer_highest: bool,
+  is_updating: bool,
+) {
   debug!("{L2}a highest semver version was found ({preferred_specifier:?})");
   dep.set_expected_specifier(preferred_specifier);
   for instance in consumers(dep, arena, 3) {
     match_to_preferred_semver(instance, preferred_specifier, is_updating);
+  }
+  if !prefer_highest && would_take_the_lowest_version_away(preferred_specifier, dep, arena) {
+    keep_it_in_star_groups(preferred_specifier, dep, arena);
+  }
+}
+
+/// Every peer which is not a catalog definition.
+fn consumer_peers<'a>(dep: &'a DependencyCore, arena: &'a [Instance]) -> impl Iterator<Item = &'a Instance> {
+  dep.peers(arena).filter(|instance| !instance.is_catalog_instance())
+}
+
+/// `fix` leaves such an instance allowing any version.
+fn is_in_a_star_group(instance: &Instance) -> bool {
+  instance.preferred_semver_range_is(&SemverRange::Any)
+}
+
+/// Would writing `*` on every instance in a `*` semver group leave the others
+/// to be judged against something else on the next run? They are not when one
+/// of them will be written as the lowest version is, or all of them alike.
+fn would_take_the_lowest_version_away(lowest: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance]) -> bool {
+  let others: Vec<&Instance> = consumer_peers(dep, arena)
+    .filter(|instance| !is_in_a_star_group(instance))
+    .collect();
+  let will_be = |instance: &Instance| {
+    let expected = instance.expected_specifier.borrow();
+    let is_settled = !matches!(*instance.state.borrow(), InstanceState::Invalid(InvalidInstance::Conflict(_)));
+    expected
+      .as_ref()
+      .filter(|_| is_settled)
+      .map(|expected| expected.get_raw().to_string())
+  };
+  let outcomes: Vec<Option<String>> = others.iter().map(|instance| will_be(instance)).collect();
+  let one_has_it = outcomes.iter().any(|outcome| outcome.as_deref() == Some(lowest.get_raw()));
+  let all_alike = outcomes.windows(2).all(|pair| pair[0] == pair[1]) && outcomes.first().is_some_and(Option::is_some);
+  names_a_version(lowest) && !others.is_empty() && !one_has_it && !all_alike
+}
+
+/// The version group wins over a `*` semver group whose instances alone have
+/// the lowest version.
+fn keep_it_in_star_groups(lowest: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance]) {
+  let holders = consumer_peers(dep, arena)
+    .filter(|instance| is_in_a_star_group(instance) && instance.descriptor.specifier.has_same_version_number_as(lowest));
+  for instance in holders {
+    debug!("{L4}its `*` semver group would leave nothing with the lowest semver version");
+    if instance.already_equals(lowest) {
+      instance.mark_valid(ValidInstance::IsHighestOrLowestSemverOverSemverRange, lowest);
+    } else {
+      instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, lowest);
+    }
   }
 }
 
@@ -450,7 +526,9 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
     return;
   }
   debug!("{L4}its version number (without a range):");
-  if !instance.descriptor.specifier.has_same_version_number_as(preferred_specifier) {
+  let is_to_be_moved = !instance.descriptor.specifier.has_same_version_number_as(preferred_specifier)
+    || allows_any_version_of_another_package(instance, preferred_specifier);
+  if is_to_be_moved {
     debug!("{L5}differs to the highest semver version");
     debug!("{L6}mark as error");
     mark_to_be_moved(

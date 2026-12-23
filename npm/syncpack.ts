@@ -348,6 +348,7 @@ export type StatusCode =
   | 'IsCatalog'
   | 'IsCatalogDefinition'
   | 'IsHighestOrLowestSemver'
+  | 'IsHighestOrLowestSemverOverSemverRange'
   | 'IsIdenticalToLocal'
   | 'IsIdenticalToPin'
   | 'IsIdenticalToPinOverSemverRange'

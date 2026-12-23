@@ -1657,6 +1657,53 @@ mod highest_or_lowest {
   }
 
   #[tokio::test]
+  async fn a_version_in_a_star_semver_group_is_ranked_by_its_own_version() {
+    let found = expected_beside_a_semver_group("lowestSemver", "*", &["2.0.0", "1.0.0"]).await;
+    assert_eq!(found, ["1.0.0", "*"]);
+  }
+
+  #[tokio::test]
+  async fn a_star_semver_group_gives_way_when_nothing_else_could_keep_the_lowest_version() {
+    for range in ["<", ">"] {
+      let ctx = TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+          json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+        ])
+        .with_semver_group(json!({"packages": ["package-a"], "range": "*"}))
+        .with_semver_group(json!({"packages": ["package-b"], "range": range}))
+        .with_version_group(json!({"dependencies": ["foo"], "preferVersion": "lowestSemver"}))
+        .run()
+        .await;
+      let state_of = |id: &str| ctx.instances.iter().find(|i| i.id == id).unwrap().state.borrow().get_name();
+      assert_eq!(
+        state_of("foo in /dependencies of package-a"),
+        "IsHighestOrLowestSemverOverSemverRange"
+      );
+      assert_eq!(
+        state_of("foo in /dependencies of package-b"),
+        "MismatchConflictsWithHighestOrLowestSemver"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn a_star_semver_group_writes_off_an_alias_of_the_lowest_version_at_once() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "npm:bar@1.0.0"}}),
+        json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      ])
+      .with_semver_group(json!({"packages": ["package-a"], "range": "*"}))
+      .with_version_group(json!({"dependencies": ["foo"], "preferVersion": "lowestSemver"}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    assert_eq!(instance.state.borrow().get_name(), "DiffersToHighestOrLowestSemver");
+    assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "*");
+  }
+
+  #[tokio::test]
   async fn a_workspace_specifier_in_a_star_semver_group_is_ranked_by_its_own_version() {
     let found = expected_beside_a_semver_group("lowestSemver", "*", &["2.2.0", "workspace:^2.0.0"]).await;
     assert_eq!(found, ["workspace:^2.0.0", "workspace:*"]);

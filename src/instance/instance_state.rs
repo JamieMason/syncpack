@@ -174,6 +174,12 @@ pub enum ValidInstance {
   /// - ! Its semver group asks for a different range
   /// - ! Pinned version wins
   IsIdenticalToPinOverSemverRange,
+  /// - ✓ Instance is in a lowestSemver version group
+  /// - ✓ Instance is identical to the lowest version
+  /// - ! Its semver group asks for `*`
+  /// - ✘ Another instance cannot take that version
+  /// - ! The version group wins, or nothing would have the version
+  IsHighestOrLowestSemverOverSemverRange,
   /// - ✓ Instance's range satisfies all other ranges in its same range group
   /// - ✓ Instance matches its semver group
   SatisfiesSameRangeGroup,
