@@ -102,13 +102,21 @@ fn names_a_version(specifier: &Specifier) -> bool {
 fn is_left_without_a_version(instance: &Instance, range: &SemverRange, preferred: &Specifier) -> bool {
   let written = &instance.descriptor.specifier;
   let stays_on_its_version = written.has_same_version_number_as(preferred);
-  let loses_it_there = || {
-    written
-      .with_range(range)
-      .is_some_and(|following| following.get_node_version().is_none())
-  };
+  let loses_it_there = || is_left_with_no_version_by(written, range);
   let already_allows_any = matches!(range, SemverRange::Any) && written.allows_any_version();
   already_allows_any || (stays_on_its_version && loses_it_there())
+}
+
+/// `workspace:1.0.0` written with the range `*` is `workspace:*`.
+fn is_left_with_no_version_by(written: &Specifier, range: &SemverRange) -> bool {
+  written
+    .with_range(range)
+    .is_some_and(|following| following.get_node_version().is_none())
+}
+
+/// Will following its `*` semver group take its version number away?
+fn loses_its_version(instance: &Instance) -> bool {
+  is_in_a_star_group(instance) && is_left_with_no_version_by(&instance.descriptor.specifier, &SemverRange::Any)
 }
 
 /// A semver group's range stays on its instances whichever version wins, and
@@ -330,12 +338,32 @@ fn visit_preferred_semver(
   is_updating: bool,
 ) {
   debug!("{L2}a highest semver version was found ({preferred_specifier:?})");
+  match_all_to(preferred_specifier, dep, arena, is_updating);
+  if !would_take_the_version_away(preferred_specifier, dep, arena) {
+    return;
+  }
+  // Under highestSemver `*` outranks every version, so only a rewrite which
+  // leaves no version number, such as to `workspace:*`, can take it away.
+  let is_preferred_version = |instance: &Instance| instance.descriptor.specifier.has_same_version_number_as(preferred_specifier);
+  let is_taken_away = |instance: &Instance| is_preferred_version(instance) && loses_its_version(instance);
+  if !prefer_highest {
+    keep_it_in_star_groups(preferred_specifier, dep, arena);
+  } else if consumer_peers(dep, arena).any(is_taken_away) {
+    let will_keep_it = consumer_peers(dep, arena)
+      .filter(|instance| !is_taken_away(instance))
+      .filter_map(what_it_will_be)
+      .filter(|specifier| specifier.has_same_version_number_as(preferred_specifier));
+    match plainest::highest(will_keep_it) {
+      Some(as_it_will_be_written) => match_all_to(&as_it_will_be_written, dep, arena, is_updating),
+      None => keep_it_in_star_groups(preferred_specifier, dep, arena),
+    }
+  }
+}
+
+fn match_all_to(preferred_specifier: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance], is_updating: bool) {
   dep.set_expected_specifier(preferred_specifier);
   for instance in consumers(dep, arena, 3) {
     match_to_preferred_semver(instance, preferred_specifier, is_updating);
-  }
-  if !prefer_highest && would_take_the_lowest_version_away(preferred_specifier, dep, arena) {
-    keep_it_in_star_groups(preferred_specifier, dep, arena);
   }
 }
 
@@ -346,36 +374,38 @@ fn is_in_a_star_group(instance: &Instance) -> bool {
 
 /// Would writing `*` on every instance in a `*` semver group leave the others
 /// to be judged against something else on the next run? They are not when one
-/// of them will be written as the lowest version is, or all of them alike.
-fn would_take_the_lowest_version_away(lowest: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance]) -> bool {
+/// of them will be written as the preferred version is, or all of them alike.
+fn would_take_the_version_away(preferred: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance]) -> bool {
   let others: Vec<&Instance> = consumer_peers(dep, arena)
     .filter(|instance| !is_in_a_star_group(instance))
     .collect();
-  let will_be = |instance: &Instance| {
-    let expected = instance.expected_specifier.borrow();
-    let is_settled = !matches!(*instance.state.borrow(), InstanceState::Invalid(InvalidInstance::Conflict(_)));
-    expected
-      .as_ref()
-      .filter(|_| is_settled)
-      .map(|expected| expected.get_raw().to_string())
-  };
-  let outcomes: Vec<Option<String>> = others.iter().map(|instance| will_be(instance)).collect();
-  let one_has_it = outcomes.iter().any(|outcome| outcome.as_deref() == Some(lowest.get_raw()));
+  let outcomes: Vec<Option<String>> = others
+    .iter()
+    .map(|instance| what_it_will_be(instance).map(|specifier| specifier.get_raw().to_string()))
+    .collect();
+  let one_has_it = outcomes.iter().any(|outcome| outcome.as_deref() == Some(preferred.get_raw()));
   let all_alike = outcomes.windows(2).all(|pair| pair[0] == pair[1]) && outcomes.first().is_some_and(Option::is_some);
-  names_a_version(lowest) && !others.is_empty() && !one_has_it && !all_alike
+  names_a_version(preferred) && !others.is_empty() && !one_has_it && !all_alike
+}
+
+/// The specifier `fix` leaves a marked instance with, unless it is in a
+/// conflict which `fix` cannot settle.
+fn what_it_will_be(instance: &Instance) -> Option<Rc<Specifier>> {
+  let is_settled = !matches!(*instance.state.borrow(), InstanceState::Invalid(InvalidInstance::Conflict(_)));
+  instance.expected_specifier.borrow().clone().filter(|_| is_settled)
 }
 
 /// The version group wins over a `*` semver group whose instances alone have
-/// the lowest version.
-fn keep_it_in_star_groups(lowest: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance]) {
+/// the version it prefers.
+fn keep_it_in_star_groups(preferred: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance]) {
   let holders = consumer_peers(dep, arena)
-    .filter(|instance| is_in_a_star_group(instance) && instance.descriptor.specifier.has_same_version_number_as(lowest));
+    .filter(|instance| is_in_a_star_group(instance) && instance.descriptor.specifier.has_same_version_number_as(preferred));
   for instance in holders {
-    debug!("{L4}its `*` semver group would leave nothing with the lowest semver version");
-    if instance.already_equals(lowest) {
-      instance.mark_valid(ValidInstance::IsHighestOrLowestSemverOverSemverRange, lowest);
+    debug!("{L4}its `*` semver group would leave nothing with the preferred semver version");
+    if instance.already_equals(preferred) {
+      instance.mark_valid(ValidInstance::IsHighestOrLowestSemverOverSemverRange, preferred);
     } else {
-      instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, lowest);
+      instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, preferred);
     }
   }
 }

@@ -100,7 +100,7 @@ fn group(rule: Value) -> Project {
   version_group.as_object_mut().unwrap().extend(rule.as_object().unwrap().clone());
   Project {
     version_group: Some(version_group),
-    ..Project::default()
+    ..foo_developed_elsewhere()
   }
 }
 
@@ -110,7 +110,9 @@ fn preferred_semver_projects() -> Vec<Project> {
     ..group(json!({"preferVersion": "highestSemver"}))
   };
   vec![
+    // Here `workspace:` names a package which is missing.
     Project::default(),
+    foo_developed_elsewhere(),
     group(json!({"preferVersion": "highestSemver"})),
     group(json!({"preferVersion": "lowestSemver"})),
     strict,
@@ -343,17 +345,43 @@ async fn fix_settles_in_one_run_beside_a_range_without_the_version() {
 #[tokio::test]
 async fn fix_settles_beside_a_workspace_version_in_a_star_semver_group() {
   let star = || consumer("workspace:^2.0.1", Some(SemverRange::Any));
-  assert_fix_settles(&[consumer("2.0.0", Some(SemverRange::Gt)), star()], &Project::default()).await;
-  assert_fix_settles(&[consumer("2.0.1", Some(SemverRange::Lte)), star()], &Project::default()).await;
+  let project = foo_developed_elsewhere();
+  assert_fix_settles(&[consumer("2.0.0", Some(SemverRange::Gt)), star()], &project).await;
+  assert_fix_settles(&[consumer("2.0.1", Some(SemverRange::Lte)), star()], &project).await;
 }
 
 #[tokio::test]
-#[ignore = "known flaw: the winning `workspace:` version becomes `workspace:*`, and those given its `workspace:` then differ"]
 async fn fix_settles_when_the_winning_workspace_version_becomes_any() {
   let samples = [
     consumer(">=2.1.1 <3.0.0", Some(SemverRange::Lte)),
     consumer("1.1.1", Some(SemverRange::Lte)),
     consumer("workspace:1.1.1", Some(SemverRange::Any)),
   ];
-  assert_fix_settles(&samples, &Project::default()).await;
+  assert_fix_settles(&samples, &foo_developed_elsewhere()).await;
+}
+
+#[tokio::test]
+async fn fix_settles_when_another_instance_is_moved_onto_the_winning_workspace_version() {
+  let samples = [
+    consumer("1.2.1", Some(SemverRange::Lt)),
+    consumer(">1.0.0", Some(SemverRange::Lte)),
+    consumer("workspace:2.0.0", Some(SemverRange::Any)),
+  ];
+  assert_fix_settles(&samples, &foo_developed_elsewhere()).await;
+}
+
+#[tokio::test]
+async fn fix_settles_when_only_a_workspace_version_in_a_star_semver_group_has_a_version() {
+  let samples = [
+    consumer("beta", Some(SemverRange::Lt)),
+    consumer("workspace:1.1.0", Some(SemverRange::Any)),
+  ];
+  assert_fix_settles(&samples, &foo_developed_elsewhere()).await;
+}
+
+fn foo_developed_elsewhere() -> Project {
+  Project {
+    foo_is_developed_elsewhere: true,
+    ..Project::default()
+  }
 }

@@ -6,8 +6,10 @@ description: Dependency keeps the winning version, so the `*` its semver group a
 
 ## When this happens
 
-- ✓ Instance is in a [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
-- ✓ Instance is identical to the lowest version in the group
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
+- ✓ Instance is identical to the version which wins in that group
 - ! Its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks for `*`
 - ✘ Another instance cannot take that version, so writing `*` would leave it with nothing to match
 - ! The version group wins
+
+In a highestSemver group, `*` outranks every version, so this only happens to `workspace:1.0.0`. Writing its range would give `workspace:*`, which has no version number.

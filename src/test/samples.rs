@@ -250,6 +250,10 @@ pub struct Project {
   pub is_pnpm: bool,
   /// Must a `workspace:` specifier have the version of the local package?
   pub strict: bool,
+  /// Is `foo` developed here, its own version outside the version group, when
+  /// no sample is that version? Or else a `workspace:` specifier is reported,
+  /// and no rule is put to it.
+  pub foo_is_developed_elsewhere: bool,
 }
 
 /// What the rules made of one sample.
@@ -354,9 +358,15 @@ fn builder(samples: &[Sample], order: &[usize], project: &Project) -> TestBuilde
       .with_update_target(*target)
       .with_version_group(json!({"packages": ["bystander"], "preferVersion": "highestSemver"}));
   }
+  let mut version_group = project.version_group.clone();
+  if project.foo_is_developed_elsewhere && !samples.iter().any(|sample| sample.is_local) {
+    packages.push(("foo".to_string(), json!({"name": "foo", "version": "1.0.0"})));
+    let group = version_group.get_or_insert_with(|| json!({"dependencies": ["foo"]}));
+    group["dependencyTypes"] = json!(["!local"]);
+  }
   builder = builder.with_packages(packages.into_iter().map(|(_, package)| package).collect());
-  match &project.version_group {
-    Some(version_group) => builder.with_version_group(version_group.clone()),
+  match version_group {
+    Some(version_group) => builder.with_version_group(version_group),
     None => builder,
   }
 }
