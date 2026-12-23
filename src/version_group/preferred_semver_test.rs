@@ -1489,6 +1489,67 @@ mod highest_or_lowest {
   }
 
   #[tokio::test]
+  async fn a_lone_any_version_is_the_highest_semver() {
+    for raw in ["*", "latest", "x", "npm:bar@*"] {
+      let ctx = TestBuilder::new()
+        .with_packages(vec![json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": raw}})])
+        .run()
+        .await;
+      expect(&ctx).to_have_instances(vec![
+        ExpectedInstance {
+          state: InstanceState::valid(IsLocalAndValid),
+          dependency_name: "package-a",
+          id: "package-a in /version of package-a",
+          actual: "0.0.0",
+          expected: Some("0.0.0"),
+          overridden: None,
+          severity: None,
+        },
+        ExpectedInstance {
+          state: InstanceState::valid(IsHighestOrLowestSemver),
+          dependency_name: "foo",
+          id: "foo in /dependencies of package-a",
+          actual: raw,
+          expected: Some(raw),
+          overridden: None,
+          severity: None,
+        },
+      ]);
+    }
+  }
+
+  /// `*` has no version number to write a range in front of, so the semver
+  /// group has nothing to ask of it.
+  #[tokio::test]
+  async fn a_lone_any_version_is_left_alone_by_a_semver_group() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "*"}})])
+      .with_semver_group(json!({"dependencies": ["foo"], "range": "^"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "package-a",
+        id: "package-a in /version of package-a",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsHighestOrLowestSemver),
+        dependency_name: "foo",
+        id: "foo in /dependencies of package-a",
+        actual: "*",
+        expected: Some("*"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  #[tokio::test]
   async fn regression_test_for_issue_314() {
     let ctx = TestBuilder::new()
       .with_packages(vec![

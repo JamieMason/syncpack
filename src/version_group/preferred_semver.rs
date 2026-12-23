@@ -389,6 +389,11 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
     instance.mark_valid(ValidInstance::IsIgnored, &instance.descriptor.specifier);
     return;
   }
+  if is_the_preferred_any_version(instance, preferred_specifier) {
+    debug!("{L4}it is identical to the highest semver version, which allows any version");
+    mark_unless_its_range_mismatches(instance, ValidInstance::IsHighestOrLowestSemver, 5);
+    return;
+  }
   debug!("{L4}its version number (without a range):");
   if !instance.descriptor.specifier.has_same_version_number_as(preferred_specifier) {
     debug!("{L5}differs to the highest semver version");
@@ -431,6 +436,12 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
     debug!("{L6}mark as error");
     instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, preferred_specifier);
   }
+}
+
+/// `*` and `latest` have no version number to compare, so only their text
+/// says whether an instance already is the preferred one.
+fn is_the_preferred_any_version(instance: &Instance, preferred_specifier: &Specifier) -> bool {
+  preferred_specifier.allows_any_version() && instance.descriptor.specifier.get_raw() == preferred_specifier.get_raw()
 }
 
 /// With no semver version among them, the instances can only be told to be

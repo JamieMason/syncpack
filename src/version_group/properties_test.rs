@@ -94,15 +94,15 @@ fn has_a_known_flaw(samples: &[Sample], project: &Project) -> bool {
   let is_same_minor = rule.and_then(|rule| rule.get("policy")).and_then(Value::as_str) == Some("sameMinor");
   let is_snapped_to = rule.is_some_and(|rule| rule.get("snapTo").is_some());
   samples.iter().any(|sample| {
-    is_any_version(sample)
+    is_preferred_any_version(sample)
       || (is_same_minor && (sample.preferred_range.is_some() || is_short(sample)))
       || (is_snapped_to && sample.snap_place.is_some() && has_no_one_version(sample))
   })
 }
 
-/// `*` and `latest`, or in a semver group which prefers `*`.
-fn is_any_version(sample: &Sample) -> bool {
-  ["*", "latest"].contains(&sample.raw.as_str()) || matches!(sample.preferred_range, Some(SemverRange::Any))
+/// In a semver group which prefers `*`.
+fn is_preferred_any_version(sample: &Sample) -> bool {
+  matches!(sample.preferred_range, Some(SemverRange::Any))
 }
 
 /// A version written without its minor or patch number, such as `^1`.
@@ -318,7 +318,6 @@ async fn assert_fix_settles(samples: &[Sample], project: &Project, runs: usize) 
 }
 
 #[tokio::test]
-#[ignore = "known flaw: `*` and `latest` are told to change to what they are"]
 async fn any_version_is_left_as_it_is() {
   for raw in ["*", "latest"] {
     assert_fix_settles(&[consumer(raw, None)], &Project::default(), 1).await;

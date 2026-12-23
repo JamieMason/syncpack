@@ -767,6 +767,14 @@ impl Specifier {
     matches!(self, Self::WorkspaceProtocol(_))
   }
 
+  /// Is this `*`, `latest` or `x`, or an alias of one of them?
+  pub fn allows_any_version(&self) -> bool {
+    match self {
+      Self::Alias(a) => a.inner_specifier.allows_any_version(),
+      _ => matches!(self, Self::Latest(_)),
+    }
+  }
+
   pub fn is_link(&self) -> bool {
     matches!(self, Self::Link(_))
   }
