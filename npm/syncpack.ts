@@ -360,6 +360,7 @@ export type StatusCode =
   | 'SatisfiesLocal'
   | 'SatisfiesSameRangeGroup'
   | 'SatisfiesSameMinorGroup'
+  | 'SatisfiesSameMinorOverSemverRange'
   | 'MatchesSemverGroup'
   | 'SatisfiesSnapTarget'
   | 'DiffersToCatalog'

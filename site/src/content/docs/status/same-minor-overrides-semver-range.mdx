@@ -9,9 +9,9 @@ import SeverityTable from "@partials/severity/table-fixable.mdx";
 ## When this happens
 
 - ✓ Instance has same major.minor as all other instances in its group
-- ✓ Instance matches its [With Range](SEMVER_GROUP_WITH_RANGE) semver group
-- ! The semver group requires a range which would break [Same Minor](VERSION_GROUP_SAME_MINOR) policy
-- ! Same minor policy wins
+- ✘ Instance's semver range, such as `^`, would allow another MAJOR.MINOR to be installed
+- ✓ It has no [With Range](SEMVER_GROUP_WITH_RANGE) semver group, or matches one which asks for that range
+- ! [Same Minor](VERSION_GROUP_SAME_MINOR) policy wins
 
 ## Severity
 

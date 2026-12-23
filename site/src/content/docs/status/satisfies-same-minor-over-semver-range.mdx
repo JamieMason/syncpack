@@ -1,0 +1,13 @@
+---
+title: SatisfiesSameMinorOverSemverRange
+status: valid
+description: Dependency is within its same minor group, so the wider range its semver group asks for is ignored
+---
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ Instance has the same MAJOR.MINOR as the rest of its group
+- ✓ Instance's range is exact or `~`, so it cannot install another MAJOR.MINOR
+- ! Its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks for a range which would break [Same Minor](VERSION_GROUP_SAME_MINOR), such as `^` or `<=`
+- ! Same minor policy wins

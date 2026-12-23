@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9, PreferVersion, plainest},
+  super::{Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, PreferVersion, plainest},
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance},
@@ -16,6 +16,11 @@ mod same_minor_test;
 
 fn is_safe_range(range: &SemverRange) -> bool {
   matches!(range, SemverRange::Exact | SemverRange::Patch)
+}
+
+/// Is it written with a range which cannot install another minor?
+fn has_safe_range(specifier: &Specifier) -> bool {
+  specifier.get_semver_range().as_ref().is_some_and(is_safe_range)
 }
 
 fn get_highest_or_lowest_minor_specifier(
@@ -138,6 +143,9 @@ fn visit_instance_at_correct_minor(instance: &Instance, actual_specifier: &Rc<Sp
         debug!("{L7}instance mismatches its semver group but cannot take the preferred range");
         instance.mark_valid(ValidInstance::SatisfiesSameMinorGroup, actual_specifier);
       }
+    } else if has_safe_range(actual_specifier) {
+      debug!("{L6}preferred range is unsafe ({preferred_range:?}) but the instance's own range is safe");
+      instance.mark_valid(ValidInstance::SatisfiesSameMinorOverSemverRange, actual_specifier);
     } else if let Some(patched) = actual_specifier.with_range(&SemverRange::Patch) {
       debug!("{L6}preferred range is unsafe ({preferred_range:?})");
       if instance.matches_preferred_semver_range() {
@@ -180,25 +188,18 @@ fn determine_fix_specifier_for_wrong_minor(
   actual_specifier: &Rc<Specifier>,
   fix_target: &Rc<Specifier>,
 ) -> Rc<Specifier> {
-  let range_to_apply = if let Some(preferred_range) = &instance.preferred_semver_range {
-    debug!("{L8}instance has semver group preferring {preferred_range:?}");
-    if is_safe_range(preferred_range) {
-      debug!("{L9}preferred range is safe — applying to fix target");
+  let range_to_apply = match &instance.preferred_semver_range {
+    Some(preferred_range) if is_safe_range(preferred_range) => {
+      debug!("{L8}its semver group prefers a safe range ({preferred_range:?})");
       Some(preferred_range.clone())
-    } else {
-      debug!("{L9}preferred range is unsafe — forcing ~ on fix target");
-      Some(SemverRange::Patch)
     }
-  } else {
-    match actual_specifier.get_semver_range() {
-      Some(ref range) if is_safe_range(range) => {
-        debug!("{L8}no semver group, on-disk range is safe ({range:?}) — preserving");
-        None
-      }
-      _ => {
-        debug!("{L8}no semver group, on-disk range is unsafe or absent — forcing ~");
-        Some(SemverRange::Patch)
-      }
+    _ if has_safe_range(actual_specifier) => {
+      debug!("{L8}its own range is safe — preserving");
+      None
+    }
+    _ => {
+      debug!("{L8}its own range is unsafe or absent — forcing ~");
+      Some(SemverRange::Patch)
     }
   };
   let fix_target_version = fix_target.get_node_version().unwrap();

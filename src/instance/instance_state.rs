@@ -180,6 +180,11 @@ pub enum ValidInstance {
   /// - ✓ Instance matches its same minor group
   /// - ✓ Instance matches its semver group
   SatisfiesSameMinorGroup,
+  /// - ✓ Instance matches its same minor group
+  /// - ✓ Instance's range is exact or ~
+  /// - ! Its semver group asks for a range which would break same minor policy
+  /// - ! Same minor policy wins
+  SatisfiesSameMinorOverSemverRange,
   /// - ✓ Instance is identical to a matching snapTo instance
   /// - ✓ No semver group asks for a range which could be written on it
   IsIdenticalToSnapTarget,
@@ -260,8 +265,8 @@ pub enum FixableInstance {
   /// - ! Pinned version wins
   PinOverridesSemverRangeMismatch,
   /// - ✓ Instance has same major.minor as all other instances in its group
-  /// - ✓ Instance matches its semver group
-  /// - ! The semver group requires a range which would break same minor policy
+  /// - ✘ Instance's range, such as ^, would allow another minor to be installed
+  /// - ✓ It has no semver group, or matches one which asks for that range
   /// - ! Same minor policy wins
   SameMinorOverridesSemverRange,
   /// - ✓ Instance has same major.minor as all other instances in its group

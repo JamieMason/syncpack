@@ -92,9 +92,7 @@ async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged], 
 fn has_a_known_flaw(samples: &[Sample], project: &Project) -> bool {
   let rule = project.version_group.as_ref();
   let is_same_minor = rule.and_then(|rule| rule.get("policy")).and_then(Value::as_str) == Some("sameMinor");
-  samples
-    .iter()
-    .any(|sample| is_same_minor && (sample.preferred_range.is_some() || is_short(sample)))
+  samples.iter().any(|sample| is_same_minor && is_short(sample))
 }
 
 /// A version written without its minor or patch number, such as `^1`.
@@ -329,7 +327,6 @@ async fn a_snap_target_need_not_be_one_version() {
 }
 
 #[tokio::test]
-#[ignore = "known flaw: sameMinor reports the range it wrote, when a semver group prefers another"]
 async fn same_minor_settles_beside_a_semver_group() {
   let project = group(json!({"policy": "sameMinor"}));
   assert_fix_settles(&[consumer("2.0.0", Some(SemverRange::Lte))], &project, 2).await;

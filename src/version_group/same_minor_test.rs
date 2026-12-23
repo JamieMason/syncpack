@@ -139,6 +139,41 @@ async fn non_semver_differing() {
 // Major mismatch gate
 // ═══════════════════════════════════════════════════════════════════════
 
+/// The state and expected specifier of `foo` in `package-b`, whose semver
+/// group prefers `^`, beside `package-a` which has `other`.
+async fn in_a_caret_semver_group(specifier: &str, other: &str) -> (InstanceState, String) {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": other}}),
+      json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": specifier}}),
+    ])
+    .with_semver_group(json!({"packages": ["package-b"], "range": "^"}))
+    .with_version_group(json!({"dependencies": ["foo"], "policy": "sameMinor", "preferVersion": "highestSemver"}))
+    .run()
+    .await;
+  let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-b").unwrap();
+  let expected = instance.expected_specifier.borrow();
+  (instance.state.borrow().clone(), expected.as_ref().unwrap().get_raw().to_string())
+}
+
+#[tokio::test]
+async fn a_safe_range_is_left_alone_despite_a_wider_semver_group() {
+  for specifier in ["2.0.0", "~2.0.0"] {
+    assert_eq!(
+      in_a_caret_semver_group(specifier, "2.0.0").await,
+      (InstanceState::valid(SatisfiesSameMinorOverSemverRange), specifier.to_string()),
+    );
+  }
+}
+
+#[tokio::test]
+async fn a_safe_range_is_kept_when_moved_to_another_minor() {
+  assert_eq!(
+    in_a_caret_semver_group("2.0.0", "2.1.0").await,
+    (InstanceState::fixable(DiffersToHighestOrLowestSemverMinor), "2.1.0".to_string()),
+  );
+}
+
 #[tokio::test]
 async fn major_mismatch_marks_all_unfixable() {
   let ctx = TestBuilder::new()
@@ -635,7 +670,7 @@ async fn has_semver_number_which_satisfies_every_other_but_range_mismatches_inco
       "name": "my-project",
       "version": "1.0.0",
       "dependencies": { "foo": "21.3.0" },
-      "peerDependencies": { "foo": "21.3.5" }
+      "peerDependencies": { "foo": ">=21.3.5" }
     })])
     .with_semver_group(json!({
       "dependencyTypes": ["peer"],
@@ -670,7 +705,7 @@ async fn has_semver_number_which_satisfies_every_other_but_range_mismatches_inco
       state: InstanceState::fixable(SameMinorOverridesSemverRangeMismatch),
       dependency_name: "foo",
       id: "foo in /peerDependencies of my-project",
-      actual: "21.3.5",
+      actual: ">=21.3.5",
       expected: Some("~21.3.5"),
       overridden: Some("^21.3.5"),
       severity: None,
@@ -1001,7 +1036,7 @@ async fn minor_mismatch_highest_unsafe_caret_semver_group_forced_to_tilde_on_fix
       json!({
         "name": "pkg-a",
         "version": "1.0.0",
-        "dependencies": { "foo": "21.3.0" }
+        "dependencies": { "foo": "^21.3.0" }
       }),
       json!({
         "name": "pkg-b",
@@ -1043,7 +1078,7 @@ async fn minor_mismatch_highest_unsafe_caret_semver_group_forced_to_tilde_on_fix
       state: InstanceState::fixable(DiffersToHighestOrLowestSemverMinor),
       dependency_name: "foo",
       id: "foo in /dependencies of pkg-a",
-      actual: "21.3.0",
+      actual: "^21.3.0",
       expected: Some("~21.4.1"),
       overridden: None,
       severity: None,
@@ -1483,7 +1518,7 @@ async fn minor_mismatch_highest_at_target_mismatches_unsafe_caret_semver_group()
       json!({
         "name": "pkg-b",
         "version": "1.0.0",
-        "peerDependencies": { "foo": "21.4.1" }
+        "peerDependencies": { "foo": ">=21.4.1" }
       }),
     ])
     .with_semver_group(json!({
@@ -1529,7 +1564,7 @@ async fn minor_mismatch_highest_at_target_mismatches_unsafe_caret_semver_group()
       state: InstanceState::fixable(SameMinorOverridesSemverRangeMismatch),
       dependency_name: "foo",
       id: "foo in /peerDependencies of pkg-b",
-      actual: "21.4.1",
+      actual: ">=21.4.1",
       expected: Some("~21.4.1"),
       overridden: Some("^21.4.1"),
       severity: None,
@@ -2089,7 +2124,7 @@ mod severity {
         "name": "my-project",
         "version": "1.0.0",
         "dependencies": { "foo": "21.3.0" },
-        "peerDependencies": { "foo": "21.3.5" }
+        "peerDependencies": { "foo": ">=21.3.5" }
       })])
       .with_semver_group(json!({"dependencyTypes": ["peer"], "range": "^"}))
       .with_version_group(json!({
@@ -2122,7 +2157,7 @@ mod severity {
         state: InstanceState::fixable(SameMinorOverridesSemverRangeMismatch),
         dependency_name: "foo",
         id: "foo in /peerDependencies of my-project",
-        actual: "21.3.5",
+        actual: ">=21.3.5",
         expected: Some("~21.3.5"),
         overridden: Some("^21.3.5"),
         severity: Some(Severity::Warn),
@@ -2138,7 +2173,7 @@ mod severity {
         "name": "my-project",
         "version": "1.0.0",
         "dependencies": { "foo": "21.3.0" },
-        "peerDependencies": { "foo": "21.3.5" }
+        "peerDependencies": { "foo": ">=21.3.5" }
       })])
       .with_semver_group(json!({"dependencyTypes": ["peer"], "range": "^"}))
       .with_version_group(json!({
@@ -2171,7 +2206,7 @@ mod severity {
         state: InstanceState::fixable(SameMinorOverridesSemverRangeMismatch),
         dependency_name: "foo",
         id: "foo in /peerDependencies of my-project",
-        actual: "21.3.5",
+        actual: ">=21.3.5",
         expected: Some("~21.3.5"),
         overridden: Some("^21.3.5"),
         severity: Some(Severity::Error),
