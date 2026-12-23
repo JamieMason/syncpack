@@ -4,8 +4,8 @@ use {
     catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
     highest_eligible_for, indent, plainest,
     preferred_range::{
-      Wanted, follows_any_version, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range,
-      mark_unless_its_range_mismatches,
+      Wanted, allows_version_of, follows_any_version, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range,
+      mark_unless_its_range_mismatches, moved_to,
     },
     sort_updates_desc,
   },
@@ -73,11 +73,53 @@ fn get_highest_or_lowest_specifier(prefer_highest: bool, dep: &DependencyCore, a
         .and_then(|range| instance.descriptor.specifier.with_range(range))
         .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
     });
-  if prefer_highest {
-    plainest::highest(specifiers)
-  } else {
-    plainest::lowest(specifiers)
-  }
+  let preferred_of: fn(Vec<Rc<Specifier>>) -> Option<Rc<Specifier>> = if prefer_highest { plainest::highest } else { plainest::lowest };
+  preferred_of(specifiers.collect()).map(|preferred| with_range_from_a_semver_group(preferred, preferred_of, dep, arena))
+}
+
+/// Does this instance already follow a `*` semver group, or will following its
+/// group leave it with no version, as `workspace:*` does? Then its range is not
+/// one which the version that wins should take. A plain `*` is ranked as it is,
+/// and one which has to move is written as the preferred version would be.
+fn is_left_without_a_version(instance: &Instance, range: &SemverRange, preferred: &Specifier) -> bool {
+  let written = &instance.descriptor.specifier;
+  let stays_on_its_version = written.has_same_version_number_as(preferred);
+  let loses_it_there = || {
+    written
+      .with_range(range)
+      .is_some_and(|following| following.get_node_version().is_none())
+  };
+  let already_allows_any = matches!(range, SemverRange::Any) && written.allows_any_version();
+  already_allows_any || (stays_on_its_version && loses_it_there())
+}
+
+/// `<1.0.0` and `>1.0.0` do not allow 1.0.0, so no version group can want a
+/// version written with either.
+fn excludes_its_own_version(range: &SemverRange) -> bool {
+  matches!(range, SemverRange::Lt | SemverRange::Gt)
+}
+
+/// A semver group's range stays on its instances whichever version wins, and
+/// among equal versions the greediest range is the highest and the least
+/// greedy the lowest. So the preferred specifier takes such a range at once,
+/// or `fix` would need a second run.
+fn with_range_from_a_semver_group(
+  preferred: Rc<Specifier>,
+  preferred_of: fn(Vec<Rc<Specifier>>) -> Option<Rc<Specifier>>,
+  dep: &DependencyCore,
+  arena: &[Instance],
+) -> Rc<Specifier> {
+  let mut candidates: Vec<Rc<Specifier>> = dep
+    .peers(arena)
+    .filter(|instance| !instance.is_catalog_instance())
+    .filter_map(|instance| Some((instance, instance.preferred_semver_range.as_ref()?)))
+    .filter(|(instance, range)| !excludes_its_own_version(range) && !is_left_without_a_version(instance, range, &preferred))
+    .filter_map(|(_, range)| preferred.with_range(range))
+    // `workspace:*` has no version to be ranked by, so would count as lowest.
+    .filter(|with_range| with_range.get_node_version().is_some())
+    .collect();
+  candidates.push(Rc::clone(&preferred));
+  preferred_of(candidates).unwrap_or(preferred)
 }
 
 pub(super) fn visit(dependencies: &Dependencies, prefer_highest: bool, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
@@ -203,7 +245,7 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   if !instance.descriptor.specifier.has_same_version_number_as(local_specifier) {
     debug!("{L6}differs to the local instance");
     debug!("{L7}mark as error");
-    instance.mark_fixable(FixableInstance::DiffersToLocal, local_specifier);
+    instance.mark_fixable(FixableInstance::DiffersToLocal, &local_version_for(instance, local_specifier));
     return;
   }
   debug!("{L6}is the same as the local instance");
@@ -227,6 +269,17 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   }
 }
 
+/// The local version, written with the range of the instance's semver group
+/// when that still allows it.
+fn local_version_for(instance: &Instance, local_specifier: &Rc<Specifier>) -> Rc<Specifier> {
+  let ranged = moved_to(instance, local_specifier);
+  if allows_version_of(&ranged, local_specifier) {
+    ranged
+  } else {
+    Rc::clone(local_specifier)
+  }
+}
+
 /// A `link:` to the directory of the local package is as good as its
 /// version, and a link to anywhere else is not.
 fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, ctx: &Context, local_specifier: &Rc<Specifier>) {
@@ -237,7 +290,7 @@ fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, c
   } else {
     debug!("{L6}link resolves to a different directory");
     debug!("{L7}mark as differs to local");
-    instance.mark_fixable(FixableInstance::DiffersToLocal, local_specifier);
+    instance.mark_fixable(FixableInstance::DiffersToLocal, &local_version_for(instance, local_specifier));
   }
 }
 
@@ -411,12 +464,10 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
   if !instance.descriptor.specifier.has_same_version_number_as(preferred_specifier) {
     debug!("{L5}differs to the highest semver version");
     debug!("{L6}mark as error");
-    let fix_target = instance
-      .preferred_semver_range
-      .as_ref()
-      .and_then(|range| preferred_specifier.with_range(range))
-      .unwrap_or_else(|| Rc::clone(preferred_specifier));
-    instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, &fix_target);
+    instance.mark_fixable(
+      FixableInstance::DiffersToHighestOrLowestSemver,
+      &moved_to(instance, preferred_specifier),
+    );
     return;
   }
   debug!("{L5}is the same as the highest semver version");

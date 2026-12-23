@@ -15,6 +15,8 @@ import SeverityGroupSection from "@partials/severity/group-section.mdx";
 
 Require all dependencies in this group to use the highest semver version found of all the instances where it is already installed in your monorepo. When versions differ, syncpack will align them to the highest one installed.
 
+Between equal versions, the greediest range wins. That includes a range which a [semver group](SEMVER_GROUP_WITH_RANGE) asks of any instance here, so every instance takes it.
+
 ## Configuration
 
 ### dependencies <Badge text="Optional" variant="note" />

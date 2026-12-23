@@ -28,6 +28,8 @@ Require all dependencies in this group to use the lowest semver version found of
 }
 ```
 
+Between equal versions, the least greedy range wins. That includes a range which a [semver group](SEMVER_GROUP_WITH_RANGE) asks of any instance here, so every instance takes it.
+
 ## Configuration
 
 ### preferVersion <Badge text="Required" variant="danger" />

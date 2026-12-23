@@ -1511,3 +1511,19 @@ async fn a_specifier_identical_to_a_target_which_is_not_one_version_is_valid() {
     }
   }
 }
+
+/// `=2.2.0` is already exact, so it is written as the target writes it.
+#[tokio::test]
+async fn a_target_with_the_semver_group_range_is_written_as_it_is() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "=2.2.0"}}),
+      json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "2.0"}}),
+    ])
+    .with_semver_group(json!({"packages": ["follower"], "range": ""}))
+    .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
+    .run()
+    .await;
+  let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of follower").unwrap();
+  assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "=2.2.0");
+}

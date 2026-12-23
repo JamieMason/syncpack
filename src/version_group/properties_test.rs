@@ -43,7 +43,7 @@ async fn broken(samples: &[Sample], project: &Project, checks: Checks) -> Option
   }
   match checks {
     Checks::OrderOnly => None,
-    Checks::All => one_unjudged(&found).or(broken_by_fix(samples, project, &found, RUNS_OF_FIX).await),
+    Checks::All => one_unjudged(&found).or(broken_by_fix(samples, project, &found, runs_of_fix(samples)).await),
   }
 }
 
@@ -67,11 +67,6 @@ fn one_unjudged(found: &[Judged]) -> Option<String> {
   Some(format!("  is not judged: {unjudged:?}"))
 }
 
-/// `fix` should settle a project in one run. Where a semver group asks for
-/// another range than the version group arrives at, it takes two: see
-/// `fix_settles_in_one_run_beside_a_semver_group`.
-const RUNS_OF_FIX: usize = 2;
-
 /// Would `fix` change an instance to what it already is, or does `lint`
 /// still find something for it to do after `runs` of it?
 async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged], runs: usize) -> Option<String> {
@@ -86,6 +81,14 @@ async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged], 
   let left = left_to_fix(samples, project, runs).await;
   let is_settled = left.last().is_some_and(Vec::is_empty);
   (!is_settled).then(|| format!("  was    {found:?}\n  left after each fix: {left:?}"))
+}
+
+/// `fix` should settle a project in one run. A semver group preferring `<` or
+/// `>` can never hold the version which wins, and that can still take two:
+/// see `fix_settles_in_one_run_beside_a_range_without_the_version`.
+fn runs_of_fix(samples: &[Sample]) -> usize {
+  let excludes_the_version = |sample: &Sample| matches!(sample.preferred_range, Some(SemverRange::Lt | SemverRange::Gt));
+  if samples.iter().any(excludes_the_version) { 2 } else { 1 }
 }
 
 async fn assert_holds_at_random(project: &Project, checks: Checks, make: impl Fn(&mut Random) -> Vec<Sample>) {
@@ -279,59 +282,69 @@ async fn updates_are_found_in_any_order() {
   }
 }
 
-// THE KNOWN FLAWS, each as the smallest project which shows it.
+// Flaws these properties found, each as the smallest project which showed it.
 
-async fn assert_fix_settles(samples: &[Sample], project: &Project, runs: usize) {
+async fn assert_fix_settles(samples: &[Sample], project: &Project) {
   let in_order: Vec<usize> = (0..samples.len()).collect();
   let found = judged(samples, &in_order, project).await;
-  let broken = broken_by_fix(samples, project, &found, runs).await;
+  let broken = broken_by_fix(samples, project, &found, 1).await;
   assert!(broken.is_none(), "{}", broken.unwrap_or_default());
 }
 
 #[tokio::test]
 async fn any_version_is_left_as_it_is() {
   for raw in ["*", "latest"] {
-    assert_fix_settles(&[consumer(raw, None)], &Project::default(), 1).await;
+    assert_fix_settles(&[consumer(raw, None)], &Project::default()).await;
   }
 }
 
 #[tokio::test]
 async fn a_semver_group_can_prefer_any_version() {
-  assert_fix_settles(&[consumer("2.2.0", Some(SemverRange::Any))], &Project::default(), 2).await;
+  assert_fix_settles(&[consumer("2.2.0", Some(SemverRange::Any))], &Project::default()).await;
   let follower = || consumer("2.2.0", Some(SemverRange::Any));
-  assert_fix_settles(&[target("npm:foo@^1.1.0", 0, false), follower()], &snapped_to(), 2).await;
-  assert_fix_settles(&[target("1.1.0", 0, false), follower()], &snapped_to(), 2).await;
-  assert_fix_settles(&[local("2.2.1"), follower()], &Project::default(), 2).await;
+  assert_fix_settles(&[target("npm:foo@^1.1.0", 0, false), follower()], &snapped_to()).await;
+  assert_fix_settles(&[target("1.1.0", 0, false), follower()], &snapped_to()).await;
+  assert_fix_settles(&[local("2.2.1"), follower()], &Project::default()).await;
   let lowest = group(json!({"preferVersion": "lowestSemver"}));
-  assert_fix_settles(&[consumer("1.0.0", None), follower()], &lowest, 2).await;
+  assert_fix_settles(&[consumer("1.0.0", None), follower()], &lowest).await;
 }
 
 #[tokio::test]
 async fn a_snap_target_need_not_be_one_version() {
   for raw in [">=1.0.1 <3.0.0", "alpha"] {
-    assert_fix_settles(&[target(raw, 0, false)], &snapped_to(), 1).await;
+    assert_fix_settles(&[target(raw, 0, false)], &snapped_to()).await;
   }
 }
 
 #[tokio::test]
 async fn same_minor_settles_beside_a_semver_group() {
   let project = group(json!({"policy": "sameMinor"}));
-  assert_fix_settles(&[consumer("2.0.0", Some(SemverRange::Lte))], &project, 2).await;
+  assert_fix_settles(&[consumer("2.0.0", Some(SemverRange::Lte))], &project).await;
 }
 
 #[tokio::test]
 async fn same_minor_settles_a_short_version() {
   let project = group(json!({"policy": "sameMinor", "preferVersion": "lowestSemver"}));
-  assert_fix_settles(&[consumer("^1", None), consumer("^1.1.0", None)], &project, 2).await;
+  assert_fix_settles(&[consumer("^1", None), consumer("^1.1.0", None)], &project).await;
 }
 
 #[tokio::test]
-#[ignore = "known flaw: `fix` takes two runs where a semver group prefers another range"]
 async fn fix_settles_in_one_run_beside_a_semver_group() {
   let samples = [
     consumer("1.0.0", None),
     consumer("1.0.0", Some(SemverRange::Minor)),
     consumer("2.0.0", None),
   ];
-  assert_fix_settles(&samples, &Project::default(), 1).await;
+  assert_fix_settles(&samples, &Project::default()).await;
+  let older = consumer("~1.0", Some(SemverRange::Minor));
+  assert_fix_settles(&[local("2.2.1"), older], &Project::default()).await;
+  let follower = consumer("2.0", Some(SemverRange::Exact));
+  assert_fix_settles(&[target("=2.2.0", 0, false), follower], &snapped_to()).await;
+}
+
+#[tokio::test]
+#[ignore = "known flaw: a `<` or `>` semver group has `fix` write a range without the winning version, which then wins"]
+async fn fix_settles_in_one_run_beside_a_range_without_the_version() {
+  let samples = [consumer("<1.2.1", Some(SemverRange::Gt)), consumer("2.0.0", None)];
+  assert_fix_settles(&samples, &Project::default()).await;
 }

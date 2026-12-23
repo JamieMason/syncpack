@@ -41,6 +41,28 @@ pub(super) fn its_specifier_with_preferred_range(instance: &Instance) -> Rc<Spec
   instance.get_specifier_with_preferred_semver_range().unwrap()
 }
 
+/// What an instance moved to `wanted_specifier` is written as: with the range
+/// its semver group asks for, unless that specifier has it already or cannot
+/// take one.
+pub(super) fn moved_to(instance: &Instance, wanted_specifier: &Rc<Specifier>) -> Rc<Specifier> {
+  instance
+    .preferred_semver_range
+    .as_ref()
+    .filter(|range| wanted_specifier.get_semver_range().as_ref() != Some(range))
+    .and_then(|range| wanted_specifier.with_range(range))
+    .unwrap_or_else(|| Rc::clone(wanted_specifier))
+}
+
+/// Can `specifier` install the version `wanted_specifier` names? `*` is taken
+/// to allow any, prereleases included, as it outranks them all.
+pub(super) fn allows_version_of(specifier: &Specifier, wanted_specifier: &Specifier) -> bool {
+  specifier.allows_any_version()
+    || wanted_specifier
+      .get_node_version()
+      .zip(specifier.get_node_range())
+      .is_some_and(|(version, range)| range.satisfies(&version))
+}
+
 /// Is this instance written to allow any version of the wanted package, as
 /// its semver group prefers? Then there is nothing more to ask of it.
 pub(super) fn follows_any_version(instance: &Instance, wanted_specifier: &Specifier) -> bool {
@@ -48,7 +70,13 @@ pub(super) fn follows_any_version(instance: &Instance, wanted_specifier: &Specif
   instance.preferred_semver_range_is(&SemverRange::Any)
     && written.allows_any_version()
     && wanted_specifier.get_node_version().is_some()
-    && written.get_alias_name() == wanted_specifier.get_alias_name()
+    && installed_package(instance, written) == installed_package(instance, wanted_specifier)
+}
+
+/// The package which `specifier` installs where `instance` is: the one its
+/// `npm:` alias names, or else the dependency's own.
+fn installed_package<'a>(instance: &'a Instance, specifier: &'a Specifier) -> &'a str {
+  specifier.get_alias_name().unwrap_or(&instance.descriptor.name)
 }
 
 /// Mark an instance whose version no version group decides as `state`,

@@ -615,6 +615,32 @@ mod local {
     let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
     assert_eq!(*instance.state.borrow(), InstanceState::valid(SatisfiesLocal));
   }
+
+  /// What `foo` is expected to be in a dependant of version 2.2.1, whose
+  /// semver group prefers `range`.
+  async fn expected_of_a_dependant(range: &str, specifier: &str) -> String {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "foo", "version": "2.2.1"}),
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": specifier}}),
+      ])
+      .with_semver_group(json!({"packages": ["package-a"], "range": range}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    let expected = instance.expected_specifier.borrow();
+    expected.as_ref().unwrap().get_raw().to_string()
+  }
+
+  #[tokio::test]
+  async fn a_dependant_is_given_the_local_version_and_its_range_at_once() {
+    assert_eq!(expected_of_a_dependant("^", "~1.0").await, "^2.2.1");
+  }
+
+  #[tokio::test]
+  async fn a_range_which_would_not_allow_the_local_version_is_not_written() {
+    assert_eq!(expected_of_a_dependant("<", "~1.0").await, "2.2.1");
+  }
 }
 
 mod highest_or_lowest {
@@ -1576,6 +1602,64 @@ mod highest_or_lowest {
       .await;
     let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-b").unwrap();
     assert_eq!(*instance.state.borrow(), InstanceState::valid(SatisfiesHighestOrLowestSemver));
+  }
+
+  /// What `foo` is expected to be in each package, where the semver group of
+  /// `package-1` prefers `range`.
+  async fn expected_beside_a_semver_group(prefer: &str, range: &str, specifiers: &[&str]) -> Vec<String> {
+    let packages = specifiers
+      .iter()
+      .enumerate()
+      .map(|(n, foo)| json!({"name": format!("package-{n}"), "version": "0.0.0", "dependencies": {"foo": foo}}))
+      .collect();
+    let ctx = TestBuilder::new()
+      .with_packages(packages)
+      .with_semver_group(json!({"packages": ["package-1"], "range": range}))
+      .with_version_group(json!({"dependencies": ["foo"], "preferVersion": prefer}))
+      .run()
+      .await;
+    (0..specifiers.len())
+      .map(|n| {
+        let id = format!("foo in /dependencies of package-{n}");
+        let instance = ctx.instances.iter().find(|i| i.id == id).unwrap();
+        let expected = instance.expected_specifier.borrow();
+        expected.as_ref().unwrap().get_raw().to_string()
+      })
+      .collect()
+  }
+
+  #[tokio::test]
+  async fn the_greediest_range_of_a_semver_group_is_taken_by_every_instance_at_once() {
+    let found = expected_beside_a_semver_group("highestSemver", "^", &["1.0.0", "1.0.0", "2.0.0"]).await;
+    assert_eq!(found, ["^2.0.0", "^2.0.0", "^2.0.0"]);
+  }
+
+  #[tokio::test]
+  async fn the_least_greedy_range_of_a_semver_group_is_taken_by_every_instance_at_once() {
+    let found = expected_beside_a_semver_group("lowestSemver", "", &["^1.0.0", "2.0.0"]).await;
+    assert_eq!(found, ["1.0.0", "1.0.0"]);
+  }
+
+  #[tokio::test]
+  async fn a_star_semver_group_does_not_take_the_version_from_the_lowest_specifier() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "workspace:1.0.0"}}),
+        json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "*"}}),
+      ])
+      .with_semver_group(json!({"packages": ["package-a"], "range": ">"}))
+      .with_semver_group(json!({"packages": ["package-b"], "range": "*"}))
+      .with_version_group(json!({"dependencies": ["foo"], "preferVersion": "lowestSemver"}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "workspace:>1.0.0");
+  }
+
+  #[tokio::test]
+  async fn a_short_version_takes_the_range_of_a_semver_group_at_once() {
+    let found = expected_beside_a_semver_group("lowestSemver", "<=", &["~1.0", "~2.2"]).await;
+    assert_eq!(found, ["<=1.0", "<=1.0"]);
   }
 
   #[tokio::test]

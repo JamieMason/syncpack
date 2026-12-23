@@ -17,11 +17,11 @@ fn form(specifier: &Specifier) -> (usize, &str) {
 }
 
 /// The highest of `specifiers`, and the plainest of those.
-pub fn highest(specifiers: impl Iterator<Item = Rc<Specifier>>) -> Option<Rc<Specifier>> {
-  specifiers.max_by(|a, b| a.cmp(b).then_with(|| form(b).cmp(&form(a))))
+pub fn highest(specifiers: impl IntoIterator<Item = Rc<Specifier>>) -> Option<Rc<Specifier>> {
+  specifiers.into_iter().max_by(|a, b| a.cmp(b).then_with(|| form(b).cmp(&form(a))))
 }
 
 /// The lowest of `specifiers`, and the plainest of those.
-pub fn lowest(specifiers: impl Iterator<Item = Rc<Specifier>>) -> Option<Rc<Specifier>> {
-  specifiers.min_by(|a, b| a.cmp(b).then_with(|| form(a).cmp(&form(b))))
+pub fn lowest(specifiers: impl IntoIterator<Item = Rc<Specifier>>) -> Option<Rc<Specifier>> {
+  specifiers.into_iter().min_by(|a, b| a.cmp(b).then_with(|| form(a).cmp(&form(b))))
 }
