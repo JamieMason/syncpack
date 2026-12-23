@@ -58,8 +58,8 @@ export const KEYS = {
   ],
   snappedTo: [
     { name: 'DiffersToSnapTarget', slug: 'differs-to-snap-target' },
+    { name: 'DiffersToLocal', slug: 'differs-to-local' },
     { name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' },
-    { name: 'RefuseToSnapLocal', slug: 'refuse-to-snap-local' },
   ],
   catalog: [
     { name: 'NotUsingCatalog', slug: 'not-using-catalog' },

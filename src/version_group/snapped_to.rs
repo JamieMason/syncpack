@@ -1,6 +1,6 @@
 use {
   super::{
-    Dependencies, DependencyCore, L1, L2, L4, L5, L6, L7,
+    Dependencies, DependencyCore, L1, L2, L5, L6, L7, local_package,
     preferred_range::{
       Wanted, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
     },
@@ -46,29 +46,36 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
   for dep in dependencies.values() {
     debug!("visit snapped to version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
-    match get_snapped_to_specifier(snap_to, dep, arena) {
-      Some(snapped_to_specifier) => {
-        debug!("{L2}a target version was found ({snapped_to_specifier:?})");
-        dep.set_expected_specifier(&snapped_to_specifier);
-        for instance in dep.visit_peers(arena, 3) {
-          visit_instance(instance, &snapped_to_specifier);
-        }
+    // A package developed in this monorepo outranks the snap target.
+    if dep.has_local_instance_with_invalid_specifier(arena) {
+      local_package::visit_invalid(dep, arena);
+    } else if let Some(local_specifier) = dep.get_local_specifier(arena) {
+      local_package::visit(dep, ctx, &local_specifier);
+    } else {
+      visit_snap_target(dep, snap_to, arena);
+    }
+  }
+}
+
+fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Instance]) {
+  match get_snapped_to_specifier(snap_to, dep, arena) {
+    Some(snapped_to_specifier) => {
+      debug!("{L2}a target version was found ({snapped_to_specifier:?})");
+      dep.set_expected_specifier(&snapped_to_specifier);
+      for instance in dep.visit_peers(arena, 3) {
+        visit_instance(instance, &snapped_to_specifier);
       }
-      None => {
-        debug!("{L2}no target version was found");
-        for instance in dep.visit_peers(arena, 3) {
-          instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
-        }
+    }
+    None => {
+      debug!("{L2}no target version was found");
+      for instance in dep.visit_peers(arena, 3) {
+        instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
       }
     }
   }
 }
 
 fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
-  if instance.is_local_instance && !instance.already_equals(snapped_to_specifier) {
-    return refuse_to_snap_local(instance, snapped_to_specifier);
-  }
-  debug!("{L4}it is not a local instance of a package developed locally in this monorepo");
   if instance.is_written_as_unnumbered(snapped_to_specifier) {
     debug!("{L5}it is identical to the target version, which has no version number");
     mark_unless_its_range_mismatches(instance, ValidInstance::IsIdenticalToSnapTarget, 6);
@@ -95,14 +102,6 @@ fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
   } else {
     match_target_version(instance, snapped_to_specifier);
   }
-}
-
-/// Syncpack refuses to change a package's own /version property.
-fn refuse_to_snap_local(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
-  debug!("{L4}it is the local instance of a package developed locally in this monorepo");
-  debug!("{L5}refuse to change it");
-  debug!("{L6}mark as error, user should change their config");
-  instance.mark_suspect_with_expected(SuspectInstance::RefuseToSnapLocal, snapped_to_specifier);
 }
 
 /// An instance of another version is fixed to the target version, with the

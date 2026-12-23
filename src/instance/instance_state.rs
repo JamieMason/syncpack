@@ -411,10 +411,6 @@ pub enum SuspectInstance {
   /// - ✘ Local Instance mismatches its pinned version group
   /// - ✘ Misconfiguration: Syncpack refuses to change local dependency specifiers
   RefuseToPinLocal,
-  /// - ✘ Local Instance is in a snapped to version group
-  /// - ✘ An Instance of this dependency was found in the snapped to package
-  /// - ✘ Misconfiguration: Syncpack refuses to change local dependency specifiers
-  RefuseToSnapLocal,
   /// - ! Local Instance has no version property
   /// - ! Not an error on its own unless an instance of it mismatches
   InvalidLocalVersion,

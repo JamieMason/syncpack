@@ -100,11 +100,11 @@
       }
     },
     {
-      "label": "RefuseToSnapLocal → warn",
+      "label": "DiffersToLocal → warn in a snapTo group",
       "dependencies": ["package-snap-local"],
       "snapTo": ["package-b"],
       "severity": {
-        "RefuseToSnapLocal": "warn"
+        "DiffersToLocal": "warn"
       }
     },
     {

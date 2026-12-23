@@ -153,7 +153,6 @@ export function linkAliases() {
     STATUS_REFUSE_TO_BAN_LOCAL: '/status/refuse-to-ban-local/',
     STATUS_REFUSE_TO_CATALOG_LOCAL: '/status/refuse-to-catalog-local/',
     STATUS_REFUSE_TO_PIN_LOCAL: '/status/refuse-to-pin-local/',
-    STATUS_REFUSE_TO_SNAP_LOCAL: '/status/refuse-to-snap-local/',
     STATUS_REPOSITORY_PROPERTY_IS_NOT_FORMATTED: '/status/repository-property-is-not-formatted/',
     STATUS_SAME_MINOR_HAS_MAJOR_MISMATCH: '/status/same-minor-has-major-mismatch/',
     STATUS_SAME_MINOR_MISMATCH: '/status/same-minor-mismatch/',

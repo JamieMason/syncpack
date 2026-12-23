@@ -34,7 +34,7 @@ impl VersionGroup {
         let key = state.get_name();
         self.severity.get(&key).copied().unwrap_or(Severity::Fix)
       }
-      InstanceState::Suspect(SuspectInstance::RefuseToPinLocal) | InstanceState::Suspect(SuspectInstance::RefuseToSnapLocal) => {
+      InstanceState::Suspect(SuspectInstance::RefuseToPinLocal) => {
         let key = state.get_name();
         let default = if strict { Severity::Error } else { Severity::Warn };
         self.severity.get(&key).copied().unwrap_or(default)
@@ -99,7 +99,7 @@ pub(super) const SAME_MINOR_KEYS: &[&str] = &[
   "SameMinorOverridesSemverRange",
   "SameMinorOverridesSemverRangeMismatch",
 ];
-pub(super) const SNAPPED_TO_KEYS: &[&str] = &["DiffersToSnapTarget", "SemverRangeMismatch", "RefuseToSnapLocal"];
+pub(super) const SNAPPED_TO_KEYS: &[&str] = &["DiffersToSnapTarget", "DiffersToLocal", "SemverRangeMismatch"];
 pub(super) const CATALOG_KEYS: &[&str] = &["NotUsingCatalog", "MissingFromCatalog"];
 
 pub(super) fn validate_severity(

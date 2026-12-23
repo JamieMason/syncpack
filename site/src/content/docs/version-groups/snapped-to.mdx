@@ -14,6 +14,8 @@ import Details from "@site/components/details.astro";
 
 Synchronise versions by following a source package. Every dependency in this group will use the same version as defined in the packages you've designated via the `snapTo` array.
 
+Packages developed in your monorepo are the exception. Their own `version` outranks the `snapTo` packages, so every instance of them must match it.
+
 This is useful when certain packages within your monorepo are the source of truth for dependency versions. For example, if your main application package has been carefully tested with specific versions, you want all other packages to follow those same versions to ensure consistency and reduce the variables in your system.
 
 ## Configuration
@@ -66,7 +68,7 @@ This is useful when certain packages within your monorepo are the source of trut
       "snapTo": ["mobile-app"],
       "severity": {
         "DiffersToSnapTarget": "error",
-        "RefuseToSnapLocal": "fix"
+        "DiffersToLocal": "warn"
       }
     }
   ]
@@ -82,6 +84,10 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 ### Valid
 
 - [IsIdenticalToSnapTarget](STATUS_IS_IDENTICAL_TO_SNAP_TARGET)
+- [IsLocalAndValid](STATUS_IS_LOCAL_AND_VALID)
+- [IsIdenticalToLocal](STATUS_IS_IDENTICAL_TO_LOCAL)
+- [SatisfiesLocal](STATUS_SATISFIES_LOCAL)
+- [IsCatalogDefinition](STATUS_IS_CATALOG_DEFINITION)
 - [SatisfiesSnapTarget](STATUS_SATISFIES_SNAP_TARGET)
 - [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE)
 - [IsOverrideRemoval](STATUS_IS_OVERRIDE_REMOVAL)
@@ -90,14 +96,21 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 ### Fixable
 
 - [DiffersToSnapTarget](STATUS_DIFFERS_TO_SNAP_TARGET)
+- [DiffersToLocal](STATUS_DIFFERS_TO_LOCAL)
 - [SemverRangeMismatch](STATUS_SEMVER_RANGE_MISMATCH)
 
 ### Suspect
 
-- [RefuseToSnapLocal](STATUS_REFUSE_TO_SNAP_LOCAL)
+- [InvalidLocalVersion](STATUS_INVALID_LOCAL_VERSION)
 - [DependsOnMissingSnapTarget](STATUS_DEPENDS_ON_MISSING_SNAP_TARGET)
+
+### Unfixable
+
+- [DependsOnInvalidLocalPackage](STATUS_DEPENDS_ON_INVALID_LOCAL_PACKAGE)
 
 ### Conflict
 
+- [MatchConflictsWithLocal](STATUS_MATCH_CONFLICTS_WITH_LOCAL)
+- [MismatchConflictsWithLocal](STATUS_MISMATCH_CONFLICTS_WITH_LOCAL)
 - [MatchConflictsWithSnapTarget](STATUS_MATCH_CONFLICTS_WITH_SNAP_TARGET)
 - [MismatchConflictsWithSnapTarget](STATUS_MISMATCH_CONFLICTS_WITH_SNAP_TARGET)

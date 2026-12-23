@@ -578,56 +578,77 @@ async fn instance_is_in_a_snapped_to_group_and_is_itself_a_snapped_to_target() {
   ]);
 }
 
-#[tokio::test]
-async fn refuses_to_snap_local_version_to_another_target() {
+/// The state and expected specifier of each instance of `foo`, in the order
+/// of `ids`, where every package is in a group which snaps to `leader`.
+async fn states_beside_a_local_package(packages: Vec<serde_json::Value>, ids: &[&str]) -> Vec<(String, String)> {
   let ctx = TestBuilder::new()
-    .with_packages(vec![
-      json!({
-        "name": "package-a",
-        "version": "1.1.0"
-      }),
-      json!({
-        "name": "package-b",
-        "version": "0.1.0",
-        "dependencies": {
-          "package-a": "0.0.1"
-        }
-      }),
-    ])
-    .with_version_group(json!({
-      "snapTo": ["package-b"]
-    }))
+    .with_packages(packages)
+    .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
     .run()
     .await;
-  expect(&ctx).to_have_instances(vec![
-    ExpectedInstance {
-      state: InstanceState::suspect(RefuseToSnapLocal),
-      dependency_name: "package-a",
-      id: "package-a in /version of package-a",
-      actual: "1.1.0",
-      expected: Some("0.0.1"),
-      overridden: None,
-      severity: None,
-    },
-    ExpectedInstance {
-      state: InstanceState::valid(IsIdenticalToSnapTarget),
-      dependency_name: "package-b",
-      id: "package-b in /version of package-b",
-      actual: "0.1.0",
-      expected: Some("0.1.0"),
-      overridden: None,
-      severity: None,
-    },
-    ExpectedInstance {
-      state: InstanceState::valid(IsIdenticalToSnapTarget),
-      dependency_name: "package-a",
-      id: "package-a in /dependencies of package-b",
-      actual: "0.0.1",
-      expected: Some("0.0.1"),
-      overridden: None,
-      severity: None,
-    },
-  ]);
+  ids
+    .iter()
+    .map(|id| {
+      let instance = ctx.instances.iter().find(|i| i.id == *id).unwrap();
+      let expected = instance.expected_specifier.borrow();
+      (instance.state.borrow().get_name(), expected.as_ref().unwrap().get_raw().to_string())
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn the_local_version_outranks_the_snap_target() {
+  let found = states_beside_a_local_package(
+    vec![
+      json!({"name": "foo", "version": "2.0.0"}),
+      json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+    ],
+    &[
+      "foo in /version of foo",
+      "foo in /dependencies of leader",
+      "foo in /dependencies of follower",
+    ],
+  )
+  .await;
+  let found: Vec<(&str, &str)> = found.iter().map(|(state, expected)| (state.as_str(), expected.as_str())).collect();
+  assert_eq!(
+    found,
+    [
+      ("IsLocalAndValid", "2.0.0"),
+      ("DiffersToLocal", "2.0.0"),
+      ("IsIdenticalToLocal", "2.0.0"),
+    ]
+  );
+}
+
+#[tokio::test]
+async fn the_local_version_is_followed_when_no_snap_target_uses_the_package() {
+  let found = states_beside_a_local_package(
+    vec![
+      json!({"name": "foo", "version": "2.0.0"}),
+      json!({"name": "leader", "version": "0.0.0"}),
+      json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+    ],
+    &["foo in /version of foo", "foo in /dependencies of follower"],
+  )
+  .await;
+  let found: Vec<(&str, &str)> = found.iter().map(|(state, expected)| (state.as_str(), expected.as_str())).collect();
+  assert_eq!(found, [("IsLocalAndValid", "2.0.0"), ("DiffersToLocal", "2.0.0")]);
+}
+
+#[tokio::test]
+async fn a_local_package_with_no_version_still_outranks_the_snap_target() {
+  let found = states_beside_a_local_package(
+    vec![
+      json!({"name": "foo"}),
+      json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+    ],
+    &["foo in /version of foo", "foo in /dependencies of leader"],
+  )
+  .await;
+  let states: Vec<&str> = found.iter().map(|(state, _)| state.as_str()).collect();
+  assert_eq!(states, ["InvalidLocalVersion", "DependsOnInvalidLocalPackage"]);
 }
 
 #[tokio::test]
@@ -955,9 +976,8 @@ async fn differs_to_snap_target_should_apply_semver_group_range() {
   ]);
 }
 
-/// Severity tests — opt out of auto-fix per status (issue #216), opt into
-/// snapping local (mirrors issue #325 for pin). SnappedTo permits
-/// `DiffersToSnapTarget`, `SemverRangeMismatch`, `RefuseToSnapLocal`.
+/// Severity tests — opt out of auto-fix per status (issue #216). SnappedTo
+/// permits `DiffersToSnapTarget`, `DiffersToLocal`, `SemverRangeMismatch`.
 mod severity {
   use {super::*, crate::instance::Severity};
 
@@ -1191,206 +1211,8 @@ mod severity {
     ]);
   }
 
-  /// Default `RefuseToSnapLocal` under `!strict` resolves to `Warn`. This is
-  /// the BREAKING visibility change for Suspects under `!strict`.
-  #[tokio::test]
-  async fn refuse_to_snap_local_defaults_to_warn_under_non_strict() {
-    let ctx = TestBuilder::new()
-      .with_packages(vec![
-        json!({"name": "package-a", "version": "1.1.0"}),
-        json!({
-          "name": "package-b",
-          "version": "0.1.0",
-          "dependencies": {"package-a": "0.0.1"}
-        }),
-      ])
-      .with_version_group(json!({"snapTo": ["package-b"]}))
-      .run()
-      .await;
-    expect(&ctx).to_have_instances(vec![
-      ExpectedInstance {
-        state: InstanceState::suspect(RefuseToSnapLocal),
-        dependency_name: "package-a",
-        id: "package-a in /version of package-a",
-        actual: "1.1.0",
-        expected: Some("0.0.1"),
-        overridden: None,
-        severity: Some(Severity::Warn),
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIdenticalToSnapTarget),
-        dependency_name: "package-b",
-        id: "package-b in /version of package-b",
-        actual: "0.1.0",
-        expected: Some("0.1.0"),
-        overridden: None,
-        severity: Some(Severity::None),
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIdenticalToSnapTarget),
-        dependency_name: "package-a",
-        id: "package-a in /dependencies of package-b",
-        actual: "0.0.1",
-        expected: Some("0.0.1"),
-        overridden: None,
-        severity: Some(Severity::None),
-      },
-    ]);
-  }
-
-  /// Under `strict: true`, unconfigured `RefuseToSnapLocal` resolves to
-  /// `Error`. Mirrors RefuseToPinLocal strict default.
-  #[tokio::test]
-  async fn refuse_to_snap_local_under_strict_is_error() {
-    let ctx = TestBuilder::new()
-      .with_strict(true)
-      .with_packages(vec![
-        json!({"name": "package-a", "version": "1.1.0"}),
-        json!({
-          "name": "package-b",
-          "version": "0.1.0",
-          "dependencies": {"package-a": "0.0.1"}
-        }),
-      ])
-      .with_version_group(json!({"snapTo": ["package-b"]}))
-      .run()
-      .await;
-    expect(&ctx).to_have_instances(vec![
-      ExpectedInstance {
-        state: InstanceState::suspect(RefuseToSnapLocal),
-        dependency_name: "package-a",
-        id: "package-a in /version of package-a",
-        actual: "1.1.0",
-        expected: Some("0.0.1"),
-        overridden: None,
-        severity: Some(Severity::Error),
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIdenticalToSnapTarget),
-        dependency_name: "package-b",
-        id: "package-b in /version of package-b",
-        actual: "0.1.0",
-        expected: Some("0.1.0"),
-        overridden: None,
-        severity: Some(Severity::None),
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIdenticalToSnapTarget),
-        dependency_name: "package-a",
-        id: "package-a in /dependencies of package-b",
-        actual: "0.0.1",
-        expected: Some("0.0.1"),
-        overridden: None,
-        severity: Some(Severity::None),
-      },
-    ]);
-  }
-
-  /// `strict: true` + explicit `severity: { RefuseToSnapLocal: "warn" }`:
-  /// explicit user value wins over the strict default of Error.
-  #[tokio::test]
-  async fn refuse_to_snap_local_explicit_severity_wins_over_strict_default() {
-    let ctx = TestBuilder::new()
-      .with_strict(true)
-      .with_packages(vec![
-        json!({"name": "package-a", "version": "1.1.0"}),
-        json!({
-          "name": "package-b",
-          "version": "0.1.0",
-          "dependencies": {"package-a": "0.0.1"}
-        }),
-      ])
-      .with_version_group(json!({
-        "snapTo": ["package-b"],
-        "severity": {"RefuseToSnapLocal": "warn"}
-      }))
-      .run()
-      .await;
-    expect(&ctx).to_have_instances(vec![
-      ExpectedInstance {
-        state: InstanceState::suspect(RefuseToSnapLocal),
-        dependency_name: "package-a",
-        id: "package-a in /version of package-a",
-        actual: "1.1.0",
-        expected: Some("0.0.1"),
-        overridden: None,
-        severity: Some(Severity::Warn),
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIdenticalToSnapTarget),
-        dependency_name: "package-b",
-        id: "package-b in /version of package-b",
-        actual: "0.1.0",
-        expected: Some("0.1.0"),
-        overridden: None,
-        severity: Some(Severity::None),
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIdenticalToSnapTarget),
-        dependency_name: "package-a",
-        id: "package-a in /dependencies of package-b",
-        actual: "0.0.1",
-        expected: Some("0.0.1"),
-        overridden: None,
-        severity: Some(Severity::None),
-      },
-    ]);
-  }
-
-  /// `severity: { RefuseToSnapLocal: "fix" }` opts in to rewriting the
-  /// local pkg's /version to the snap target's value. Resolved severity is
-  /// `Fix`; plan §3.7 routes the write through `copy_expected_specifier_json`.
-  /// Symmetric with RefuseToPinLocal: fix.
-  #[tokio::test]
-  async fn refuse_to_snap_local_fix_routes_through_fix_action() {
-    let ctx = TestBuilder::new()
-      .with_packages(vec![
-        json!({"name": "package-a", "version": "1.1.0"}),
-        json!({
-          "name": "package-b",
-          "version": "0.1.0",
-          "dependencies": {"package-a": "0.0.1"}
-        }),
-      ])
-      .with_version_group(json!({
-        "snapTo": ["package-b"],
-        "severity": {"RefuseToSnapLocal": "fix"}
-      }))
-      .run()
-      .await;
-    expect(&ctx).to_have_instances(vec![
-      ExpectedInstance {
-        state: InstanceState::suspect(RefuseToSnapLocal),
-        dependency_name: "package-a",
-        id: "package-a in /version of package-a",
-        actual: "1.1.0",
-        expected: Some("0.0.1"),
-        overridden: None,
-        severity: Some(Severity::Fix),
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIdenticalToSnapTarget),
-        dependency_name: "package-b",
-        id: "package-b in /version of package-b",
-        actual: "0.1.0",
-        expected: Some("0.1.0"),
-        overridden: None,
-        severity: Some(Severity::None),
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIdenticalToSnapTarget),
-        dependency_name: "package-a",
-        id: "package-a in /dependencies of package-b",
-        actual: "0.0.1",
-        expected: Some("0.0.1"),
-        overridden: None,
-        severity: Some(Severity::None),
-      },
-    ]);
-  }
-
-  /// SnappedTo permits `DiffersToSnapTarget`, `SemverRangeMismatch`,
-  /// `RefuseToSnapLocal`. `IsBanned` is a Banned-only key →
+  /// SnappedTo permits `DiffersToSnapTarget`, `DiffersToLocal`,
+  /// `SemverRangeMismatch`. `IsBanned` is a Banned-only key →
   /// `InvalidSeverityKey`.
   #[tokio::test]
   #[should_panic(expected = "InvalidSeverityKey")]

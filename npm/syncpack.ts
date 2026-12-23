@@ -163,8 +163,8 @@ namespace VersionGroup {
     /** @see https://syncpack.dev/version-groups/snapped-to/#severity */
     severity?: {
       DiffersToSnapTarget?: Severity;
+      DiffersToLocal?: Severity;
       SemverRangeMismatch?: Severity;
-      RefuseToSnapLocal?: Severity;
     };
   }
   export interface SameRange extends GroupSelector {
@@ -399,7 +399,6 @@ export type StatusCode =
   | 'InvalidLocalVersion'
   | 'RefuseToBanLocal'
   | 'RefuseToPinLocal'
-  | 'RefuseToSnapLocal'
   | 'MatchConflictsWithHighestOrLowestSemver'
   | 'MatchConflictsWithLocal'
   | 'MatchConflictsWithSnapTarget'
