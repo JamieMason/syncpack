@@ -294,21 +294,30 @@ pub async fn judged(samples: &[Sample], order: &[usize], project: &Project) -> V
   samples.iter().enumerate().map(judged_at).collect()
 }
 
-/// The status codes of the instances which `lint` would still have `fix`
-/// change, after each of `times` runs of `fix` on `samples` in `project`.
-pub async fn left_to_fix(samples: &[Sample], project: &Project, times: usize) -> Vec<Vec<String>> {
+/// The instances which `lint` finds at fault after one `fix` of `samples` in
+/// `project`, other than those it first showed as ones `fix` cannot mend.
+pub async fn faults_after_fix(samples: &[Sample], project: &Project) -> Vec<String> {
   let in_order: Vec<usize> = (0..samples.len()).collect();
   let new = || builder(samples, &in_order, project);
+  let before = new().run().await;
+  let cannot_be_mended: Vec<&String> = before
+    .instances
+    .iter()
+    .filter(|instance| !instance.state.borrow().is_valid() && !is_fixable(&instance.state.borrow()))
+    .map(|instance| &instance.id)
+    .collect();
   let mut disk = new().with_subcommand("fix").run_command().await.disk;
-  let mut left_after_each = vec![];
-  for _ in 0..times {
-    disk.keep_writes();
-    let ctx = new().run_on(&disk).await;
-    let still_fixable = ctx.instances.iter().filter(|instance| is_fixable(&instance.state.borrow()));
-    left_after_each.push(still_fixable.map(|instance| instance.state.borrow().get_name()).collect());
-    disk = new().with_subcommand("fix").run_command_on(disk).await.disk;
-  }
-  left_after_each
+  disk.keep_writes();
+  let after = new().run_on(&disk).await;
+  after
+    .instances
+    .iter()
+    .filter(|instance| !instance.state.borrow().is_valid() && !cannot_be_mended.contains(&&instance.id))
+    .map(|instance| {
+      let status = instance.state.borrow().get_name();
+      format!("{status} {} in {}", instance.descriptor.specifier.get_raw(), instance.id)
+    })
+    .collect()
 }
 
 fn instance_of<'a>(ctx: &'a Context, sample: &Sample, place: usize) -> &'a Instance {

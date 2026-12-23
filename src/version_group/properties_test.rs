@@ -4,7 +4,8 @@
 //! - The packages can be read in any order.
 //! - Every instance is judged.
 //! - What `fix` would change is a change.
-//! - Once `fix` has run, `lint` finds nothing more for it to do.
+//! - Once `fix` has run, `lint` finds nothing at fault which it did not first
+//!   show as something `fix` cannot mend.
 
 use {
   crate::{
@@ -15,7 +16,7 @@ use {
     test::{
       random::{Random, first_to_break},
       samples::{
-        Judged, Project, Sample, consumer, judged, left_to_fix, local, samples, samples_with_catalogs, samples_with_snap_targets,
+        Judged, Project, Sample, consumer, faults_after_fix, judged, local, samples, samples_with_catalogs, samples_with_snap_targets,
         samples_with_update_groups, small_sets, target, universe,
       },
     },
@@ -68,7 +69,7 @@ fn one_unjudged(found: &[Judged]) -> Option<String> {
 }
 
 /// Would `fix` change an instance to what it already is, or does `lint`
-/// still find something for it to do after one run of it?
+/// find a new fault after one run of it?
 async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged]) -> Option<String> {
   let is_padded = |judged: &&Judged| judged.expected.as_ref().is_some_and(|expected| expected.contains("999999"));
   if let Some(padded) = found.iter().find(is_padded) {
@@ -78,21 +79,8 @@ async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged]) 
   if let Some(unchanged) = found.iter().find(is_fixed_to_itself) {
     return Some(format!("  would be fixed to what it is: {unchanged:?}"));
   }
-  if has_a_known_flaw(samples) {
-    return None;
-  }
-  let left = left_to_fix(samples, project, 1).await;
-  let is_settled = left.last().is_some_and(Vec::is_empty);
-  (!is_settled).then(|| format!("  was    {found:?}\n  left after each fix: {left:?}"))
-}
-
-/// Writing `workspace:*` for a `*` semver group can remove the only copy of
-/// the winning version, when no other instance can take it:
-/// see `fix_settles_beside_a_workspace_version_nothing_else_can_take`.
-fn has_a_known_flaw(samples: &[Sample]) -> bool {
-  let loses_its_version = |sample: &Sample| sample.raw.starts_with("workspace:") && sample.preferred_range == Some(SemverRange::Any);
-  let cannot_take_one = |sample: &Sample| matches!(sample.preferred_range, Some(SemverRange::Lt | SemverRange::Gt));
-  samples.iter().any(loses_its_version) && samples.iter().any(cannot_take_one)
+  let faults = faults_after_fix(samples, project).await;
+  (!faults.is_empty()).then(|| format!("  was    {found:?}\n  after fix: {faults:?}"))
 }
 
 async fn assert_holds_at_random(project: &Project, checks: Checks, make: impl Fn(&mut Random) -> Vec<Sample>) {
@@ -353,18 +341,19 @@ async fn fix_settles_in_one_run_beside_a_range_without_the_version() {
 }
 
 #[tokio::test]
-#[ignore = "known flaw: `workspace:*` is written for the only copy of the winning version"]
-async fn fix_settles_beside_a_workspace_version_nothing_else_can_take() {
+async fn fix_settles_beside_a_workspace_version_in_a_star_semver_group() {
+  let star = || consumer("workspace:^2.0.1", Some(SemverRange::Any));
+  assert_fix_settles(&[consumer("2.0.0", Some(SemverRange::Gt)), star()], &Project::default()).await;
+  assert_fix_settles(&[consumer("2.0.1", Some(SemverRange::Lte)), star()], &Project::default()).await;
+}
+
+#[tokio::test]
+#[ignore = "known flaw: the winning `workspace:` version becomes `workspace:*`, and those given its `workspace:` then differ"]
+async fn fix_settles_when_the_winning_workspace_version_becomes_any() {
   let samples = [
-    consumer("2.0.0", Some(SemverRange::Gt)),
-    consumer("workspace:^2.0.1", Some(SemverRange::Any)),
+    consumer(">=2.1.1 <3.0.0", Some(SemverRange::Lte)),
+    consumer("1.1.1", Some(SemverRange::Lte)),
+    consumer("workspace:1.1.1", Some(SemverRange::Any)),
   ];
-  let in_order = [0, 1];
-  let left = left_to_fix(&samples, &Project::default(), 1).await;
-  assert_eq!(
-    left,
-    [Vec::<String>::new()],
-    "{:?}",
-    judged(&samples, &in_order, &Project::default()).await
-  );
+  assert_fix_settles(&samples, &Project::default()).await;
 }
