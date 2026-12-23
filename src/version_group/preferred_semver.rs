@@ -280,7 +280,7 @@ fn visit_registry_updates(dep: &DependencyCore, ctx: &Context, highest_first: &[
   );
   let not_catalog_definitions = dep
     .visit_instances(&ctx.instances, 3)
-    .filter(|instance| is_not_a_catalog_definition(instance, 3));
+    .filter(|instance| !instance.is_missing_its_local_package() && is_not_a_catalog_definition(instance, 3));
   for instance in not_catalog_definitions {
     if instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref()) {
       mark_unless_its_range_mismatches(instance, ValidInstance::IsScopedOverride, 4);

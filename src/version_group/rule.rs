@@ -124,6 +124,14 @@ impl Rule {
     }
   }
 
+  /// Are the versions of its instances compared to decide what each should be?
+  pub fn compares_versions(&self) -> bool {
+    matches!(
+      self,
+      Self::PreferredSemver { .. } | Self::SameMinor { .. } | Self::SameRange | Self::SnappedTo { .. }
+    )
+  }
+
   /// Does `update` look for newer versions of the dependencies of a group
   /// with this rule?
   pub fn is_updatable(&self) -> bool {

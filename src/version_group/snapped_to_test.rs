@@ -667,11 +667,13 @@ async fn workspace_star_identical_to_snapped_to_target() {
           "localpkg": "workspace:*"
         }
       }),
+      json!({"name": "localpkg", "version": "1.0.0"}),
     ])
     .with_version_group(json!({
       "dependencies": ["localpkg"],
       "packages": ["follower"],
-      "snapTo": ["leader"]
+      "snapTo": ["leader"],
+      "dependencyTypes": ["!local"]
     }))
     .run()
     .await;
@@ -695,7 +697,7 @@ async fn workspace_star_identical_to_snapped_to_target() {
       severity: None,
     },
     ExpectedInstance {
-      state: InstanceState::valid(IsNonSemverButIdentical),
+      state: InstanceState::valid(SatisfiesLocal),
       dependency_name: "localpkg",
       id: "localpkg in /dependencies of leader",
       actual: "workspace:*",
@@ -709,6 +711,15 @@ async fn workspace_star_identical_to_snapped_to_target() {
       id: "localpkg in /peerDependencies of follower",
       actual: "workspace:*",
       expected: Some("workspace:*"),
+      overridden: None,
+      severity: None,
+    },
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: "localpkg",
+      id: "localpkg in /version of localpkg",
+      actual: "1.0.0",
+      expected: Some("1.0.0"),
       overridden: None,
       severity: None,
     },
@@ -731,11 +742,13 @@ async fn workspace_star_differs_from_workspace_with_embedded_version() {
           "localpkg": "workspace:*"
         }
       }),
+      json!({"name": "localpkg", "version": "1.0.0"}),
     ])
     .with_version_group(json!({
       "dependencies": ["localpkg"],
       "packages": ["follower"],
-      "snapTo": ["leader"]
+      "snapTo": ["leader"],
+      "dependencyTypes": ["!local"]
     }))
     .run()
     .await;
@@ -759,7 +772,7 @@ async fn workspace_star_differs_from_workspace_with_embedded_version() {
       severity: None,
     },
     ExpectedInstance {
-      state: InstanceState::valid(IsHighestOrLowestSemver),
+      state: InstanceState::valid(SatisfiesLocal),
       dependency_name: "localpkg",
       id: "localpkg in /dependencies of leader",
       actual: "workspace:^1.0.0",
@@ -773,6 +786,15 @@ async fn workspace_star_differs_from_workspace_with_embedded_version() {
       id: "localpkg in /peerDependencies of follower",
       actual: "workspace:*",
       expected: Some("workspace:^1.0.0"),
+      overridden: None,
+      severity: None,
+    },
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: "localpkg",
+      id: "localpkg in /version of localpkg",
+      actual: "1.0.0",
+      expected: Some("1.0.0"),
       overridden: None,
       severity: None,
     },
@@ -795,11 +817,13 @@ async fn workspace_caret_identical_to_snapped_to_target() {
           "localpkg": "workspace:^"
         }
       }),
+      json!({"name": "localpkg", "version": "1.0.0"}),
     ])
     .with_version_group(json!({
       "dependencies": ["localpkg"],
       "packages": ["follower"],
-      "snapTo": ["leader"]
+      "snapTo": ["leader"],
+      "dependencyTypes": ["!local"]
     }))
     .run()
     .await;
@@ -823,7 +847,7 @@ async fn workspace_caret_identical_to_snapped_to_target() {
       severity: None,
     },
     ExpectedInstance {
-      state: InstanceState::valid(IsNonSemverButIdentical),
+      state: InstanceState::valid(SatisfiesLocal),
       dependency_name: "localpkg",
       id: "localpkg in /dependencies of leader",
       actual: "workspace:^",
@@ -837,6 +861,15 @@ async fn workspace_caret_identical_to_snapped_to_target() {
       id: "localpkg in /dependencies of follower",
       actual: "workspace:^",
       expected: Some("workspace:^"),
+      overridden: None,
+      severity: None,
+    },
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: "localpkg",
+      id: "localpkg in /version of localpkg",
+      actual: "1.0.0",
+      expected: Some("1.0.0"),
       overridden: None,
       severity: None,
     },
@@ -859,11 +892,13 @@ async fn workspace_tilde_identical_to_snapped_to_target() {
           "localpkg": "workspace:~"
         }
       }),
+      json!({"name": "localpkg", "version": "1.0.0"}),
     ])
     .with_version_group(json!({
       "dependencies": ["localpkg"],
       "packages": ["follower"],
-      "snapTo": ["leader"]
+      "snapTo": ["leader"],
+      "dependencyTypes": ["!local"]
     }))
     .run()
     .await;
@@ -887,7 +922,7 @@ async fn workspace_tilde_identical_to_snapped_to_target() {
       severity: None,
     },
     ExpectedInstance {
-      state: InstanceState::valid(IsNonSemverButIdentical),
+      state: InstanceState::valid(SatisfiesLocal),
       dependency_name: "localpkg",
       id: "localpkg in /dependencies of leader",
       actual: "workspace:~",
@@ -901,6 +936,15 @@ async fn workspace_tilde_identical_to_snapped_to_target() {
       id: "localpkg in /dependencies of follower",
       actual: "workspace:~",
       expected: Some("workspace:~"),
+      overridden: None,
+      severity: None,
+    },
+    ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: "localpkg",
+      id: "localpkg in /version of localpkg",
+      actual: "1.0.0",
+      expected: Some("1.0.0"),
       overridden: None,
       severity: None,
     },
@@ -1273,9 +1317,10 @@ async fn follower_preferring_any_version(target: &str, follower: &str) -> (Insta
     .with_packages(vec![
       json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": target}}),
       json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": follower}}),
+      json!({"name": "foo", "version": "1.1.0"}),
     ])
     .with_semver_group(json!({"packages": ["follower"], "range": "*"}))
-    .with_version_group(json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}))
+    .with_version_group(json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"], "dependencyTypes": ["!local"]}))
     .run()
     .await;
   let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of follower").unwrap();

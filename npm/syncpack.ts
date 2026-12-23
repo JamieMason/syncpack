@@ -388,6 +388,7 @@ export type StatusCode =
   | 'SameMinorOverridesSemverRangeMismatch'
   | 'SemverRangeMismatch'
   | 'DependsOnInvalidLocalPackage'
+  | 'DependsOnMissingLocalPackage'
   | 'NonSemverMismatch'
   | 'SameRangeMismatch'
   | 'SameMinorMismatch'

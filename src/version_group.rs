@@ -47,6 +47,7 @@ mod dependency_core;
 mod ignored;
 mod local_package;
 mod minor_target;
+mod missing_local_package;
 mod pinned;
 pub mod plainest;
 mod preferred_range;
@@ -189,6 +190,9 @@ impl VersionGroup {
 
   pub fn visit(&self, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
     let dependencies = &self.dependencies;
+    if self.rule.compares_versions() {
+      missing_local_package::mark(dependencies, ctx);
+    }
     match &self.rule {
       Rule::Banned => banned::visit(dependencies, ctx),
       Rule::Catalog => catalog::visit(dependencies, ctx),

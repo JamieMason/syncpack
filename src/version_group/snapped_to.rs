@@ -31,8 +31,11 @@ const THE_TARGET_VERSION: Wanted = Wanted {
 /// the earliest package of `snap_to` which has one. Later packages are
 /// fallbacks for earlier ones.
 fn get_snapped_to_specifier(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &[Instance]) -> Option<Rc<Specifier>> {
-  let is_candidate =
-    |instance: &&Instance| *instance.descriptor.internal_name == *dep.internal_name && instance.descriptor.override_exemption.is_none();
+  let is_candidate = |instance: &&Instance| {
+    *instance.descriptor.internal_name == *dep.internal_name
+      && instance.descriptor.override_exemption.is_none()
+      && !instance.is_missing_its_local_package()
+  };
   let first_in_package = |snapped_to_idx: &SourceIdx| {
     let mut candidates = all_instances.iter().filter(is_candidate);
     candidates.find(|instance| instance.source_idx() == *snapped_to_idx)

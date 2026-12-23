@@ -249,7 +249,7 @@ async fn a_target_with_no_patch_is_not_padded() {
 
 #[tokio::test]
 async fn a_specifier_with_no_version_is_reported_and_the_others_are_still_judged() {
-  for unversioned in ["alpha", "file:../x", "1.0.0 || 2.0.0", "workspace:*"] {
+  for unversioned in ["alpha", "file:../x", "1.0.0 || 2.0.0"] {
     let found = under_same_minor(Some("highestSemver"), &["1.1.0", "1.2.0", unversioned]).await;
     let states: Vec<InstanceState> = found.into_iter().map(|(state, _)| state).collect();
     assert_eq!(

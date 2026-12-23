@@ -314,6 +314,10 @@ pub enum UnfixableInstance {
   /// - ✘ Instance depends on a local package whose package.json version is not exact semver
   /// - ? We can't know what the version should be
   DependsOnInvalidLocalPackage,
+  /// - ✓ Instance is in a highestSemver, lowestSemver, sameRange, sameMinor or snapped to version group
+  /// - ✘ Instance uses `workspace:` for a package which is not developed in this monorepo
+  /// - ? It cannot be installed, so we have to ask what was meant
+  DependsOnMissingLocalPackage,
   /// - ✘ Instance mismatches others in its group
   /// - ✘ One or more Instances are not simple semver
   /// - ? We can't know what's right or what isn't

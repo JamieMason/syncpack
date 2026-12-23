@@ -1626,11 +1626,13 @@ mod highest_or_lowest {
       .iter()
       .enumerate()
       .map(|(n, foo)| json!({"name": format!("package-{n}"), "version": "0.0.0", "dependencies": {"foo": foo}}))
-      .collect();
+      .collect::<Vec<_>>();
+    // `foo` is developed here, but its own version is left out of the group.
+    let packages = [packages, vec![json!({"name": "foo", "version": "1.0.0"})]].concat();
     let ctx = TestBuilder::new()
       .with_packages(packages)
       .with_semver_group(json!({"packages": ["package-1"], "range": range}))
-      .with_version_group(json!({"dependencies": ["foo"], "preferVersion": prefer}))
+      .with_version_group(json!({"dependencies": ["foo"], "dependencyTypes": ["!local"], "preferVersion": prefer}))
       .run()
       .await;
     (0..specifiers.len())
@@ -1661,10 +1663,11 @@ mod highest_or_lowest {
       .with_packages(vec![
         json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "workspace:1.0.0"}}),
         json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "*"}}),
+        json!({"name": "foo", "version": "1.0.0"}),
       ])
       .with_semver_group(json!({"packages": ["package-a"], "range": ">"}))
       .with_semver_group(json!({"packages": ["package-b"], "range": "*"}))
-      .with_version_group(json!({"dependencies": ["foo"], "preferVersion": "lowestSemver"}))
+      .with_version_group(json!({"dependencies": ["foo"], "dependencyTypes": ["!local"], "preferVersion": "lowestSemver"}))
       .run()
       .await;
     let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
@@ -1736,8 +1739,10 @@ mod highest_or_lowest {
       .with_packages(vec![
         json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "workspace:2.0.1"}}),
         json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "2.0.1"}}),
+        json!({"name": "foo", "version": "1.0.0"}),
       ])
       .with_semver_group(json!({"packages": ["**"], "range": "^"}))
+      .with_version_group(json!({"dependencies": ["foo"], "dependencyTypes": ["!local"]}))
       .run()
       .await;
     let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
@@ -2349,13 +2354,13 @@ mod non_semver {
         json!({
           "name": "package-a",
           "dependencies": {
-            "foo": "workspace:*"
+            "foo": "file:../foo"
           }
         }),
         json!({
           "name": "package-b",
           "dependencies": {
-            "foo": "workspace:*"
+            "foo": "file:../foo"
           }
         }),
       ])
@@ -2384,8 +2389,8 @@ mod non_semver {
         state: InstanceState::valid(IsNonSemverButIdentical),
         dependency_name: "foo",
         id: "foo in /dependencies of package-a",
-        actual: "workspace:*",
-        expected: Some("workspace:*"),
+        actual: "file:../foo",
+        expected: Some("file:../foo"),
         overridden: None,
         severity: None,
       },
@@ -2393,8 +2398,8 @@ mod non_semver {
         state: InstanceState::valid(IsNonSemverButIdentical),
         dependency_name: "foo",
         id: "foo in /dependencies of package-b",
-        actual: "workspace:*",
-        expected: Some("workspace:*"),
+        actual: "file:../foo",
+        expected: Some("file:../foo"),
         overridden: None,
         severity: None,
       },
@@ -2408,13 +2413,13 @@ mod non_semver {
         json!({
           "name": "package-a",
           "dependencies": {
-            "foo": "workspace:*"
+            "foo": "file:../foo"
           }
         }),
         json!({
           "name": "package-b",
           "dependencies": {
-            "foo": "workspace:^"
+            "foo": "file:../bar"
           }
         }),
       ])
@@ -2443,8 +2448,8 @@ mod non_semver {
         state: InstanceState::unfixable(NonSemverMismatch),
         dependency_name: "foo",
         id: "foo in /dependencies of package-a",
-        actual: "workspace:*",
-        expected: Some("workspace:*"),
+        actual: "file:../foo",
+        expected: Some("file:../foo"),
         overridden: None,
         severity: None,
       },
@@ -2452,8 +2457,8 @@ mod non_semver {
         state: InstanceState::unfixable(NonSemverMismatch),
         dependency_name: "foo",
         id: "foo in /dependencies of package-b",
-        actual: "workspace:^",
-        expected: Some("workspace:^"),
+        actual: "file:../bar",
+        expected: Some("file:../bar"),
         overridden: None,
         severity: None,
       },

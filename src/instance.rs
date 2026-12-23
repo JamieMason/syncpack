@@ -166,6 +166,14 @@ impl Instance {
     self.catalog_name().is_some()
   }
 
+  /// Has it been found to use `workspace:` for a package not developed here?
+  pub fn is_missing_its_local_package(&self) -> bool {
+    matches!(
+      *self.state.borrow(),
+      InstanceState::Invalid(InvalidInstance::Unfixable(UnfixableInstance::DependsOnMissingLocalPackage))
+    )
+  }
+
   /// Index into `Sources::all` for the file this instance reads from.
   pub fn source_idx(&self) -> SourceIdx {
     self.descriptor.source_idx

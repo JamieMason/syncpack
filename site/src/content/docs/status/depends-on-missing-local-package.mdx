@@ -1,0 +1,22 @@
+---
+title: DependsOnMissingLocalPackage
+status: unfixable
+description: A workspace specifier names a package which is not developed in this monorepo
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER), [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Same Range](VERSION_GROUP_SAME_RANGE), [Same Minor](VERSION_GROUP_SAME_MINOR) or [Snapped To](VERSION_GROUP_SNAPPED_TO) version group
+- ✘ Instance uses the `workspace:` protocol
+- ✘ None of the `package.json` files syncpack reads has that package's name
+- ? It cannot be installed, so we have to ask what you meant
+
+The other instances of the dependency are compared without it.
+
+If the package is in your monorepo, check that [`source`](CONFIG_SOURCE) includes its `package.json`.
+
+## Severity
+
+<SeverityUnfixable />
