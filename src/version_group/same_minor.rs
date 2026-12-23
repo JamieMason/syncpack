@@ -48,14 +48,18 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
     }
     return;
   }
-  if !all_named_majors_agree(dep, arena) {
+  let (versioned, unversioned): (Vec<&Instance>, Vec<&Instance>) = dep
+    .visit_peers(arena, 3)
+    .partition(|instance| instance.descriptor.specifier.get_node_version().is_some());
+  mark_each_unfixable(&unversioned, UnfixableInstance::SameMinorNonSemverMismatch);
+  if !all_named_majors_agree(&versioned) {
     debug!("{L2}instances have differing MAJOR versions");
-    mark_all_unfixable(dep, arena, 3, UnfixableInstance::SameMinorHasMajorMismatch);
+    mark_each_unfixable(&versioned, UnfixableInstance::SameMinorHasMajorMismatch);
     return;
   }
   debug!("{L2}all instances which name a MAJOR share it");
-  let (unnamed, named): (Vec<&Instance>, Vec<&Instance>) = dep
-    .visit_peers(arena, 4)
+  let (unnamed, named): (Vec<&Instance>, Vec<&Instance>) = versioned
+    .into_iter()
     .partition(|instance| instance.descriptor.specifier.names_no_minor());
   match minor_target(prefer_version, &named) {
     MinorTarget::NoneNamed => {

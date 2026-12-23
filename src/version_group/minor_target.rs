@@ -2,7 +2,7 @@
 //! worked out from those which name one. `^1` and `*` name none.
 
 use {
-  super::{DependencyCore, PreferVersion, plainest},
+  super::{PreferVersion, plainest},
   crate::{
     instance::Instance,
     specifier::{HUGE, Specifier},
@@ -32,17 +32,14 @@ pub(super) fn minor_target(prefer_version: &Option<PreferVersion>, named: &[&Ins
   chosen.map_or(MinorTarget::NoneNamed, MinorTarget::Found)
 }
 
-/// Does every instance have a semver version, and do those which name a
-/// major all name the same one? `*` names none.
-pub(super) fn all_named_majors_agree(dep: &DependencyCore, arena: &[Instance]) -> bool {
-  let versions: Option<Vec<_>> = dep
-    .peers(arena)
-    .map(|instance| instance.descriptor.specifier.get_node_version())
-    .collect();
-  versions.is_some_and(|versions| {
-    let mut majors = versions.iter().map(|version| version.major).filter(|&major| major != HUGE);
-    majors.next().is_none_or(|first| majors.all(|major| major == first))
-  })
+/// Do those which name a major all name the same one? `*` names none.
+pub(super) fn all_named_majors_agree(versioned: &[&Instance]) -> bool {
+  let mut majors = versioned
+    .iter()
+    .filter_map(|instance| instance.descriptor.specifier.get_node_version())
+    .map(|version| version.major)
+    .filter(|&major| major != HUGE);
+  majors.next().is_none_or(|first| majors.all(|major| major == first))
 }
 
 fn name_at_most_one_minor(named: &[&Instance]) -> bool {

@@ -331,6 +331,11 @@ pub enum UnfixableInstance {
   /// - ? Crossing a major version boundary is unsafe
   /// - ? We cannot know which MAJOR the user wants and have to ask them
   SameMinorHasMajorMismatch,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✓ One or more other instances have a semver version
+  /// - ✘ Instance has no version number to compare a MINOR against
+  /// - ? We can't know which version it gets and have to ask
+  SameMinorNonSemverMismatch,
   /// In a catalog version group:
   /// - ✓ Project has 0 or 1 catalogs
   /// - ✓ With 0 catalogs: the package manager can create catalogs

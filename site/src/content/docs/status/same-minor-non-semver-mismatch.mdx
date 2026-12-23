@@ -1,0 +1,20 @@
+---
+title: SameMinorNonSemverMismatch
+status: unfixable
+description: Same-minor dependency has a specifier with no version number to compare
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ One or more other instances have a version number
+- ✘ Instance has no version number to compare a MINOR against, such as `alpha`, `file:../foo` or `1.0.0 || 2.0.0`
+- ? We cannot know which version it gets and have to ask you
+
+The instances which do have a version number are still compared with each other.
+
+## Severity
+
+<SeverityUnfixable />

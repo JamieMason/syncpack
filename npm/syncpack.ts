@@ -372,6 +372,7 @@ export type StatusCode =
   | 'DiffersToHighestOrLowestSemverMinor'
   | 'SameMinorMissingMinorNumber'
   | 'SameMinorNeedsMinorNumber'
+  | 'SameMinorNonSemverMismatch'
   | 'DiffersToLocal'
   | 'DiffersToNpmRegistry'
   | 'DiffersToPin'

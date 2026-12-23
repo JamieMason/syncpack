@@ -248,6 +248,37 @@ async fn a_target_with_no_patch_is_not_padded() {
 }
 
 #[tokio::test]
+async fn a_specifier_with_no_version_is_reported_and_the_others_are_still_judged() {
+  for unversioned in ["alpha", "file:../x", "1.0.0 || 2.0.0", "workspace:*"] {
+    let found = under_same_minor(Some("highestSemver"), &["1.1.0", "1.2.0", unversioned]).await;
+    let states: Vec<InstanceState> = found.into_iter().map(|(state, _)| state).collect();
+    assert_eq!(
+      states,
+      vec![
+        InstanceState::fixable(DiffersToHighestOrLowestSemverMinor),
+        InstanceState::valid(SatisfiesSameMinorGroup),
+        InstanceState::unfixable(SameMinorNonSemverMismatch),
+      ],
+      "{unversioned}"
+    );
+  }
+}
+
+#[tokio::test]
+async fn a_specifier_with_no_version_is_not_counted_among_differing_majors() {
+  let found = under_same_minor(None, &["1.0.0", "2.0.0", "alpha"]).await;
+  let states: Vec<InstanceState> = found.into_iter().map(|(state, _)| state).collect();
+  assert_eq!(
+    states,
+    vec![
+      InstanceState::unfixable(SameMinorHasMajorMismatch),
+      InstanceState::unfixable(SameMinorHasMajorMismatch),
+      InstanceState::unfixable(SameMinorNonSemverMismatch),
+    ]
+  );
+}
+
+#[tokio::test]
 async fn major_mismatch_marks_all_unfixable() {
   let ctx = TestBuilder::new()
     .with_packages(vec![json!({
