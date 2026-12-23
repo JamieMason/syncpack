@@ -5,7 +5,10 @@ use {
   super::{
     DependencyCore, L2, L4, L5, L6, L7, L8, L9,
     consumers::consumers,
-    preferred_range::{Wanted, follows_any_version, its_specifier_with_preferred_range, mark_by_preferred_range, mark_to_be_moved},
+    preferred_range::{
+      Wanted, allows_any_version_of_another_package, follows_any_version, its_specifier_with_preferred_range, mark_by_preferred_range,
+      mark_to_be_moved,
+    },
   },
   crate::{
     context::Context,
@@ -82,7 +85,9 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
     return;
   }
   debug!("{L5}its version number (without a range):");
-  if !instance.descriptor.specifier.has_same_version_number_as(local_specifier) {
+  let is_to_be_moved = !instance.descriptor.specifier.has_same_version_number_as(local_specifier)
+    || allows_any_version_of_another_package(instance, local_specifier);
+  if is_to_be_moved {
     debug!("{L6}differs to the local instance");
     debug!("{L7}mark as error");
     mark_to_be_moved(instance, FixableInstance::DiffersToLocal, local_specifier, &THE_LOCAL_VERSION);

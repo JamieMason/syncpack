@@ -641,6 +641,21 @@ mod local {
   async fn a_range_which_would_not_allow_the_local_version_is_not_written() {
     assert_eq!(expected_of_a_dependant("<", "~1.0").await, "~1.0");
   }
+
+  #[tokio::test]
+  async fn a_star_semver_group_writes_off_an_alias_of_the_local_package_at_once() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "foo", "version": "2.0.0"}),
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "npm:bar@2.0.0"}}),
+      ])
+      .with_semver_group(json!({"packages": ["package-a"], "range": "*"}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    assert_eq!(instance.state.borrow().get_name(), "DiffersToLocal");
+    assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "*");
+  }
 }
 
 mod highest_or_lowest {
