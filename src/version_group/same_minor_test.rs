@@ -329,6 +329,12 @@ async fn another_major_than_the_local_package_is_left_for_you_to_choose() {
 }
 
 #[tokio::test]
+async fn a_link_to_somewhere_other_than_the_local_package_cannot_be_compared() {
+  let found = beside_a_local_package(Some("highestSemver"), &["link:../elsewhere"]).await;
+  assert_eq!(found[1].0, InstanceState::unfixable(SameMinorNonSemverMismatch));
+}
+
+#[tokio::test]
 async fn a_local_package_with_no_version_leaves_its_dependants_unfixable() {
   let ctx = TestBuilder::new()
     .with_packages(vec![

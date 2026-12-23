@@ -1657,6 +1657,112 @@ mod highest_or_lowest {
     assert_eq!(found, ["1.0.0", "1.0.0"]);
   }
 
+  /// The state and expected specifier of each dependant, each in a semver
+  /// group of its own when it is given a range.
+  async fn under_semver_groups(prefer: &str, dependants: &[(&str, Option<&str>)]) -> Vec<String> {
+    let mut packages: Vec<_> = dependants
+      .iter()
+      .enumerate()
+      .map(|(n, (foo, _))| json!({"name": format!("package-{n}"), "version": "0.0.0", "dependencies": {"foo": foo}}))
+      .collect();
+    // `foo` is developed here, but its own version is left out of the group.
+    packages.push(json!({"name": "foo", "version": "1.0.0"}));
+    let mut builder = TestBuilder::new().with_packages(packages);
+    for (n, (_, range)) in dependants.iter().enumerate() {
+      if let Some(range) = range {
+        builder = builder.with_semver_group(json!({"packages": [format!("package-{n}")], "range": range}));
+      }
+    }
+    let ctx = builder
+      .with_version_group(json!({"dependencies": ["foo"], "dependencyTypes": ["!local"], "preferVersion": prefer}))
+      .run()
+      .await;
+    (0..dependants.len())
+      .map(|n| {
+        let id = format!("foo in /dependencies of package-{n}");
+        let instance = ctx.instances.iter().find(|i| i.id == id).unwrap();
+        let expected = instance.expected_specifier.borrow();
+        let expected = expected.as_ref().map(|specifier| specifier.get_raw().to_string());
+        format!("{} {}", instance.state.borrow().get_name(), expected.unwrap_or_default())
+      })
+      .collect()
+  }
+
+  #[tokio::test]
+  async fn a_version_in_a_star_semver_group_outranks_every_version_under_highest_semver() {
+    let found = under_semver_groups("highestSemver", &[("1.0.0", Some("*")), ("2.0.0", None)]).await;
+    assert_eq!(found, ["DiffersToHighestOrLowestSemver *", "DiffersToHighestOrLowestSemver *"]);
+  }
+
+  #[tokio::test]
+  async fn a_star_semver_group_is_followed_when_another_instance_keeps_the_lowest_version() {
+    let found = under_semver_groups("lowestSemver", &[("1.0.0", Some("*")), ("1.0.0", None), ("2.0.0", Some(">"))]).await;
+    assert_eq!(
+      found,
+      [
+        "SemverRangeMismatch *",
+        "IsHighestOrLowestSemver 1.0.0",
+        "MismatchConflictsWithHighestOrLowestSemver 2.0.0",
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_workspace_specifier_follows_its_star_group_when_another_will_be_written_with_its_version() {
+    let found = under_semver_groups(
+      "highestSemver",
+      &[("1.0.0", Some("<")), ("workspace:>=2.0.0", Some("*")), ("^2.0.0", Some("~"))],
+    )
+    .await;
+    assert_eq!(
+      found,
+      [
+        "MismatchConflictsWithHighestOrLowestSemver 1.0.0",
+        "SemverRangeMismatch workspace:*",
+        "SemverRangeMismatch ~2.0.0",
+      ]
+    );
+
+    let found = under_semver_groups(
+      "highestSemver",
+      &[
+        ("workspace:~2.0.0", Some("<")),
+        ("workspace:>=2.0.0", Some("*")),
+        ("1.0.0", Some("~")),
+      ],
+    )
+    .await;
+    assert_eq!(
+      found,
+      [
+        "MismatchConflictsWithHighestOrLowestSemver workspace:~2.0.0",
+        "SemverRangeMismatch workspace:*",
+        "DiffersToHighestOrLowestSemver workspace:~2.0.0",
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_workspace_specifier_outside_a_star_group_keeps_the_version_it_holds() {
+    let found = under_semver_groups(
+      "highestSemver",
+      &[
+        ("workspace:<=2.0.0", Some("<=")),
+        ("workspace:1.0.0", Some(">")),
+        ("workspace:2.0.0", Some("*")),
+      ],
+    )
+    .await;
+    assert_eq!(
+      found,
+      [
+        "IsHighestOrLowestSemver workspace:<=2.0.0",
+        "MismatchConflictsWithHighestOrLowestSemver workspace:1.0.0",
+        "SemverRangeMismatch workspace:*",
+      ]
+    );
+  }
+
   #[tokio::test]
   async fn a_star_semver_group_does_not_take_the_version_from_the_lowest_specifier() {
     let ctx = TestBuilder::new()
@@ -6071,6 +6177,21 @@ mod holding_back {
         "a 1.0.0 IsHighestOrLowestSemver",
         "b 1.0.0 MismatchConflictsWithHighestOrLowestSemver"
       ]
+    );
+  }
+
+  #[tokio::test]
+  async fn a_missing_local_package_is_not_offered_an_update() {
+    let new = || {
+      TestBuilder::new().with_packages(vec![
+        json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "b", "version": "0.0.0", "dependencies": {"foo": "workspace:1.0.0"}}),
+      ])
+    };
+    let found = update_then_lint(new, json!(["1.0.0", "2.0.0"])).await;
+    assert_eq!(
+      found,
+      ["a 2.0.0 IsHighestOrLowestSemver", "b workspace:1.0.0 DependsOnMissingLocalPackage"]
     );
   }
 

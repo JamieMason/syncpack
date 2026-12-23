@@ -1461,3 +1461,21 @@ async fn update_leaves_a_target_whose_follower_cannot_move() {
     ["follower 1.0.0 IsIdenticalToSnapTarget", "leader 1.0.0 IsHighestOrLowestSemver"]
   );
 }
+
+#[tokio::test]
+async fn an_override_exempt_from_version_groups_does_not_follow_the_target() {
+  let new = || {
+    TestBuilder::new()
+      .with_yarn_package_manager()
+      .with_packages(vec![
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "follower", "version": "0.0.0", "resolutions": {"bar/foo": "1.0.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["**foo"], "packages": ["follower"], "snapTo": ["leader"]}))
+      .with_update_group(json!({"dependencies": ["**foo"], "dependencyTypes": ["resolutions"], "isIgnored": true}))
+  };
+  assert_eq!(
+    update_then_lint(new, json!(["1.0.0", "2.0.0"])).await,
+    ["follower 1.0.0 IsScopedOverride", "leader 2.0.0 IsHighestOrLowestSemver"]
+  );
+}
