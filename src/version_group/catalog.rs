@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L3, L4, L5},
+  super::{Dependencies, DependencyCore, L1, L3, L4, L5, plainest},
   crate::{
     catalog_name::CatalogName,
     context::Context,
@@ -206,9 +206,13 @@ fn pick_winning_specifier(specifiers: &[Rc<Specifier>], prefer_highest: bool) ->
     return Ok(Rc::clone(first));
   }
   if specifiers.iter().all(|s| s.get_node_version().is_some()) {
-    let candidates = specifiers.iter();
-    let preferred = if prefer_highest { candidates.max() } else { candidates.min() };
-    return Ok(Rc::clone(preferred.expect("non-empty")));
+    let candidates = specifiers.iter().map(Rc::clone);
+    let preferred = if prefer_highest {
+      plainest::highest(candidates)
+    } else {
+      plainest::lowest(candidates)
+    };
+    return Ok(preferred.expect("non-empty"));
   }
   Err(())
 }
