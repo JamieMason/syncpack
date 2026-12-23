@@ -43,7 +43,7 @@ async fn broken(samples: &[Sample], project: &Project, checks: Checks) -> Option
   }
   match checks {
     Checks::OrderOnly => None,
-    Checks::All => one_unjudged(&found).or(broken_by_fix(samples, project, &found, runs_of_fix(samples)).await),
+    Checks::All => one_unjudged(&found).or(broken_by_fix(samples, project, &found).await),
   }
 }
 
@@ -68,8 +68,8 @@ fn one_unjudged(found: &[Judged]) -> Option<String> {
 }
 
 /// Would `fix` change an instance to what it already is, or does `lint`
-/// still find something for it to do after `runs` of it?
-async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged], runs: usize) -> Option<String> {
+/// still find something for it to do after one run of it?
+async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged]) -> Option<String> {
   let is_padded = |judged: &&Judged| judged.expected.as_ref().is_some_and(|expected| expected.contains("999999"));
   if let Some(padded) = found.iter().find(is_padded) {
     return Some(format!("  would be written with syncpack's own padding: {padded:?}"));
@@ -78,17 +78,21 @@ async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged], 
   if let Some(unchanged) = found.iter().find(is_fixed_to_itself) {
     return Some(format!("  would be fixed to what it is: {unchanged:?}"));
   }
-  let left = left_to_fix(samples, project, runs).await;
+  if has_a_known_flaw(samples) {
+    return None;
+  }
+  let left = left_to_fix(samples, project, 1).await;
   let is_settled = left.last().is_some_and(Vec::is_empty);
   (!is_settled).then(|| format!("  was    {found:?}\n  left after each fix: {left:?}"))
 }
 
-/// `fix` should settle a project in one run. A semver group preferring `<` or
-/// `>` can never hold the version which wins, and that can still take two:
-/// see `fix_settles_in_one_run_beside_a_range_without_the_version`.
-fn runs_of_fix(samples: &[Sample]) -> usize {
-  let excludes_the_version = |sample: &Sample| matches!(sample.preferred_range, Some(SemverRange::Lt | SemverRange::Gt));
-  if samples.iter().any(excludes_the_version) { 2 } else { 1 }
+/// Writing `workspace:*` for a `*` semver group can remove the only copy of
+/// the winning version, when no other instance can take it:
+/// see `fix_settles_beside_a_workspace_version_nothing_else_can_take`.
+fn has_a_known_flaw(samples: &[Sample]) -> bool {
+  let loses_its_version = |sample: &Sample| sample.raw.starts_with("workspace:") && sample.preferred_range == Some(SemverRange::Any);
+  let cannot_take_one = |sample: &Sample| matches!(sample.preferred_range, Some(SemverRange::Lt | SemverRange::Gt));
+  samples.iter().any(loses_its_version) && samples.iter().any(cannot_take_one)
 }
 
 async fn assert_holds_at_random(project: &Project, checks: Checks, make: impl Fn(&mut Random) -> Vec<Sample>) {
@@ -287,7 +291,7 @@ async fn updates_are_found_in_any_order() {
 async fn assert_fix_settles(samples: &[Sample], project: &Project) {
   let in_order: Vec<usize> = (0..samples.len()).collect();
   let found = judged(samples, &in_order, project).await;
-  let broken = broken_by_fix(samples, project, &found, 1).await;
+  let broken = broken_by_fix(samples, project, &found).await;
   assert!(broken.is_none(), "{}", broken.unwrap_or_default());
 }
 
@@ -343,8 +347,24 @@ async fn fix_settles_in_one_run_beside_a_semver_group() {
 }
 
 #[tokio::test]
-#[ignore = "known flaw: a `<` or `>` semver group has `fix` write a range without the winning version, which then wins"]
 async fn fix_settles_in_one_run_beside_a_range_without_the_version() {
   let samples = [consumer("<1.2.1", Some(SemverRange::Gt)), consumer("2.0.0", None)];
   assert_fix_settles(&samples, &Project::default()).await;
+}
+
+#[tokio::test]
+#[ignore = "known flaw: `workspace:*` is written for the only copy of the winning version"]
+async fn fix_settles_beside_a_workspace_version_nothing_else_can_take() {
+  let samples = [
+    consumer("2.0.0", Some(SemverRange::Gt)),
+    consumer("workspace:^2.0.1", Some(SemverRange::Any)),
+  ];
+  let in_order = [0, 1];
+  let left = left_to_fix(&samples, &Project::default(), 1).await;
+  assert_eq!(
+    left,
+    [Vec::<String>::new()],
+    "{:?}",
+    judged(&samples, &in_order, &Project::default()).await
+  );
 }

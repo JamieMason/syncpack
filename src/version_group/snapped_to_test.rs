@@ -1527,3 +1527,35 @@ async fn a_target_with_the_semver_group_range_is_written_as_it_is() {
   let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of follower").unwrap();
   assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "=2.2.0");
 }
+
+#[tokio::test]
+async fn a_target_which_its_semver_group_would_rule_out_is_a_conflict() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+      json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+    ])
+    .with_semver_group(json!({"packages": ["follower"], "range": "<"}))
+    .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
+    .run()
+    .await;
+  let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of follower").unwrap();
+  assert_eq!(*instance.state.borrow(), InstanceState::conflict(MismatchConflictsWithSnapTarget));
+  assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "1.0.0");
+}
+
+/// The target allows only what is below 1.1.0, so `>=1.1.0` would miss it all.
+#[tokio::test]
+async fn a_target_range_which_its_semver_group_would_miss_is_a_conflict() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "<1.1.0"}}),
+      json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+    ])
+    .with_semver_group(json!({"packages": ["follower"], "range": ">="}))
+    .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
+    .run()
+    .await;
+  let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of follower").unwrap();
+  assert_eq!(*instance.state.borrow(), InstanceState::conflict(MismatchConflictsWithSnapTarget));
+}

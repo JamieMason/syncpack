@@ -4,8 +4,8 @@ use {
     catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
     highest_eligible_for, indent, plainest,
     preferred_range::{
-      Wanted, allows_version_of, follows_any_version, its_own_specifier, its_specifier_with_preferred_range, mark_by_preferred_range,
-      mark_unless_its_range_mismatches, moved_to,
+      Wanted, excludes_its_own_version, follows_any_version, its_own_specifier, its_specifier_with_preferred_range,
+      mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
     },
     sort_updates_desc,
   },
@@ -97,12 +97,6 @@ fn is_left_without_a_version(instance: &Instance, range: &SemverRange, preferred
   };
   let already_allows_any = matches!(range, SemverRange::Any) && written.allows_any_version();
   already_allows_any || (stays_on_its_version && loses_it_there())
-}
-
-/// `<1.0.0` and `>1.0.0` do not allow 1.0.0, so no version group can want a
-/// version written with either.
-fn excludes_its_own_version(range: &SemverRange) -> bool {
-  matches!(range, SemverRange::Lt | SemverRange::Gt)
 }
 
 /// A semver group's range stays on its instances whichever version wins, and
@@ -251,7 +245,7 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   if !instance.descriptor.specifier.has_same_version_number_as(local_specifier) {
     debug!("{L6}differs to the local instance");
     debug!("{L7}mark as error");
-    instance.mark_fixable(FixableInstance::DiffersToLocal, &local_version_for(instance, local_specifier));
+    mark_to_be_moved(instance, FixableInstance::DiffersToLocal, local_specifier, &THE_LOCAL_VERSION);
     return;
   }
   debug!("{L6}is the same as the local instance");
@@ -275,17 +269,6 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   }
 }
 
-/// The local version, written with the range of the instance's semver group
-/// when that still allows it.
-fn local_version_for(instance: &Instance, local_specifier: &Rc<Specifier>) -> Rc<Specifier> {
-  let ranged = moved_to(instance, local_specifier);
-  if allows_version_of(&ranged, local_specifier) {
-    ranged
-  } else {
-    Rc::clone(local_specifier)
-  }
-}
-
 /// A `link:` to the directory of the local package is as good as its
 /// version, and a link to anywhere else is not.
 fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, ctx: &Context, local_specifier: &Rc<Specifier>) {
@@ -296,7 +279,7 @@ fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, c
   } else {
     debug!("{L6}link resolves to a different directory");
     debug!("{L7}mark as differs to local");
-    instance.mark_fixable(FixableInstance::DiffersToLocal, &local_version_for(instance, local_specifier));
+    mark_to_be_moved(instance, FixableInstance::DiffersToLocal, local_specifier, &THE_LOCAL_VERSION);
   }
 }
 
@@ -470,9 +453,11 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
   if !instance.descriptor.specifier.has_same_version_number_as(preferred_specifier) {
     debug!("{L5}differs to the highest semver version");
     debug!("{L6}mark as error");
-    instance.mark_fixable(
+    mark_to_be_moved(
+      instance,
       FixableInstance::DiffersToHighestOrLowestSemver,
-      &moved_to(instance, preferred_specifier),
+      preferred_specifier,
+      &THE_PREFERRED_VERSION,
     );
     return;
   }
@@ -496,6 +481,8 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
       debug!("{L6}the preferred semver range will satisfy the highest semver version");
       debug!("{L7}mark as fixable error");
       mark_range_or_version_mismatch(instance, preferred_specifier);
+    } else {
+      instance.mark_conflict(THE_PREFERRED_VERSION.mismatch_conflicts.clone());
     }
   } else if instance.already_equals(preferred_specifier) {
     debug!("{L5}it is identical to the highest semver version");

@@ -639,7 +639,7 @@ mod local {
 
   #[tokio::test]
   async fn a_range_which_would_not_allow_the_local_version_is_not_written() {
-    assert_eq!(expected_of_a_dependant("<", "~1.0").await, "2.2.1");
+    assert_eq!(expected_of_a_dependant("<", "~1.0").await, "~1.0");
   }
 }
 
@@ -1681,6 +1681,26 @@ mod highest_or_lowest {
     let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
     assert_eq!(instance.state.borrow().get_name(), "DiffersToHighestOrLowestSemver");
     assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "^2.0.1");
+  }
+
+  #[tokio::test]
+  async fn a_version_which_its_semver_group_would_rule_out_is_a_conflict_before_anything_is_written() {
+    for (specifier, state) in [
+      ("1.0.0", "MismatchConflictsWithHighestOrLowestSemver"),
+      ("<1.0.0", "MatchConflictsWithHighestOrLowestSemver"),
+    ] {
+      let ctx = TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": specifier}}),
+          json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+        ])
+        .with_semver_group(json!({"packages": ["package-a"], "range": "<"}))
+        .run()
+        .await;
+      let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+      assert_eq!(instance.state.borrow().get_name(), state);
+      assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), specifier);
+    }
   }
 
   #[tokio::test]

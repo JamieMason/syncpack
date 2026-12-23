@@ -2,7 +2,7 @@ use {
   super::{
     Dependencies, DependencyCore, L1, L2, L4, L5, L6, L7,
     preferred_range::{
-      Wanted, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_unless_its_range_mismatches, moved_to,
+      Wanted, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
     },
   },
   crate::{
@@ -110,7 +110,12 @@ fn refuse_to_snap_local(instance: &Instance, snapped_to_specifier: &Rc<Specifier
 fn move_to_target_version(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
   debug!("{L6}differs to the target version");
   debug!("{L7}mark as error");
-  instance.mark_fixable(FixableInstance::DiffersToSnapTarget, &moved_to(instance, snapped_to_specifier));
+  mark_to_be_moved(
+    instance,
+    FixableInstance::DiffersToSnapTarget,
+    snapped_to_specifier,
+    &THE_TARGET_VERSION,
+  );
 }
 
 /// With no semver group in the way, an instance must be identical to the target.

@@ -53,14 +53,41 @@ pub(super) fn moved_to(instance: &Instance, wanted_specifier: &Rc<Specifier>) ->
     .unwrap_or_else(|| Rc::clone(wanted_specifier))
 }
 
-/// Can `specifier` install the version `wanted_specifier` names? `*` is taken
-/// to allow any, prereleases included, as it outranks them all.
-pub(super) fn allows_version_of(specifier: &Specifier, wanted_specifier: &Specifier) -> bool {
-  specifier.allows_any_version()
-    || wanted_specifier
-      .get_node_version()
-      .zip(specifier.get_node_range())
-      .is_some_and(|(version, range)| range.satisfies(&version))
+/// `<1.0.0` and `>1.0.0` do not allow 1.0.0, so writing either range on a
+/// version rules that version out.
+pub(super) fn excludes_its_own_version(range: &SemverRange) -> bool {
+  matches!(range, SemverRange::Lt | SemverRange::Gt)
+}
+
+/// Would writing `range` on the wanted specifier, giving `moved`, rule that
+/// specifier out? `<` and `>` never allow the version they are written on. Any
+/// other range may still miss all that a wanted range such as `<1.1.0` allows.
+fn rules_out(range: &SemverRange, moved: &Specifier, wanted_specifier: &Specifier) -> bool {
+  let misses_all_of_it = moved
+    .get_node_range()
+    .zip(wanted_specifier.get_node_range())
+    .is_some_and(|(moved, wanted)| !moved.allows_any(&wanted));
+  excludes_its_own_version(range) || (misses_all_of_it && !moved.allows_any_version())
+}
+
+/// Mark an instance which is not on the wanted version: it is to be moved
+/// there, unless the range its semver group would write on the wanted version
+/// rules that version out, which `fix` cannot settle.
+pub(super) fn mark_to_be_moved(instance: &Instance, fixable: FixableInstance, wanted_specifier: &Rc<Specifier>, wanted: &Wanted) {
+  let moved = moved_to(instance, wanted_specifier);
+  let takes_a_new_range = moved.get_raw() != wanted_specifier.get_raw();
+  let would_rule_it_out = takes_a_new_range
+    && instance
+      .preferred_semver_range
+      .as_ref()
+      .is_some_and(|range| rules_out(range, &moved, wanted_specifier));
+  if !would_rule_it_out {
+    instance.mark_fixable(fixable, &moved);
+  } else if instance.matches_preferred_semver_range() {
+    instance.mark_conflict(wanted.match_conflicts.clone());
+  } else {
+    instance.mark_conflict(wanted.mismatch_conflicts.clone());
+  }
 }
 
 /// Is this instance written to allow any version of the wanted package, as

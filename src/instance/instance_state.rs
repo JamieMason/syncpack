@@ -363,32 +363,26 @@ pub enum UnfixableInstance {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum SemverGroupAndVersionConflict {
-  /// - ✓ Instance has same semver number as highest/lowest semver in its group
   /// - ✓ Instance matches its semver group
   /// - ✘ Range preferred by semver group will not satisfy the highest/lowest semver
   /// - ? We can't know whether the incompatible range matters or not and have to ask
   MatchConflictsWithHighestOrLowestSemver,
-  /// - ✓ Instance has same semver number as highest/lowest semver in its group
   /// - ✘ Instance mismatches its semver group
   /// - ✘ Range preferred by semver group will not satisfy the highest/lowest semver
   /// - ? We can't know whether the incompatible range matters or not and have to ask
   MismatchConflictsWithHighestOrLowestSemver,
-  /// - ✓ Instance has same semver number as the matching snapTo instance
   /// - ✓ Instance matches its semver group
   /// - ✘ Range preferred by semver group will not satisfy the matching snapTo instance
   /// - ? We can't know whether the incompatible range matters or not and have to ask
   MatchConflictsWithSnapTarget,
-  /// - ✓ Instance has same semver number as the matching snapTo instance
   /// - ✘ Instance mismatches its semver group
   /// - ✘ Range preferred by semver group will not satisfy the matching snapTo instance
   /// - ? We can't know whether the incompatible range matters or not and have to ask
   MismatchConflictsWithSnapTarget,
-  /// - ✓ Instance has same semver number as local instance in its group
   /// - ✓ Instance matches its semver group
   /// - ✘ Range preferred by semver group will not satisfy the local instance
   /// - ? We can't know whether the incompatible range matters or not and have to ask
   MatchConflictsWithLocal,
-  /// - ✓ Instance has same semver number as local instance
   /// - ✘ Instance mismatches its semver group
   /// - ✘ Range preferred by semver group will not satisfy the local instance
   /// - ? We can't know whether the incompatible range matters or not and have to ask
