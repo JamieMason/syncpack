@@ -17,7 +17,7 @@ use {
       random::{Random, first_to_break},
       samples::{
         Judged, Project, Sample, consumer, faults_after_fix, faults_after_update, judged, local, samples, samples_in_step,
-        samples_with_catalogs, samples_with_snap_targets, samples_with_update_groups, small_sets, target, universe,
+        samples_with_catalogs, samples_with_overrides, samples_with_snap_targets, samples_with_update_groups, small_sets, target, universe,
       },
     },
   },
@@ -234,6 +234,29 @@ async fn preferred_semver_holds_at_random_with_catalogs() {
   for defining in [vec![], vec![default.clone()], vec![react18()], vec![default, react18()]] {
     let project = with_catalogs(Project::default(), &defining, &[]);
     assert_holds_at_random(&project, Checks::All, samples_with_catalogs).await;
+  }
+}
+
+/// The catalog definitions are judged with the rest, in one group.
+#[tokio::test]
+async fn catalog_definitions_in_a_semver_group_hold_at_random() {
+  let default = CatalogName::Default;
+  for prefer in ["highestSemver", "lowestSemver"] {
+    for defining in [vec![default.clone()], vec![default.clone(), react18()]] {
+      let project = with_catalogs(group(json!({"preferVersion": prefer})), &defining, &[]);
+      assert_holds_at_random(&project, Checks::All, samples_with_catalogs).await;
+    }
+  }
+}
+
+#[tokio::test]
+async fn overrides_hold_at_random() {
+  let mut projects = preferred_semver_projects();
+  projects.extend(same_minor_projects());
+  projects.push(group(json!({"policy": "sameRange"})));
+  projects.push(group(json!({"pinVersion": "1.1.0"})));
+  for project in projects {
+    assert_holds_at_random(&project, Checks::All, samples_with_overrides).await;
   }
 }
 

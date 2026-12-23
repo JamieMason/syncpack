@@ -31,6 +31,16 @@ pub struct Sample {
   pub snap_place: Option<SnapPlace>,
   /// What its update group says of updates, when it is in one.
   pub update_policy: Option<UpdatePolicy>,
+  /// How it overrides `foo`, when it is not a plain dependency of its package.
+  pub overriding: Option<Override>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Override {
+  /// An npm override of `foo` wherever it is, which version groups judge.
+  Everywhere,
+  /// A yarn resolution of `foo` under one parent, which is exempt from them.
+  UnderAParent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,6 +60,7 @@ pub fn consumer(raw: &str, preferred_range: Option<SemverRange>) -> Sample {
     preferred_range,
     snap_place: None,
     update_policy: None,
+    overriding: None,
   }
 }
 
@@ -79,9 +90,19 @@ impl Sample {
   }
 
   fn property(&self) -> &'static str {
-    match self.snap_place {
-      Some(SnapPlace { in_dev: true, .. }) => "devDependencies",
+    match (self.overriding, self.snap_place) {
+      (Some(Override::Everywhere), _) => "overrides",
+      (Some(Override::UnderAParent), _) => "resolutions",
+      (None, Some(SnapPlace { in_dev: true, .. })) => "devDependencies",
       _ => "dependencies",
+    }
+  }
+
+  /// The key its specifier is written under.
+  fn key(&self) -> &'static str {
+    match self.overriding {
+      Some(Override::UnderAParent) => "bar/foo",
+      _ => "foo",
     }
   }
 
@@ -89,7 +110,8 @@ impl Sample {
     match (self.is_local, self.property()) {
       (true, _) => "local",
       (false, "devDependencies") => "dev",
-      (false, _) => "prod",
+      (false, "dependencies") => "prod",
+      (false, property) => property,
     }
   }
 
@@ -97,7 +119,7 @@ impl Sample {
     match (self.is_local, self.raw.as_str()) {
       (true, "") => json!({"name": "foo"}),
       (true, raw) => json!({"name": "foo", "version": raw}),
-      (false, raw) => json!({"name": self.package_name(place), "version": "0.0.0", self.property(): {"foo": raw}}),
+      (false, raw) => json!({"name": self.package_name(place), "version": "0.0.0", self.property(): {self.key(): raw}}),
     }
   }
 
@@ -151,7 +173,9 @@ fn specifier(random: &mut Random) -> String {
   let version = version(random);
   let (major, minor) = (1 + random.below(2), random.below(3));
   let range = random.pick(&["^", "~", ">=", ">", "<=", "<", "="]);
-  match random.below(24) {
+  match random.below(26) {
+    24 => "link:../foo".to_string(),
+    25 => "link:../bar".to_string(),
     0 => "alpha".to_string(),
     1 => "beta".to_string(),
     2 => "*".to_string(),
@@ -237,7 +261,7 @@ pub fn samples_with_snap_targets(random: &mut Random) -> Vec<Sample> {
 
 /// Two to four consumers on one version, each written as its semver group
 /// asks, so that `lint` passes more often than not, and some of them in update
-/// groups. With `snapping`, one of them may be the package to snap to.
+/// groups or overrides. With `snapping`, one of them is the package to snap to.
 pub fn samples_in_step(random: &mut Random, snapping: bool) -> Vec<Sample> {
   use {
     SemverRange::{Exact, Gte, Lte, Minor, Patch},
@@ -247,12 +271,14 @@ pub fn samples_in_step(random: &mut Random, snapping: bool) -> Vec<Sample> {
   let up_to = |target| Some(UpTo(target));
   let policies = [None, None, None, Some(Skip), up_to(UpdateTarget::Minor), up_to(UpdateTarget::Patch)];
   let groups = [None, None, None, Some(Exact), Some(Minor), Some(Patch), Some(Gte), Some(Lte)];
+  let overrides = [None, None, None, None, Some(Override::Everywhere), Some(Override::UnderAParent)];
   let mut made: Vec<Sample> = (0..2 + random.below(3))
     .map(|_| {
       let group: Option<SemverRange> = random.pick(&groups);
       let range = group.as_ref().map(SemverRange::unwrap).unwrap_or_default();
       Sample {
         update_policy: random.pick(&policies),
+        overriding: random.pick(&overrides),
         ..consumer(&format!("{range}{version}"), group)
       }
     })
@@ -262,6 +288,16 @@ pub fn samples_in_step(random: &mut Random, snapping: bool) -> Vec<Sample> {
       update_policy: made[0].update_policy.clone(),
       ..target(&version, 0, false)
     };
+  }
+  made
+}
+
+/// `samples`, where some are overrides of each kind.
+pub fn samples_with_overrides(random: &mut Random) -> Vec<Sample> {
+  let kinds = [None, None, Some(Override::Everywhere), Some(Override::UnderAParent)];
+  let mut made = samples(random);
+  for sample in made.iter_mut().filter(|sample| !sample.is_local) {
+    sample.overriding = random.pick(&kinds);
   }
   made
 }
@@ -436,7 +472,9 @@ fn builder(samples: &[Sample], order: &[usize], project: &Project) -> TestBuilde
 
 fn with_package_manager(builder: TestBuilder, samples: &[Sample], project: &Project) -> TestBuilder {
   let uses_pnpm = project.is_pnpm || !project.catalogs.is_empty() || samples.iter().any(Sample::refers_to_a_catalog);
-  if project.is_npm {
+  if samples.iter().any(|sample| sample.overriding == Some(Override::UnderAParent)) {
+    builder.with_yarn_package_manager()
+  } else if project.is_npm {
     builder.with_npm_package_manager()
   } else if uses_pnpm {
     builder
