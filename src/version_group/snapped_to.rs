@@ -67,15 +67,15 @@ fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
     return refuse_to_snap_local(instance, snapped_to_specifier);
   }
   debug!("{L4}it is not a local instance of a package developed locally in this monorepo");
+  if instance.is_written_as_unnumbered(snapped_to_specifier) {
+    debug!("{L5}it is identical to the target version, which has no version number");
+    mark_unless_its_range_mismatches(instance, ValidInstance::IsIdenticalToSnapTarget, 6);
+    return;
+  }
   if follows_any_version(instance, snapped_to_specifier) {
     debug!("{L5}it allows any version, as its semver group prefers");
     debug!("{L6}mark as satisfying the target version");
     instance.mark_valid(ValidInstance::SatisfiesSnapTarget, &instance.descriptor.specifier);
-    return;
-  }
-  if instance.is_written_as_unnumbered(snapped_to_specifier) {
-    debug!("{L5}it is identical to the target version, which has no version number");
-    mark_unless_its_range_mismatches(instance, ValidInstance::IsIdenticalToSnapTarget, 6);
     return;
   }
   debug!("{L5}its version number (without a range):");

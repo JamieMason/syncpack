@@ -153,16 +153,15 @@ pub enum ValidInstance {
   /// - ✓ Instance is identical to the version of its locally-developed package
   /// - ✓ Instance matches its semver group
   IsIdenticalToLocal,
-  /// - ✓ Instance matches the version of its locally-developed package
-  /// - ✓ Instance matches its semver group
+  /// - ✓ Instance is written differently from the version of its locally-developed package
+  /// - ✓ It still gets that version
   /// - ! Considered a loose match we should highlight
   SatisfiesLocal,
   /// - ✓ Instance is identical to highest/lowest semver in its group
-  /// - ✓ Instance matches its semver group
+  /// - ✓ No semver group asks for a range which could be written on it
   IsHighestOrLowestSemver,
-  /// - ✓ Instance has same semver number as highest/lowest semver in its group
-  /// - ✓ Instance matches its semver group
-  /// - ✓ Range preferred by semver group satisfies the highest/lowest semver
+  /// - ✓ Instance is written differently from the highest/lowest semver in its group, as its semver group asks
+  /// - ✓ It still allows that version
   /// - ! Considered a loose match we should highlight
   SatisfiesHighestOrLowestSemver,
   /// - ! No Instances are simple semver
@@ -182,11 +181,10 @@ pub enum ValidInstance {
   /// - ✓ Instance matches its semver group
   SatisfiesSameMinorGroup,
   /// - ✓ Instance is identical to a matching snapTo instance
-  /// - ✓ Instance matches its semver group
+  /// - ✓ No semver group asks for a range which could be written on it
   IsIdenticalToSnapTarget,
-  /// - ✓ Instance has same semver number as matching snapTo instance
-  /// - ✓ Instance matches its semver group
-  /// - ✓ Range preferred by semver group satisfies the matching snapTo instance
+  /// - ✓ Instance is written differently from the matching snapTo instance, as its semver group asks
+  /// - ✓ It still allows that version
   /// - ! Considered a loose match we should highlight
   SatisfiesSnapTarget,
 }
@@ -247,10 +245,9 @@ pub enum FixableInstance {
   DiffersToSnapTarget,
   /// - ✘ Instance mismatches its pinned version group
   DiffersToPin,
-  /// - ✓ Instance has same semver number as highest/lowest semver in its group
-  /// - ✘ Instance mismatches its semver group
-  /// - ✓ Range preferred by semver group satisfies the highest/lowest semver
-  /// - ✓ Fixing the semver range satisfy both groups
+  /// - ✘ Instance does not have the range its semver group asks for
+  /// - ✓ Its version group has no other fault to find with it
+  /// - ✓ Fix: write that range
   SemverRangeMismatch,
   /// - ✓ Instance has same semver number as its pinned version group
   /// - ✓ Instance matches its semver group

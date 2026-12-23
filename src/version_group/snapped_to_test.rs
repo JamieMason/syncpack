@@ -1490,7 +1490,8 @@ async fn a_follower_is_moved_to_any_version_of_the_target_package() {
   }
 }
 
-/// Such a target has no version number, so only its text can be matched.
+/// Such a target has no version number, so only its text can be matched. A
+/// follower's `^` semver group has nothing it can write on it.
 #[tokio::test]
 async fn a_specifier_identical_to_a_target_which_is_not_one_version_is_valid() {
   for raw in [">=1.0.1 <3.0.0", "alpha", "*", "file:../foo"] {

@@ -1,18 +1,18 @@
 ---
 title: SemverRangeMismatch
 status: fixable
-description: Dependency has correct semver number but incorrect range format for its semver group
+description: Dependency does not have the semver range its semver group asks for
 ---
 
 import SeverityTable from "@partials/severity/table-fixable.mdx";
 
 ## When this happens
 
-- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group
-- ✓ Instance has same [Semver Number](REF_GLOSSARY#semver-number) as highest/lowest semver in its group
-- ✘ Instance mismatches its [With Range](SEMVER_GROUP_WITH_RANGE) semver group
-- ✓ Range preferred by semver group satisfies the highest/lowest semver
-- ✓ Fixing the semver range satisfy both groups
+- ✘ Instance does not have the range its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks for
+- ✓ Its version group has no other fault to find with it
+- ✓ The range can be written on it
+
+It is reported in [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER), [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Snapped To](VERSION_GROUP_SNAPPED_TO), [Same Range](VERSION_GROUP_SAME_RANGE), [Same Minor](VERSION_GROUP_SAME_MINOR) and [Range Only](VERSION_GROUP_RANGE_ONLY) version groups. It is also reported on overrides and catalog definitions which their version group leaves alone.
 
 ## Severity
 
