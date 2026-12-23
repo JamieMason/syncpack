@@ -1,13 +1,15 @@
 use {
   super::{
-    Dependencies, DependencyCore, L1, L2, L5, L6, L7, local_package,
+    Dependencies, DependencyCore, L1, L2, L5, L6, L7, Rule, local_package,
     preferred_range::{
       Wanted, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
     },
   },
   crate::{
     context::Context,
-    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance},
+    instance::{
+      FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, SemverGroupAndVersionConflict, SuspectInstance, ValidInstance,
+    },
     sources::SourceIdx,
     specifier::Specifier,
   },
@@ -27,10 +29,10 @@ const THE_TARGET_VERSION: Wanted = Wanted {
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithSnapTarget,
 };
 
-/// The specifier to snap to: that of the first instance of the dependency in
-/// the earliest package of `snap_to` which has one. Later packages are
-/// fallbacks for earlier ones.
-fn get_snapped_to_specifier(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &[Instance]) -> Option<Rc<Specifier>> {
+/// The instance to snap to: the first one of the dependency in the earliest
+/// package of `snap_to` which has one. Later packages are fallbacks for
+/// earlier ones.
+fn get_target<'a>(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &'a [Instance]) -> Option<&'a Instance> {
   let is_candidate = |instance: &&Instance| {
     *instance.descriptor.internal_name == *dep.internal_name
       && instance.descriptor.override_exemption.is_none()
@@ -40,8 +42,83 @@ fn get_snapped_to_specifier(snap_to: &[SourceIdx], dep: &DependencyCore, all_ins
     let mut candidates = all_instances.iter().filter(is_candidate);
     candidates.find(|instance| instance.source_idx() == *snapped_to_idx)
   };
-  let target = snap_to.iter().find_map(first_in_package);
-  target.map(|instance| Rc::clone(&instance.descriptor.specifier))
+  snap_to.iter().find_map(first_in_package)
+}
+
+/// What the target is to be snapped to: its specifier, or the one `update`
+/// is offering it, so that those which snap to it can be moved along with it.
+fn specifier_of_target(target: &Instance) -> Rc<Specifier> {
+  target
+    .expected_specifier
+    .borrow()
+    .as_ref()
+    .filter(|_| target.is_outdated())
+    .map_or_else(|| Rc::clone(&target.descriptor.specifier), Rc::clone)
+}
+
+/// An instance of a `snapTo` group, and which of the instances asked about it
+/// snaps to.
+struct Follower<'a> {
+  idx: InstanceIdx,
+  instance: &'a Instance,
+  target: &'a Instance,
+}
+
+/// The instances of every `snapTo` group which snap to one of `targets`, all
+/// of which are instances of one dependency.
+fn snapping_to<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<Follower<'a>> {
+  let arena = &ctx.instances;
+  let Some(dependency) = targets.first().map(|target| &target.descriptor.internal_name) else {
+    return vec![];
+  };
+  let mut followers = vec![];
+  for group in ctx.version_groups.iter() {
+    let Rule::SnappedTo { snap_to } = group.rule() else {
+      continue;
+    };
+    let Some(dep) = group.dependencies().get(&**dependency) else {
+      continue;
+    };
+    let is_asked_about = |found: &&Instance| targets.iter().any(|target| std::ptr::eq(*target, *found));
+    let target = get_target(snap_to, dep, arena).filter(is_asked_about);
+    // A local package decides instead of the snap target.
+    let Some(target) = target.filter(|_| dep.get_local_specifier(arena).is_none()) else {
+      continue;
+    };
+    let others = dep
+      .get_instances(arena)
+      .filter(|(_, instance)| !std::ptr::eq(*instance, target) && instance.descriptor.override_exemption.is_none());
+    followers.extend(others.map(|(idx, instance)| Follower { idx, instance, target }));
+  }
+  followers
+}
+
+/// Those which snap to one of `targets` and are on its version now, so would
+/// differ from it if `update` moved it without them.
+pub(super) fn followers_on_their_version<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<&'a Instance> {
+  snapping_to(targets, ctx)
+    .into_iter()
+    .filter(|follower| {
+      let version = &follower.instance.descriptor.specifier;
+      version.has_same_version_number_as(&follower.target.descriptor.specifier)
+    })
+    .map(|follower| follower.instance)
+    .collect()
+}
+
+/// The instances which `update` writes along with `targets`, which are
+/// outdated instances of one dependency.
+pub fn to_update_with<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<(InstanceIdx, &'a Instance)> {
+  snapping_to(targets, ctx)
+    .into_iter()
+    .filter(|follower| {
+      matches!(
+        *follower.instance.state.borrow(),
+        InstanceState::Invalid(InvalidInstance::Fixable(FixableInstance::DiffersToSnapTarget))
+      )
+    })
+    .map(|follower| (follower.idx, follower.instance))
+    .collect()
 }
 
 pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Context) {
@@ -61,7 +138,7 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
 }
 
 fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Instance]) {
-  match get_snapped_to_specifier(snap_to, dep, arena) {
+  match get_target(snap_to, dep, arena).map(specifier_of_target) {
     Some(snapped_to_specifier) => {
       debug!("{L2}a target version was found ({snapped_to_specifier:?})");
       dep.set_expected_specifier(&snapped_to_specifier);

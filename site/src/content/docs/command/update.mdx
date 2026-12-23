@@ -364,6 +364,22 @@ Warnings about the registry config are printed once, before the update table, as
 
 For the first two the error is `A registry refused the credentials, or they were not sent`. It is reported after the other updates are applied, and with [`--check`](COMMAND_UPDATE#--check) it applies even when nothing is outdated. Any other failure is listed, such as a `404`, a `5xx` response, a network error, an invalid registry URL or a dependency name which cannot be made into a safe URL, but does not change the exit code unless it is the last case above.
 
+## Updates which are held back
+
+`update` does not offer a version which would leave instances disagreeing. Instances of a dependency which are on the same version now move together. They are offered the highest version every one of them can take, or nothing.
+
+An instance cannot take a newer version when:
+
+- Its [update group](CONFIG_UPDATE_GROUPS) ignores it, or its `target` does not allow that version.
+- It would be written with a `<` or `>` range, which rules that version out.
+- That version is on another release channel, such as a stable release for an instance on a release candidate.
+
+Instances in a [Snapped To](VERSION_GROUP_SNAPPED_TO) group move with the package they snap to. If one of them cannot take a version, that package is not offered it either.
+
+Instances which are already on different versions are updated separately. So that one package does not hold back others, give it its own [version group](CONFIG_VERSION_GROUPS).
+
+With [`--interactive`](#--interactive), instances written differently are on separate rows. If you pick only some of them, [`lint`](COMMAND_LINT) reports the difference.
+
 ## Scoped overrides
 
 A [scoped override](TERM_SCOPED_OVERRIDE), such as the [pnpm override](REF_DEPENDENCY_TYPES#pnpm-override-keys) `qar@1>zoo`, a nested [npm override](REF_DEPENDENCY_TYPES#npm-override-keys) or the Yarn [resolution](REF_DEPENDENCY_TYPES#resolution-keys) `qar/zoo`, is offered updates only when [`--dependencies`](#--dependencies) or an [update group](CONFIG_UPDATE_GROUPS)'s `dependencies` matches its [key](TERM_KEY). Otherwise it is reported as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE), left unchanged, and the registry is not asked on its account. When offered, the update is looked up under the dependency name `zoo`, and written to the key as written.

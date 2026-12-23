@@ -1,11 +1,14 @@
 use {
-  super::{Dependencies, L1, L2, L3, L4, highest_eligible_for, sort_updates_desc},
+  super::{
+    Dependencies, L1, L2, L3, L4, highest_eligible_for,
+    registry_updates::{can_all_follow, written_on},
+    snapped_to, sort_updates_desc,
+  },
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, ValidInstance},
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
-    semver_range::SemverRange,
     specifier::Specifier,
   },
   log::debug,
@@ -57,29 +60,18 @@ fn marked_by_update_policy(instance: &Instance, ctx: &Context, sorted_desc: Opti
     Some(UpdatePolicy::UpTo(t)) => ctx.config.cli.target.stricter(*t),
     None => ctx.config.cli.target,
   };
-  let Some(highest_update) = sorted_desc.and_then(|sorted_desc| highest_eligible_for(sorted_desc, actual_specifier, &effective)) else {
+  let followers = snapped_to::followers_on_their_version(&[instance], ctx);
+  // The highest it can take along with all which snap to it.
+  let offered = sorted_desc.into_iter().flatten().find_map(|version| {
+    highest_eligible_for(std::slice::from_ref(version), actual_specifier, &effective)?;
+    written_on(instance, version).filter(|moved| can_all_follow(&followers, version, moved, ctx.config.cli.target))
+  });
+  let Some(offered) = offered else {
     return false;
   };
-  debug!("{L3}an eligible update {highest_update:?} is available");
-  let Some(with_preferred_range) = update_with_preferred_range(instance, highest_update) else {
-    return false;
-  };
-  debug!("{L4}with semver group applied update becomes {with_preferred_range:?}");
-  instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &with_preferred_range);
+  debug!("{L4}with semver group applied update becomes {offered:?}");
+  instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &offered);
   true
-}
-
-/// The version of `update`, written with the range of the instance's semver
-/// group, else its own range.
-fn update_with_preferred_range(instance: &Instance, update: &Rc<Specifier>) -> Option<Rc<Specifier>> {
-  let actual_specifier = &instance.descriptor.specifier;
-  let range = &instance
-    .preferred_semver_range
-    .clone()
-    .or_else(|| actual_specifier.get_semver_range())
-    .unwrap_or(SemverRange::Exact);
-  let update_version = update.get_node_version()?;
-  actual_specifier.with_node_version(&update_version)?.with_range(range)
 }
 
 /// Mark the instance fixable when its semver group prefers another range.

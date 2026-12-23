@@ -1,6 +1,7 @@
 use {
   crate::{
     instance::{FixableInstance::*, InstanceState, SemverGroupAndVersionConflict::*, SuspectInstance::*, ValidInstance::*},
+    test::after_update::update_then_lint,
     test::{
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
@@ -1425,4 +1426,38 @@ async fn a_target_range_which_its_semver_group_would_miss_is_a_conflict() {
     .await;
   let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of follower").unwrap();
   assert_eq!(*instance.state.borrow(), InstanceState::conflict(MismatchConflictsWithSnapTarget));
+}
+
+/// `leader` and `follower` use `foo` 1.0.0, and `follower` snaps to `leader`.
+async fn after_updating_the_target(follower_update_group: Option<serde_json::Value>) -> Vec<String> {
+  let new = || {
+    let mut builder = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}));
+    if let Some(mut group) = follower_update_group.clone() {
+      group["packages"] = json!(["follower"]);
+      builder = builder.with_update_group(group);
+    }
+    builder
+  };
+  update_then_lint(new, json!(["1.0.0", "2.0.0"])).await
+}
+
+#[tokio::test]
+async fn update_moves_a_follower_along_with_its_target() {
+  assert_eq!(
+    after_updating_the_target(None).await,
+    ["follower 2.0.0 IsIdenticalToSnapTarget", "leader 2.0.0 IsHighestOrLowestSemver"]
+  );
+}
+
+#[tokio::test]
+async fn update_leaves_a_target_whose_follower_cannot_move() {
+  assert_eq!(
+    after_updating_the_target(Some(json!({"isIgnored": true}))).await,
+    ["follower 1.0.0 IsIdenticalToSnapTarget", "leader 1.0.0 IsHighestOrLowestSemver"]
+  );
 }

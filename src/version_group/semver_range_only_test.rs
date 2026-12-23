@@ -796,3 +796,21 @@ mod severity {
       .await;
   }
 }
+
+#[tokio::test]
+async fn update_takes_a_target_no_higher_than_its_follower_can_go() {
+  let new = || {
+    TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}))
+      .with_version_group(json!({"dependencies": ["foo"], "policy": "semverRangeOnly"}))
+      .with_update_group(json!({"packages": ["follower"], "target": "patch"}))
+  };
+  assert_eq!(
+    crate::test::after_update::update_then_lint(new, json!(["1.0.0", "1.0.5", "2.0.0"])).await,
+    ["follower 1.0.5 IsIdenticalToSnapTarget", "leader 1.0.5 MatchesSemverGroup"]
+  );
+}

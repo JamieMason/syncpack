@@ -3,12 +3,13 @@ use {
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7,
     catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
     consumers::{consumer_peers, consumers, is_not_a_catalog_definition},
-    highest_eligible_for, local_package, plainest,
+    local_package, plainest,
     preferred_range::{
       Wanted, allows_any_version_of_another_package, excludes_its_own_version, follows_any_version, its_own_specifier,
       its_specifier_with_preferred_range, mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
     },
-    sort_updates_desc,
+    registry_updates::{can_all_follow, can_be_on, written_on},
+    snapped_to, sort_updates_desc,
   },
   crate::{
     catalog_name::CatalogName,
@@ -286,48 +287,79 @@ fn visit_registry_updates(dep: &DependencyCore, ctx: &Context, highest_first: &[
     dep.internal_name,
     highest_first.len()
   );
+  let mut instances = vec![];
   let not_catalog_definitions = dep
     .visit_instances(&ctx.instances, 3)
     .filter(|instance| !instance.is_missing_its_local_package() && is_not_a_catalog_definition(instance, 3));
   for instance in not_catalog_definitions {
     if instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref()) {
       mark_unless_its_range_mismatches(instance, ValidInstance::IsScopedOverride, 4);
-      continue;
+    } else {
+      instances.push(instance);
     }
-    offer_highest_eligible_update(instance, ctx.config.cli.target, highest_first);
+  }
+  // Those which differ already are left no worse off by going separate ways.
+  for on_one_version in by_current_version(instances) {
+    offer_what_all_can_take(&on_one_version, ctx, highest_first);
   }
 }
 
-/// Mark the instance as differing to the highest version in the registry
-/// which the user's `--target` and the instance's update group allow it to
-/// be updated to, if there is one.
-fn offer_highest_eligible_update(instance: &Instance, cli_target: UpdateTarget, highest_first: &[Rc<Specifier>]) {
-  let actual_specifier = &instance.descriptor.specifier;
-  let target = match &instance.preferred_update_policy {
-    Some(UpdatePolicy::Skip) => {
-      debug!("{L4}updateGroup policy is Skip; mark as ignored");
-      instance.mark_valid(ValidInstance::IsIgnored, actual_specifier);
-      return;
+/// The instances gathered by the version number each has now. An override
+/// which is exempt from version groups need not agree with anything, so is by
+/// itself.
+fn by_current_version(instances: Vec<&Instance>) -> Vec<Vec<&Instance>> {
+  let mut gathered: Vec<Vec<&Instance>> = vec![];
+  let is_exempt = |instance: &Instance| instance.descriptor.override_exemption.is_some();
+  for instance in instances {
+    let version = &instance.descriptor.specifier;
+    let agrees_with =
+      |other: &Instance| !is_exempt(instance) && !is_exempt(other) && other.descriptor.specifier.has_same_version_number_as(version);
+    match gathered.iter_mut().find(|others| agrees_with(others[0])) {
+      Some(others) => others.push(instance),
+      None => gathered.push(vec![instance]),
     }
-    Some(UpdatePolicy::UpTo(most_allowed)) => cli_target.stricter(*most_allowed),
-    None => cli_target,
-  };
-  let Some(highest_update) = highest_eligible_for(highest_first, actual_specifier, &target) else {
-    return;
-  };
-  debug!("{L4}an eligible update {highest_update:?} is available");
-  let range = &instance
-    .preferred_semver_range
-    .clone()
-    .or_else(|| actual_specifier.get_semver_range())
-    .unwrap_or(SemverRange::Exact);
-  if let Some(update_version) = highest_update.get_node_version()
-    && let Some(with_updated_version) = actual_specifier.with_node_version(&update_version)
-    && let Some(with_preferred_range) = with_updated_version.with_range(range)
-  {
-    debug!("{L4}with semver group applied update becomes {with_preferred_range:?}");
-    instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &with_preferred_range);
   }
+  gathered
+}
+
+/// Mark each instance as differing to the highest version in the registry
+/// which every one of them can take, along with all which snap to them. One
+/// which others could not follow would leave them differing from it.
+fn offer_what_all_can_take(instances: &[&Instance], ctx: &Context, highest_first: &[Rc<Specifier>]) {
+  let cli_target = ctx.config.cli.target;
+  let followers = snapped_to::followers_on_their_version(instances, ctx);
+  let outcomes = highest_first
+    .iter()
+    .find_map(|version| all_on(version, instances, &followers, cli_target));
+  for (idx, instance) in instances.iter().enumerate() {
+    if matches!(instance.preferred_update_policy, Some(UpdatePolicy::Skip)) {
+      debug!("{L4}updateGroup policy is Skip; mark as ignored");
+      instance.mark_valid(ValidInstance::IsIgnored, &instance.descriptor.specifier);
+    } else if let Some(outcomes) = &outcomes
+      && outcomes[idx].get_raw() != instance.descriptor.specifier.get_raw()
+    {
+      debug!("{L4}an eligible update {:?} is available", outcomes[idx]);
+      instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &outcomes[idx]);
+    }
+  }
+}
+
+/// What each instance is written as if all of them go to `version`, when they
+/// and their followers can.
+fn all_on(
+  version: &Rc<Specifier>,
+  instances: &[&Instance],
+  followers: &[&Instance],
+  cli_target: UpdateTarget,
+) -> Option<Vec<Rc<Specifier>>> {
+  if !instances.iter().all(|instance| can_be_on(instance, version, cli_target)) {
+    return None;
+  }
+  let outcomes: Vec<Rc<Specifier>> = instances
+    .iter()
+    .map(|instance| written_on(instance, version))
+    .collect::<Option<_>>()?;
+  can_all_follow(followers, version, &outcomes[0], cli_target).then_some(outcomes)
 }
 
 fn visit_preferred_semver(

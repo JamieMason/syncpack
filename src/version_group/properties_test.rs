@@ -16,8 +16,8 @@ use {
     test::{
       random::{Random, first_to_break},
       samples::{
-        Judged, Project, Sample, consumer, faults_after_fix, judged, local, samples, samples_with_catalogs, samples_with_snap_targets,
-        samples_with_update_groups, small_sets, target, universe,
+        Judged, Project, Sample, consumer, faults_after_fix, faults_after_update, judged, local, samples, samples_in_step,
+        samples_with_catalogs, samples_with_snap_targets, samples_with_update_groups, small_sets, target, universe,
       },
     },
   },
@@ -260,6 +260,30 @@ async fn catalog_holds_at_random() {
 
 const REGISTRY: [&str; 6] = ["1.0.0", "1.0.5", "1.1.0", "2.0.0", "2.2.2", "3.0.0"];
 
+/// `project`, looking for updates. `foo` is not developed here, as the
+/// registry is never asked about a package which is.
+fn updating(project: Project, greatest_change: UpdateTarget) -> Project {
+  Project {
+    updating: Some((json!({"foo": REGISTRY}), greatest_change)),
+    foo_is_developed_elsewhere: false,
+    ..project
+  }
+}
+
+/// Fail unless `update` offers something in one of these projects, or else
+/// what is checked of it is checked of nothing.
+async fn assert_updates_are_offered(project: &Project, make: fn(&mut Random) -> Vec<Sample>) {
+  for seed in 0..RUNS {
+    let made = make(&mut Random::seeded(seed));
+    let in_order: Vec<usize> = (0..made.len()).collect();
+    let found = judged(&made, &in_order, project).await;
+    if found.iter().any(|instance| instance.state.is_outdated()) {
+      return;
+    }
+  }
+  panic!("no update was offered in any of {RUNS} projects");
+}
+
 /// In a run which looks for updates.
 #[tokio::test]
 async fn updates_are_found_in_any_order() {
@@ -268,11 +292,32 @@ async fn updates_are_found_in_any_order() {
     .iter()
     .flat_map(|rule| [UpdateTarget::Latest, UpdateTarget::Minor, UpdateTarget::Patch].map(|change| (rule, change)))
   {
-    let project = Project {
-      updating: Some((json!({"foo": REGISTRY}), greatest_change)),
-      ..group(rule.clone())
-    };
+    let project = updating(group(rule.clone()), greatest_change);
+    assert_updates_are_offered(&project, samples_with_update_groups).await;
     assert_holds_at_random(&project, Checks::OrderOnly, samples_with_update_groups).await;
+  }
+}
+
+/// A project which passes `lint` still passes it after `update`.
+#[tokio::test]
+async fn update_keeps_a_valid_project_valid() {
+  let in_step = |random: &mut Random| samples_in_step(random, false);
+  let following = |random: &mut Random| samples_in_step(random, true);
+  let rules = [
+    (json!({"preferVersion": "highestSemver"}), in_step as fn(&mut Random) -> Vec<Sample>),
+    (json!({"policy": "semverRangeOnly"}), in_step),
+    // The targets are left to the group which `update` looks in.
+    (json!({"packages": ["pkg-*"], "snapTo": ["target-9"]}), following),
+  ];
+  for (rule, make) in rules {
+    let project = updating(group(rule), UpdateTarget::Latest);
+    assert_updates_are_offered(&project, make).await;
+    let first = first_to_break(RUNS, make, async |made| {
+      let faults = faults_after_update(made, &project).await;
+      (!faults.is_empty()).then(|| format!("  {made:?}\n  after update: {faults:?}"))
+    })
+    .await;
+    assert!(first.is_none(), "{}", first.unwrap_or_default());
   }
 }
 

@@ -1,7 +1,12 @@
 //! Choosing among the versions of a dependency which the registry has.
 
 use {
-  crate::specifier::{Specifier, update_target::UpdateTarget},
+  super::preferred_range::excludes_its_own_version,
+  crate::{
+    instance::Instance,
+    rcfile::update_group::UpdatePolicy,
+    specifier::{Specifier, semver_range::SemverRange, update_target::UpdateTarget},
+  },
   std::rc::Rc,
 };
 
@@ -23,4 +28,50 @@ pub(super) fn highest_eligible_for<'a>(
   sorted_desc
     .iter()
     .find(|u| u.is_eligible_update_for(installed, target) && installed.has_same_release_channel_as(u))
+}
+
+/// Is the instance on `version` already, or may `update` put it there? Not
+/// when the range it would be written with rules that version out.
+pub(super) fn can_be_on(instance: &Instance, version: &Rc<Specifier>, cli_target: UpdateTarget) -> bool {
+  let written = &instance.descriptor.specifier;
+  if range_to_update_with(instance).as_ref().is_some_and(excludes_its_own_version) {
+    return false;
+  }
+  if written.has_same_version_number_as(version) {
+    return true;
+  }
+  let target = match &instance.preferred_update_policy {
+    Some(UpdatePolicy::Skip) => return false,
+    Some(UpdatePolicy::UpTo(most_allowed)) => cli_target.stricter(*most_allowed),
+    None => cli_target,
+  };
+  highest_eligible_for(std::slice::from_ref(version), written, &target).is_some()
+}
+
+/// How the instance is written once it is on `version`.
+pub(super) fn written_on(instance: &Instance, version: &Rc<Specifier>) -> Option<Rc<Specifier>> {
+  let written = &instance.descriptor.specifier;
+  if written.has_same_version_number_as(version) {
+    return Some(Rc::clone(written));
+  }
+  let number = version.get_node_version()?;
+  let range = range_to_update_with(instance).unwrap_or(SemverRange::Exact);
+  written.with_node_version(&number)?.with_range(&range)
+}
+
+/// Its semver group's range, or else the one it has.
+fn range_to_update_with(instance: &Instance) -> Option<SemverRange> {
+  instance
+    .preferred_semver_range
+    .clone()
+    .or_else(|| instance.descriptor.specifier.get_semver_range())
+}
+
+/// Can every one of `followers` go to `version` too, and be on the same
+/// version as `moved`, which is what they follow is written as there?
+pub(super) fn can_all_follow(followers: &[&Instance], version: &Rc<Specifier>, moved: &Specifier, cli_target: UpdateTarget) -> bool {
+  followers.iter().all(|follower| {
+    can_be_on(follower, version, cli_target)
+      && written_on(follower, version).is_some_and(|written| written.has_same_version_number_as(moved))
+  })
 }

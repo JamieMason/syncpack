@@ -1,3 +1,4 @@
+pub mod after_update;
 pub mod builder;
 pub mod expect;
 pub mod log_capture;

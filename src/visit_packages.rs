@@ -12,8 +12,8 @@ pub fn visit_packages(ctx: Context, registry_updates: &Option<RegistryUpdates>) 
   ctx
     .version_groups
     .iter()
-    // SnappedTo groups depend on other groups' visit results, so they must be
-    // visited last.
+    // SnappedTo groups depend on other groups' visit results, such as what
+    // `update` offers the instance they snap to, so they must be visited last.
     .sorted_by_key(|group| matches!(group.rule(), Rule::SnappedTo { .. }))
     .for_each(|group| {
       group.visit(&ctx, registry_updates);

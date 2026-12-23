@@ -5358,7 +5358,7 @@ mod update_groups {
   }
 
   #[tokio::test]
-  async fn is_ignored_leaves_its_own_instances_alone_while_others_of_the_same_dependency_are_updated() {
+  async fn is_ignored_holds_back_others_which_are_on_the_same_version() {
     let ctx = TestBuilder::new()
       .with_packages(vec![
         json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "^1.0.0"}}),
@@ -5374,44 +5374,12 @@ mod update_groups {
       }))
       .run()
       .await;
-    expect(&ctx).to_have_instances(vec![
-      ExpectedInstance {
-        state: InstanceState::valid(IsLocalAndValid),
-        dependency_name: "package-a",
-        id: "package-a in /version of package-a",
-        actual: "0.0.0",
-        expected: Some("0.0.0"),
-        overridden: None,
-        severity: None,
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsLocalAndValid),
-        dependency_name: "package-b",
-        id: "package-b in /version of package-b",
-        actual: "0.0.0",
-        expected: Some("0.0.0"),
-        overridden: None,
-        severity: None,
-      },
-      ExpectedInstance {
-        state: InstanceState::valid(IsIgnored),
-        dependency_name: "foo",
-        id: "foo in /dependencies of package-a",
-        actual: "^1.0.0",
-        expected: Some("^1.0.0"),
-        overridden: None,
-        severity: None,
-      },
-      ExpectedInstance {
-        state: InstanceState::fixable(DiffersToNpmRegistry),
-        dependency_name: "foo",
-        id: "foo in /dependencies of package-b",
-        actual: "^1.0.0",
-        expected: Some("^2.0.0"),
-        overridden: None,
-        severity: None,
-      },
-    ]);
+    let state_of = |package: &str| {
+      let id = format!("foo in /dependencies of {package}");
+      ctx.instances.iter().find(|i| i.id == id).unwrap().state.borrow().clone()
+    };
+    assert_eq!(state_of("package-a"), InstanceState::valid(IsIgnored));
+    assert_eq!(state_of("package-b"), InstanceState::Unknown);
   }
 
   /// Update groups only apply to `update`; `lint` still checks what they ignore.
@@ -6060,5 +6028,64 @@ mod catalog_protocol_with_alias_over_several_packages {
       alias_instance(unfixable(), "c", "react-dom", "github:facebook/react", "github:facebook/react"),
     ]);
     expect(&ctx).to_have_instances(expected);
+  }
+}
+
+mod holding_back {
+  use {
+    crate::test::{after_update::update_then_lint, builder::TestBuilder},
+    serde_json::{Value, json},
+  };
+
+  /// `a` and `b` each use `foo`, under `semver_group` and `update_group` for `b`.
+  async fn after_update(foo: [&str; 2], semver_group: Option<&str>, update_group: Option<Value>) -> Vec<String> {
+    let new = || {
+      let mut builder = TestBuilder::new().with_packages(vec![
+        json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": foo[0]}}),
+        json!({"name": "b", "version": "0.0.0", "dependencies": {"foo": foo[1]}}),
+      ]);
+      if let Some(range) = semver_group {
+        builder = builder.with_semver_group(json!({"packages": ["b"], "range": range}));
+      }
+      if let Some(mut group) = update_group.clone() {
+        group["packages"] = json!(["b"]);
+        builder = builder.with_update_group(group);
+      }
+      builder
+    };
+    update_then_lint(new, json!(["1.0.0", "1.0.5", "2.0.0"])).await
+  }
+
+  #[tokio::test]
+  async fn all_take_the_highest_which_the_most_limited_can_take() {
+    let found = after_update(["1.0.0", "1.0.0"], None, Some(json!({"target": "patch"}))).await;
+    assert_eq!(found, ["a 1.0.5 IsHighestOrLowestSemver", "b 1.0.5 IsHighestOrLowestSemver"]);
+  }
+
+  #[tokio::test]
+  async fn none_takes_a_version_which_the_range_of_another_would_rule_out() {
+    let found = after_update(["1.0.0", "1.0.0"], Some("<"), None).await;
+    assert_eq!(
+      found,
+      [
+        "a 1.0.0 IsHighestOrLowestSemver",
+        "b 1.0.0 MismatchConflictsWithHighestOrLowestSemver"
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn an_override_exempt_from_version_groups_holds_nothing_back() {
+    let new = || {
+      TestBuilder::new()
+        .with_yarn_package_manager()
+        .with_packages(vec![
+          json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+          json!({"name": "b", "version": "0.0.0", "resolutions": {"bar/foo": "1.0.0"}}),
+        ])
+        .with_update_group(json!({"dependencies": ["**foo"], "dependencyTypes": ["resolutions"], "isIgnored": true}))
+    };
+    let found = update_then_lint(new, json!(["1.0.0", "2.0.0"])).await;
+    assert_eq!(found, ["a 2.0.0 IsHighestOrLowestSemver", "b 1.0.0 IsScopedOverride"]);
   }
 }

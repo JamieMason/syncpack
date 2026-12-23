@@ -235,6 +235,37 @@ pub fn samples_with_snap_targets(random: &mut Random) -> Vec<Sample> {
   made
 }
 
+/// Two to four consumers on one version, each written as its semver group
+/// asks, so that `lint` passes more often than not, and some of them in update
+/// groups. With `snapping`, one of them may be the package to snap to.
+pub fn samples_in_step(random: &mut Random, snapping: bool) -> Vec<Sample> {
+  use {
+    SemverRange::{Exact, Gte, Lte, Minor, Patch},
+    UpdatePolicy::{Skip, UpTo},
+  };
+  let version = version(random);
+  let up_to = |target| Some(UpTo(target));
+  let policies = [None, None, None, Some(Skip), up_to(UpdateTarget::Minor), up_to(UpdateTarget::Patch)];
+  let groups = [None, None, None, Some(Exact), Some(Minor), Some(Patch), Some(Gte), Some(Lte)];
+  let mut made: Vec<Sample> = (0..2 + random.below(3))
+    .map(|_| {
+      let group: Option<SemverRange> = random.pick(&groups);
+      let range = group.as_ref().map(SemverRange::unwrap).unwrap_or_default();
+      Sample {
+        update_policy: random.pick(&policies),
+        ..consumer(&format!("{range}{version}"), group)
+      }
+    })
+    .collect();
+  if snapping {
+    made[0] = Sample {
+      update_policy: made[0].update_policy.clone(),
+      ..target(&version, 0, false)
+    };
+  }
+  made
+}
+
 /// The project the samples are put in, beside the packages which hold them.
 #[derive(Clone, Default)]
 pub struct Project {
@@ -317,6 +348,38 @@ pub async fn faults_after_fix(samples: &[Sample], project: &Project) -> Vec<Stri
     .instances
     .iter()
     .filter(|instance| !instance.state.borrow().is_valid() && !cannot_be_mended.contains(&&instance.id))
+    .map(|instance| {
+      let status = instance.state.borrow().get_name();
+      format!("{status} {} in {}", instance.descriptor.specifier.get_raw(), instance.id)
+    })
+    .collect()
+}
+
+/// The instances which `lint` finds at fault after `update` has taken all it
+/// offers, when it found no fault in the project before. Nothing when it did.
+pub async fn faults_after_update(samples: &[Sample], project: &Project) -> Vec<String> {
+  let in_order: Vec<usize> = (0..samples.len()).collect();
+  let without_updates = Project {
+    updating: None,
+    ..project.clone()
+  };
+  let lint = || builder(samples, &in_order, &without_updates);
+  if lint()
+    .run()
+    .await
+    .instances
+    .iter()
+    .any(|instance| !instance.state.borrow().is_valid())
+  {
+    return vec![];
+  }
+  let mut disk = builder(samples, &in_order, project).run_command().await.disk;
+  disk.keep_writes();
+  let after = lint().run_on(&disk).await;
+  after
+    .instances
+    .iter()
+    .filter(|instance| !instance.state.borrow().is_valid())
     .map(|instance| {
       let status = instance.state.borrow().get_name();
       format!("{status} {} in {}", instance.descriptor.specifier.get_raw(), instance.id)

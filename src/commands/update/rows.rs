@@ -8,6 +8,7 @@ use {
     instance::{Instance, InstanceIdx},
     registry::updates::RegistryUpdates,
     tui::UpdateRow,
+    version_group::to_update_with,
   },
   std::collections::HashMap,
 };
@@ -25,10 +26,12 @@ pub fn build_update_rows(ctx: &Context, registry_updates: &RegistryUpdates, now_
 
   for (group_idx, group) in updatable_groups {
     for dep in group.get_sorted_dependencies(&ctx.config.cli.sort) {
-      let outdated: Vec<(InstanceIdx, &Instance)> = dep
+      let mut outdated: Vec<(InstanceIdx, &Instance)> = dep
         .get_sorted_instances(&ctx.instances, &ctx.sources.all)
         .filter(|(_, instance)| instance.is_outdated())
         .collect();
+      let targets: Vec<&Instance> = outdated.iter().map(|(_, instance)| *instance).collect();
+      outdated.extend(to_update_with(&targets, ctx));
       if outdated.is_empty() {
         continue;
       }
