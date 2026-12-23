@@ -2062,6 +2062,69 @@ mod highest_or_lowest {
   }
 }
 
+mod x_ranges {
+  use super::*;
+
+  #[tokio::test]
+  async fn x_range_is_compared_as_the_version_it_is_shorthand_for() {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({
+          "name": "package-a",
+          "dependencies": {
+            "foo": "18.x"
+          }
+        }),
+        json!({
+          "name": "package-b",
+          "dependencies": {
+            "foo": "17.0.2"
+          }
+        }),
+      ])
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::suspect(InvalidLocalVersion),
+        dependency_name: "package-a",
+        id: "package-a in /version of package-a",
+        actual: "",
+        expected: Some(""),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::suspect(InvalidLocalVersion),
+        dependency_name: "package-b",
+        id: "package-b in /version of package-b",
+        actual: "",
+        expected: Some(""),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsHighestOrLowestSemver),
+        dependency_name: "foo",
+        id: "foo in /dependencies of package-a",
+        actual: "18.x",
+        expected: Some("18.x"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::fixable(DiffersToHighestOrLowestSemver),
+        dependency_name: "foo",
+        id: "foo in /dependencies of package-b",
+        actual: "17.0.2",
+        expected: Some("18.x"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+}
+
 mod non_semver {
   use super::*;
 

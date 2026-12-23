@@ -77,17 +77,32 @@ pub fn is_exact(s: &str) -> bool {
 }
 
 pub fn is_latest(str: &str) -> bool {
-  str == "*" || str == "latest" || str == "x"
+  str == "latest" || matches!(strip_x_range(str), "*" | "x" | "X")
 }
 
-/// "1"
+/// Remove the trailing wildcard components of an x-range. Strings with more
+/// than 3 components are returned unchanged.
+///
+/// "1.x" -> "1", "1.2.*" -> "1.2", "1.x.x" -> "1", "x.x" -> "x"
+pub fn strip_x_range(s: &str) -> &str {
+  if s.split('.').count() > 3 {
+    return s;
+  }
+  let mut rest = s;
+  while let Some(stripped) = [".x", ".X", ".*"].into_iter().find_map(|suffix| rest.strip_suffix(suffix)) {
+    rest = stripped;
+  }
+  rest
+}
+
+/// "1", "1.x", "1.x.x", "1.*"
 pub fn is_major(s: &str) -> bool {
-  is_major_version(s.as_bytes(), 0)
+  is_major_version(strip_x_range(s).as_bytes(), 0)
 }
 
-/// "1.2"
+/// "1.2", "1.2.x", "1.2.*"
 pub fn is_minor(s: &str) -> bool {
-  is_minor_version(s.as_bytes(), 0)
+  is_minor_version(strip_x_range(s).as_bytes(), 0)
 }
 
 /// "^1.2.3", "~1.2.3", ">1.2.3", ">=1.2.3", etc. (with optional -tag)
@@ -97,16 +112,16 @@ pub fn is_range(s: &str) -> bool {
   is_semver_triple(bytes, start)
 }
 
-/// "^1", "~1", ">1", ">=1", etc.
+/// "^1", "~1", ">1", ">=1", "^1.x", etc.
 pub fn is_range_major(s: &str) -> bool {
-  let bytes = s.as_bytes();
+  let bytes = strip_x_range(s).as_bytes();
   let Some(start) = range_prefix_len(bytes) else { return false };
   is_major_version(bytes, start)
 }
 
-/// "^1.2", "~1.2", ">1.2", ">=1.2", etc.
+/// "^1.2", "~1.2", ">1.2", ">=1.2", "^1.2.x", etc.
 pub fn is_range_minor(s: &str) -> bool {
-  let bytes = s.as_bytes();
+  let bytes = strip_x_range(s).as_bytes();
   let Some(start) = range_prefix_len(bytes) else { return false };
   is_minor_version(bytes, start)
 }

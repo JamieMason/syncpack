@@ -1,5 +1,5 @@
 use {
-  crate::specifier::{HUGE, Specifier, semver_range::SemverRange, strip_semver_range},
+  crate::specifier::{HUGE, Specifier, parser::strip_x_range, semver_range::SemverRange, strip_semver_range},
   std::{cell::OnceCell, rc::Rc},
 };
 
@@ -26,7 +26,7 @@ impl PartialEq for RangeMinor {
 impl RangeMinor {
   pub fn create(raw: &str) -> Specifier {
     let semver_range = SemverRange::parse(raw);
-    let semver_number = strip_semver_range(raw).to_string();
+    let semver_number = strip_x_range(strip_semver_range(raw)).to_string();
     Specifier::RangeMinor(Self {
       raw: raw.to_string(),
       node_range: OnceCell::new(),
@@ -39,7 +39,7 @@ impl RangeMinor {
   #[cfg(test)]
   pub fn create_test(raw: &str) -> Self {
     let semver_range = SemverRange::parse(raw);
-    let semver_number = strip_semver_range(raw).to_string();
+    let semver_number = strip_x_range(strip_semver_range(raw)).to_string();
     Self {
       raw: raw.to_string(),
       node_range: OnceCell::new(),

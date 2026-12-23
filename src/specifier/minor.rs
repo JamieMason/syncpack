@@ -1,5 +1,5 @@
 use {
-  crate::specifier::{HUGE, Specifier},
+  crate::specifier::{HUGE, Specifier, parser::strip_x_range},
   std::{cell::OnceCell, rc::Rc},
 };
 
@@ -37,7 +37,7 @@ impl Minor {
     self
       .node_version
       .get_or_init(|| {
-        let padded = format!("{}.{}", self.raw, HUGE);
+        let padded = format!("{}.{}", strip_x_range(&self.raw), HUGE);
         Specifier::new_node_version(&padded).expect("pre-validated minor version")
       })
       .clone()

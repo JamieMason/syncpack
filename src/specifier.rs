@@ -302,6 +302,7 @@ impl Specifier {
       }
       // "x" is latest
       Some(b'x') => Latest::create(value),
+      Some(b'X') if parser::is_latest(value) => Latest::create(value),
       // Any other alphabetic char → tag
       Some(b) if b.is_ascii_alphabetic() => {
         if parser::is_tag(value) {
@@ -358,11 +359,11 @@ impl Specifier {
     match self {
       Self::Alias(s) => s.inner_specifier.get_semver_number(),
       Self::Exact(s) => Some(&s.raw),
-      Self::Major(s) => Some(&s.raw),
-      Self::Minor(s) => Some(&s.raw),
+      Self::Major(s) => Some(parser::strip_x_range(&s.raw)),
+      Self::Minor(s) => Some(parser::strip_x_range(&s.raw)),
       Self::Range(s) => Some(strip_semver_range(&s.raw)),
-      Self::RangeMajor(s) => Some(strip_semver_range(&s.raw)),
-      Self::RangeMinor(s) => Some(strip_semver_range(&s.raw)),
+      Self::RangeMajor(s) => Some(&s.semver_number),
+      Self::RangeMinor(s) => Some(&s.semver_number),
       Self::WorkspaceProtocol(s) => s.as_resolved().and_then(|spec: &Rc<Specifier>| spec.get_semver_number()),
       Self::Git(s) => s.semver_number.as_deref(),
       Self::Catalog(_)
@@ -446,18 +447,19 @@ impl Specifier {
       }
       Self::Major(m) => {
         // "1" → ">=1.0.0 <2.0.0"
-        let range_str = format!(">={}.0.0 <{}.0.0", m.raw, m.raw.parse::<u64>().ok()? + 1);
+        let major = parser::strip_x_range(&m.raw);
+        let range_str = format!(">={}.0.0 <{}.0.0", major, major.parse::<u64>().ok()? + 1);
         Self::new_node_range(&range_str)
       }
       Self::Minor(m) => {
         // "1.2" → ">=1.2.0 <1.3.0"
-        let parts: Vec<&str> = m.raw.split('.').collect();
+        let parts: Vec<&str> = parser::strip_x_range(&m.raw).split('.').collect();
         if parts.len() != 2 {
           return None;
         }
         let major = parts[0];
         let minor = parts[1].parse::<u64>().ok()?;
-        let range_str = format!(">={}.0 <{}.{}.0", m.raw, major, minor + 1);
+        let range_str = format!(">={}.{}.0 <{}.{}.0", major, minor, major, minor + 1);
         Self::new_node_range(&range_str)
       }
       Self::Catalog(_) | Self::File(_) | Self::Link(_) | Self::None | Self::Tag(_) | Self::Unsupported(_) | Self::Url(_) => None,
@@ -569,11 +571,11 @@ impl Specifier {
         Some(Self::new(&new_specifier))
       }
       Self::Major(s) => {
-        let new_specifier = format!("{}{}", range_str, s.raw);
+        let new_specifier = format!("{}{}", range_str, parser::strip_x_range(&s.raw));
         Some(Self::new(&new_specifier))
       }
       Self::Minor(s) => {
-        let new_specifier = format!("{}{}", range_str, s.raw);
+        let new_specifier = format!("{}{}", range_str, parser::strip_x_range(&s.raw));
         Some(Self::new(&new_specifier))
       }
       Self::Range(s) => {
