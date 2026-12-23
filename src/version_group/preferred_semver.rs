@@ -66,15 +66,21 @@ fn get_highest_or_lowest_specifier(prefer_highest: bool, dep: &DependencyCore, a
   let specifiers = dep
     .peers(arena)
     .filter(|instance| instance.descriptor.specifier.get_node_version().is_some())
-    .map(|instance| {
-      instance
-        .preferred_semver_range
-        .as_ref()
-        .and_then(|range| instance.descriptor.specifier.with_range(range))
-        .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
-    });
+    .map(as_ranked);
   let preferred_of: fn(Vec<Rc<Specifier>>) -> Option<Rc<Specifier>> = if prefer_highest { plainest::highest } else { plainest::lowest };
   preferred_of(specifiers.collect()).map(|preferred| with_range_from_a_semver_group(preferred, preferred_of, dep, arena))
+}
+
+/// What an instance is ranked by: its specifier with the range its semver
+/// group asks for. `workspace:*` would have no version left to rank, so then
+/// it is ranked as it is written.
+fn as_ranked(instance: &Instance) -> Rc<Specifier> {
+  instance
+    .preferred_semver_range
+    .as_ref()
+    .and_then(|range| instance.descriptor.specifier.with_range(range))
+    .filter(|with_range| with_range.get_node_version().is_some())
+    .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
 }
 
 /// Does this instance already follow a `*` semver group, or will following its

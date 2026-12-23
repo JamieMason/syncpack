@@ -1657,6 +1657,12 @@ mod highest_or_lowest {
   }
 
   #[tokio::test]
+  async fn a_workspace_specifier_in_a_star_semver_group_is_ranked_by_its_own_version() {
+    let found = expected_beside_a_semver_group("lowestSemver", "*", &["2.2.0", "workspace:^2.0.0"]).await;
+    assert_eq!(found, ["workspace:^2.0.0", "workspace:*"]);
+  }
+
+  #[tokio::test]
   async fn a_short_version_takes_the_range_of_a_semver_group_at_once() {
     let found = expected_beside_a_semver_group("lowestSemver", "<=", &["~1.0", "~2.2"]).await;
     assert_eq!(found, ["<=1.0", "<=1.0"]);
