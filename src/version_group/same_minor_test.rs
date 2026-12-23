@@ -174,6 +174,79 @@ async fn a_safe_range_is_kept_when_moved_to_another_minor() {
   );
 }
 
+/// The state and expected specifier of each `foo`, in the order given.
+async fn under_same_minor(prefer: Option<&str>, specifiers: &[&str]) -> Vec<(InstanceState, String)> {
+  let packages = specifiers
+    .iter()
+    .enumerate()
+    .map(|(n, foo)| json!({"name": format!("package-{n}"), "version": "0.0.0", "dependencies": {"foo": foo}}))
+    .collect();
+  let mut group = json!({"dependencies": ["foo"], "policy": "sameMinor"});
+  if let Some(prefer) = prefer {
+    group["preferVersion"] = json!(prefer);
+  }
+  let ctx = TestBuilder::new().with_packages(packages).with_version_group(group).run().await;
+  (0..specifiers.len())
+    .map(|n| {
+      let id = format!("foo in /dependencies of package-{n}");
+      let instance = ctx.instances.iter().find(|i| i.id == id).unwrap();
+      let expected = instance.expected_specifier.borrow();
+      (instance.state.borrow().clone(), expected.as_ref().unwrap().get_raw().to_string())
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn a_version_with_no_minor_is_written_as_the_others_are() {
+  for (short, other, expected) in [
+    ("^1", "^1.1.0", "~1.1.0"),
+    ("1", "1.2.0", "1.2.0"),
+    ("1", "1.2", "1.2"),
+    ("*", "1.2.0", "~1.2.0"),
+    ("npm:foo@^1", "1.2.0", "npm:foo@~1.2.0"),
+  ] {
+    for prefer in [None, Some("highestSemver"), Some("lowestSemver")] {
+      assert_eq!(
+        under_same_minor(prefer, &[short, other]).await[0],
+        (InstanceState::fixable(SameMinorMissingMinorNumber), expected.to_string()),
+        "{short} beside {other}, preferring {prefer:?}"
+      );
+    }
+  }
+}
+
+#[tokio::test]
+async fn a_version_with_no_minor_and_none_to_follow_is_unfixable() {
+  for specifiers in [vec!["^1"], vec!["1", "~1"], vec!["latest"]] {
+    for (state, expected) in under_same_minor(Some("highestSemver"), &specifiers).await {
+      assert_eq!(state, InstanceState::unfixable(SameMinorNeedsMinorNumber), "{expected}");
+    }
+  }
+}
+
+#[tokio::test]
+async fn a_version_with_no_minor_is_unfixable_when_the_others_disagree_without_a_preference() {
+  let found = under_same_minor(None, &["^1", "1.1.0", "1.2.0"]).await;
+  let states: Vec<InstanceState> = found.into_iter().map(|(state, _)| state).collect();
+  assert_eq!(
+    states,
+    vec![
+      InstanceState::unfixable(SameMinorNeedsMinorNumber),
+      InstanceState::unfixable(SameMinorMismatch),
+      InstanceState::unfixable(SameMinorMismatch),
+    ]
+  );
+}
+
+/// The target's patch is left out, so none is made up for the others.
+#[tokio::test]
+async fn a_target_with_no_patch_is_not_padded() {
+  assert_eq!(
+    under_same_minor(Some("highestSemver"), &["1.1.0", "1.2"]).await[0],
+    (InstanceState::fixable(DiffersToHighestOrLowestSemverMinor), "1.2".to_string()),
+  );
+}
+
 #[tokio::test]
 async fn major_mismatch_marks_all_unfixable() {
   let ctx = TestBuilder::new()
@@ -1751,11 +1824,10 @@ async fn all_same_minor_different_patches_all_valid() {
   ]);
 }
 
-/// A specifier such as `*` has no version to apply a range prefix to, so the
-/// sameMinor group cannot correct it. It must be left as-is instead of
-/// panicking, both when it is in a semver group and when it is not.
+/// `*` allows every minor, and here nothing names one to write instead. It
+/// must be left as it is, in a semver group or not.
 #[tokio::test]
-async fn instance_whose_specifier_cannot_take_a_range_is_left_as_is() {
+async fn any_version_with_no_minor_to_follow_is_left_for_you_to_choose() {
   let ctx = TestBuilder::new()
     .with_packages(vec![
       json!({ "name": "package-a", "dependencies": { "foo": "*" } }),
@@ -1788,7 +1860,7 @@ async fn instance_whose_specifier_cannot_take_a_range_is_left_as_is() {
       severity: None,
     },
     ExpectedInstance {
-      state: InstanceState::valid(SatisfiesSameMinorGroup),
+      state: InstanceState::unfixable(SameMinorNeedsMinorNumber),
       dependency_name: "foo",
       id: "foo in /dependencies of package-a",
       actual: "*",
@@ -1797,7 +1869,7 @@ async fn instance_whose_specifier_cannot_take_a_range_is_left_as_is() {
       severity: None,
     },
     ExpectedInstance {
-      state: InstanceState::valid(SatisfiesSameMinorGroup),
+      state: InstanceState::unfixable(SameMinorNeedsMinorNumber),
       dependency_name: "foo",
       id: "foo in /dependencies of package-b",
       actual: "*",

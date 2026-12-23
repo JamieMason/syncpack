@@ -283,6 +283,11 @@ pub enum FixableInstance {
   ///     2. If instance has no semver group and on-disk range is safe → preserve on-disk range
   ///     3. Otherwise → force ~ (sameMinor policy wins over unsafe ranges)
   DiffersToHighestOrLowestSemverMinor,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✘ Instance names no minor, such as `^1` or `*`
+  /// - ✓ Other instances name a minor, and they agree or preferVersion chooses
+  /// - ! Fix: write that version, with a range which cannot leave its minor
+  SameMinorMissingMinorNumber,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -303,6 +308,10 @@ pub enum UnfixableInstance {
   /// - ? Instance has no semver group
   /// - ? We can't know what range the user wants and have to ask them
   SameMinorMismatch,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✘ Instance names no minor, such as `^1` or `*`
+  /// - ? No instance gives one to write, so we have to ask which is wanted
+  SameMinorNeedsMinorNumber,
   /// - ✘ Instance is in a sameMinor version group
   /// - ✘ One or more other instances have a different MAJOR version
   /// - ? Crossing a major version boundary is unsafe

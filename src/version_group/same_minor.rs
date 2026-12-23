@@ -1,10 +1,13 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, PreferVersion, plainest},
+  super::{
+    Dependencies, DependencyCore, L1, L2, L3, L5, L6, L7, L8, PreferVersion,
+    minor_target::{MinorTarget, all_named_majors_agree, minor_target},
+  },
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance},
     semver_range::SemverRange,
-    specifier::Specifier,
+    specifier::{HUGE, Specifier},
   },
   log::debug,
   std::rc::Rc,
@@ -21,36 +24,6 @@ fn is_safe_range(range: &SemverRange) -> bool {
 /// Is it written with a range which cannot install another minor?
 fn has_safe_range(specifier: &Specifier) -> bool {
   specifier.get_semver_range().as_ref().is_some_and(is_safe_range)
-}
-
-fn get_highest_or_lowest_minor_specifier(
-  prefer_version: &Option<PreferVersion>,
-  dep: &DependencyCore,
-  arena: &[Instance],
-) -> Option<Rc<Specifier>> {
-  let prefer_highest = match prefer_version {
-    Some(PreferVersion::HighestSemver) => true,
-    Some(PreferVersion::LowestSemver) => false,
-    None => return None,
-  };
-  let specifiers = dep
-    .peers(arena)
-    .filter(|instance| instance.descriptor.specifier.get_node_version().is_some())
-    .map(|instance| {
-      instance
-        .preferred_semver_range
-        .as_ref()
-        .and_then(|range| {
-          let safe_range = if is_safe_range(range) { range.clone() } else { SemverRange::Patch };
-          instance.descriptor.specifier.with_range(&safe_range)
-        })
-        .unwrap_or_else(|| Rc::clone(&instance.descriptor.specifier))
-    });
-  if prefer_highest {
-    plainest::highest(specifiers)
-  } else {
-    plainest::lowest(specifiers)
-  }
 }
 
 pub(super) fn visit(dependencies: &Dependencies, prefer_version: &Option<PreferVersion>, ctx: &Context) {
@@ -75,55 +48,75 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
     }
     return;
   }
-  if !dep.all_share_major(arena) {
+  if !all_named_majors_agree(dep, arena) {
     debug!("{L2}instances have differing MAJOR versions");
     mark_all_unfixable(dep, arena, 3, UnfixableInstance::SameMinorHasMajorMismatch);
     return;
   }
-  debug!("{L2}all instances share the same MAJOR");
-  if dep.all_share_minor(arena) {
-    debug!("{L3}all instances share the same MAJOR.MINOR");
-    for instance in dep.visit_peers(arena, 4) {
-      visit_instance_at_correct_minor(instance, &instance.descriptor.specifier);
+  debug!("{L2}all instances which name a MAJOR share it");
+  let (unnamed, named): (Vec<&Instance>, Vec<&Instance>) = dep
+    .visit_peers(arena, 4)
+    .partition(|instance| instance.descriptor.specifier.names_no_minor());
+  match minor_target(prefer_version, &named) {
+    MinorTarget::NoneNamed => {
+      debug!("{L3}no instance names a MINOR");
+      mark_each_unfixable(&unnamed, UnfixableInstance::SameMinorNeedsMinorNumber);
     }
-    return;
-  }
-  debug!("{L3}instances have differing MAJOR.MINOR");
-  if prefer_version.is_none() {
-    debug!("{L4}preferVersion is not set");
-    mark_all_unfixable(dep, arena, 5, UnfixableInstance::SameMinorMismatch);
-    return;
-  }
-  let Some(fix_target) = get_highest_or_lowest_minor_specifier(prefer_version, dep, arena) else {
-    debug!("{L4}could not determine a fix target");
-    mark_all_unfixable(dep, arena, 5, UnfixableInstance::SameMinorMismatch);
-    return;
-  };
-  debug!("{L4}fix target is {fix_target:?}");
-  for instance in dep.visit_peers(arena, 5) {
-    move_to_minor_of(instance, &fix_target);
+    MinorTarget::Disagreed => {
+      debug!("{L3}instances have differing MAJOR.MINOR and preferVersion is not set");
+      mark_each_unfixable(&named, UnfixableInstance::SameMinorMismatch);
+      mark_each_unfixable(&unnamed, UnfixableInstance::SameMinorNeedsMinorNumber);
+    }
+    MinorTarget::Found(target) => {
+      debug!("{L3}every instance should have the MAJOR.MINOR of {target:?}");
+      for instance in named {
+        move_to_minor_of(instance, &target);
+      }
+      for instance in unnamed {
+        name_minor_of(instance, &target);
+      }
+    }
   }
 }
 
-/// Mark an instance of a dependency whose instances are to be moved to
-/// the major and minor version of `fix_target`.
-fn move_to_minor_of(instance: &Instance, fix_target: &Rc<Specifier>) {
+/// Mark an instance which names a minor, when the instances of its dependency
+/// are to have the major and minor version of `target`.
+fn move_to_minor_of(instance: &Instance, target: &Rc<Specifier>) {
   let actual_specifier = &instance.descriptor.specifier;
-  let fix_target_version = fix_target.get_node_version().unwrap();
-  let Some(instance_version) = actual_specifier.get_node_version() else {
-    debug!("{L6}instance has no semver version");
-    instance.mark_unfixable(UnfixableInstance::NonSemverMismatch);
-    return;
-  };
-  let is_at_target_minor = instance_version.major == fix_target_version.major && instance_version.minor == fix_target_version.minor;
-  if is_at_target_minor {
+  if shares_minor(actual_specifier, target) {
     debug!("{L6}instance IS at the target MAJOR.MINOR");
     visit_instance_at_correct_minor(instance, actual_specifier);
   } else {
     debug!("{L6}instance is NOT at the target MAJOR.MINOR");
-    let fix_specifier = determine_fix_specifier_for_wrong_minor(instance, actual_specifier, fix_target);
+    let fix_specifier = specifier_at_minor_of(instance, target);
     debug!("{L7}fix target with range applied: {fix_specifier:?}");
     instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemverMinor, &fix_specifier);
+  }
+}
+
+/// Mark an instance which names no minor, such as `^1`.
+fn name_minor_of(instance: &Instance, target: &Rc<Specifier>) {
+  let fix_specifier = specifier_at_minor_of(instance, target);
+  debug!("{L6}instance names no MINOR, write it as {fix_specifier:?}");
+  instance.mark_fixable(FixableInstance::SameMinorMissingMinorNumber, &fix_specifier);
+}
+
+fn shares_minor(specifier: &Specifier, target: &Specifier) -> bool {
+  let minor_of = |specifier: &Specifier| specifier.get_node_version().map(|version| (version.major, version.minor));
+  minor_of(specifier) == minor_of(target)
+}
+
+/// The instance's specifier moved to the minor of `target`. One which names a
+/// minor keeps its own short form, and one which names none is written as far
+/// as the target is.
+fn at_version_of(specifier: &Specifier, target: &Specifier) -> Option<Rc<Specifier>> {
+  let version = target.get_node_version()?;
+  if version.patch == HUGE {
+    specifier.with_written_version(&format!("{}.{}", version.major, version.minor))
+  } else if specifier.names_no_minor() {
+    specifier.with_written_version(&version.to_string())
+  } else {
+    specifier.with_node_version(&version)
   }
 }
 
@@ -183,11 +176,10 @@ fn visit_instance_at_correct_minor(instance: &Instance, actual_specifier: &Rc<Sp
   }
 }
 
-fn determine_fix_specifier_for_wrong_minor(
-  instance: &Instance,
-  actual_specifier: &Rc<Specifier>,
-  fix_target: &Rc<Specifier>,
-) -> Rc<Specifier> {
+/// The specifier of an instance moved to the minor of `target`, with a range
+/// which cannot leave it.
+fn specifier_at_minor_of(instance: &Instance, target: &Rc<Specifier>) -> Rc<Specifier> {
+  let actual_specifier = &instance.descriptor.specifier;
   let range_to_apply = match &instance.preferred_semver_range {
     Some(preferred_range) if is_safe_range(preferred_range) => {
       debug!("{L8}its semver group prefers a safe range ({preferred_range:?})");
@@ -202,19 +194,24 @@ fn determine_fix_specifier_for_wrong_minor(
       Some(SemverRange::Patch)
     }
   };
-  let fix_target_version = fix_target.get_node_version().unwrap();
-  let at_target_version = actual_specifier.with_node_version(&fix_target_version);
+  let at_target_version = at_version_of(actual_specifier, target);
   match range_to_apply {
     Some(range) => at_target_version.and_then(|specifier| specifier.with_range(&range)),
     None => at_target_version,
   }
-  .unwrap_or_else(|| Rc::clone(fix_target))
+  .unwrap_or_else(|| Rc::clone(target))
 }
 
 /// Mark every instance of a dependency as one which cannot be fixed, for a
 /// `reason` which applies to the dependency as a whole.
 fn mark_all_unfixable(dep: &DependencyCore, arena: &[Instance], level: usize, reason: UnfixableInstance) {
   for instance in dep.visit_peers(arena, level) {
+    instance.mark_unfixable(reason.clone());
+  }
+}
+
+fn mark_each_unfixable(instances: &[&Instance], reason: UnfixableInstance) {
+  for instance in instances {
     instance.mark_unfixable(reason.clone());
   }
 }

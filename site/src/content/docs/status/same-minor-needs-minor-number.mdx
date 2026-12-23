@@ -1,0 +1,15 @@
+---
+title: SameMinorNeedsMinorNumber
+status: unfixable
+description: Same-minor dependency version names no minor and there is none to give it
+---
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✘ Instance names no minor, such as `^1`, `1` or `*`
+- ✘ No instance names one, or they differ and `preferVersion` is not set
+
+## How to fix it
+
+Write the minor you want, such as `~1.2.0`.

@@ -44,6 +44,7 @@ mod catalog_test;
 mod dependencies_by_position;
 mod dependency_core;
 mod ignored;
+mod minor_target;
 mod pinned;
 pub mod plainest;
 mod preferred_range;

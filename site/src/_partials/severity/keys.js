@@ -42,6 +42,10 @@ export const KEYS = {
       name: 'DiffersToHighestOrLowestSemverMinor',
       slug: 'differs-to-highest-or-lowest-semver-minor',
     },
+    {
+      name: 'SameMinorMissingMinorNumber',
+      slug: 'same-minor-missing-minor-number',
+    },
     { name: 'SemverRangeMismatch', slug: 'semver-range-mismatch' },
     {
       name: 'SameMinorOverridesSemverRange',

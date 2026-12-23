@@ -121,28 +121,6 @@ impl DependencyCore {
     self.peers(arena).any(|instance| semver_of(instance).is_some())
   }
 
-  /// Does every instance have a semver version, all with the same major
-  /// number? Semver ranges are not taken into account.
-  pub fn all_share_major(&self, arena: &[Instance]) -> bool {
-    self.all_versions_agree(arena, |a, b| a.major == b.major)
-  }
-
-  /// Does every instance have a semver version, all with the same major and
-  /// minor numbers? Semver ranges are not taken into account.
-  pub fn all_share_minor(&self, arena: &[Instance]) -> bool {
-    self.all_versions_agree(arena, |a, b| a.major == b.major && a.minor == b.minor)
-  }
-
-  /// Does every instance have a semver version which `agrees` with that of
-  /// the first? Not so for a dependency with no instances.
-  fn all_versions_agree(&self, arena: &[Instance], agrees: impl Fn(&Version, &Version) -> bool) -> bool {
-    let mut versions = self.peers(arena).map(semver_of);
-    match versions.next() {
-      Some(Some(first)) => versions.all(|version| version.is_some_and(|version| agrees(&first, &version))),
-      _ => false,
-    }
-  }
-
   /// The instances whose versions are kept the same as each other's: all
   /// but the overrides which are exempt, see `OverrideExemption`.
   pub fn peers<'a>(&'a self, arena: &'a [Instance]) -> impl Iterator<Item = &'a Instance> {

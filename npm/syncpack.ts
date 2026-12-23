@@ -185,6 +185,7 @@ namespace VersionGroup {
     /** @see https://syncpack.dev/version-groups/same-minor/#severity */
     severity?: {
       DiffersToHighestOrLowestSemverMinor?: Severity;
+      SameMinorMissingMinorNumber?: Severity;
       SemverRangeMismatch?: Severity;
       SameMinorOverridesSemverRange?: Severity;
       SameMinorOverridesSemverRangeMismatch?: Severity;
@@ -366,6 +367,8 @@ export type StatusCode =
   | 'DiffersToCatalog'
   | 'DiffersToHighestOrLowestSemver'
   | 'DiffersToHighestOrLowestSemverMinor'
+  | 'SameMinorMissingMinorNumber'
+  | 'SameMinorNeedsMinorNumber'
   | 'DiffersToLocal'
   | 'DiffersToNpmRegistry'
   | 'DiffersToPin'

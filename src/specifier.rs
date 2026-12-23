@@ -639,6 +639,40 @@ impl Specifier {
       | Self::Url(_) => None,
     }
   }
+
+  /// This specifier with `version` written in place of its version exactly as
+  /// given, keeping its range and any `npm:`, `workspace:` or URL around it.
+  /// Unlike `with_node_version`, `^1` given `1.2.0` becomes `^1.2.0`.
+  pub fn with_written_version(&self, version: &str) -> Option<Rc<Self>> {
+    let after = |range: &SemverRange| Self::new(&format!("{}{version}", range.unwrap()));
+    match self {
+      Self::Exact(_) | Self::Major(_) | Self::Minor(_) | Self::Latest(_) => Some(Self::new(version)),
+      Self::Range(r) => Some(after(&r.semver_range)),
+      Self::RangeMajor(r) => Some(after(&r.semver_range)),
+      Self::RangeMinor(r) => Some(after(&r.semver_range)),
+      Self::Alias(a) => a
+        .inner_specifier
+        .with_written_version(version)
+        .map(|inner| Self::new(&format!("npm:{}@{}", a.name, inner.get_raw()))),
+      Self::WorkspaceProtocol(wp) => wp
+        .as_resolved()
+        .and_then(|resolved| resolved.with_written_version(version))
+        .map(|inner| Self::new(&format!("workspace:{}", inner.get_raw()))),
+      // A tag such as `v1.0.0` has no bare version to write in its place
+      Self::Git(g) => g.semver_number.as_ref().filter(|old| !old.starts_with('v')).map(|_| {
+        let range = g.semver_range.as_ref().map(|range| range.unwrap()).unwrap_or_default();
+        Self::new(&format!("{}#{range}{version}", g.origin))
+      }),
+      Self::Catalog(_)
+      | Self::ComplexSemver(_)
+      | Self::File(_)
+      | Self::Link(_)
+      | Self::None
+      | Self::Tag(_)
+      | Self::Unsupported(_)
+      | Self::Url(_) => None,
+    }
+  }
 }
 
 // Comparison Methods
@@ -718,6 +752,11 @@ impl Specifier {
       (Some(left), Some(right)) => left == right,
       _ => false,
     }
+  }
+
+  /// Does it give no minor number, like `^1`, `1` and `*`?
+  pub fn names_no_minor(&self) -> bool {
+    self.get_node_version().is_some_and(|version| version.minor == HUGE)
   }
 
   /// Is this specifier eligible to update the given specifier based on the

@@ -155,6 +155,8 @@ export function linkAliases() {
     STATUS_REPOSITORY_PROPERTY_IS_NOT_FORMATTED: '/status/repository-property-is-not-formatted/',
     STATUS_SAME_MINOR_HAS_MAJOR_MISMATCH: '/status/same-minor-has-major-mismatch/',
     STATUS_SAME_MINOR_MISMATCH: '/status/same-minor-mismatch/',
+    STATUS_SAME_MINOR_MISSING_MINOR_NUMBER: '/status/same-minor-missing-minor-number/',
+    STATUS_SAME_MINOR_NEEDS_MINOR_NUMBER: '/status/same-minor-needs-minor-number/',
     STATUS_SAME_MINOR_OVERRIDES_SEMVER_RANGE: '/status/same-minor-overrides-semver-range/',
     STATUS_SAME_MINOR_OVERRIDES_SEMVER_RANGE_MISMATCH: '/status/same-minor-overrides-semver-range-mismatch/',
     STATUS_SAME_RANGE_MISMATCH: '/status/same-range-mismatch/',

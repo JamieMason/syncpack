@@ -43,7 +43,6 @@ async fn broken(samples: &[Sample], project: &Project, checks: Checks) -> Option
   }
   match checks {
     Checks::OrderOnly => None,
-    Checks::All if has_a_known_flaw(samples, project) => one_unjudged(&found),
     Checks::All => one_unjudged(&found).or(broken_by_fix(samples, project, &found, RUNS_OF_FIX).await),
   }
 }
@@ -76,6 +75,10 @@ const RUNS_OF_FIX: usize = 2;
 /// Would `fix` change an instance to what it already is, or does `lint`
 /// still find something for it to do after `runs` of it?
 async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged], runs: usize) -> Option<String> {
+  let is_padded = |judged: &&Judged| judged.expected.as_ref().is_some_and(|expected| expected.contains("999999"));
+  if let Some(padded) = found.iter().find(is_padded) {
+    return Some(format!("  would be written with syncpack's own padding: {padded:?}"));
+  }
   let is_fixed_to_itself = |judged: &&Judged| judged.is_fixable() && judged.expected.as_ref() == Some(&judged.actual);
   if let Some(unchanged) = found.iter().find(is_fixed_to_itself) {
     return Some(format!("  would be fixed to what it is: {unchanged:?}"));
@@ -83,22 +86,6 @@ async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged], 
   let left = left_to_fix(samples, project, runs).await;
   let is_settled = left.last().is_some_and(Vec::is_empty);
   (!is_settled).then(|| format!("  was    {found:?}\n  left after each fix: {left:?}"))
-}
-
-// THE KNOWN FLAWS. These properties found them in the rules, and they are
-// yet to be fixed. `fix` is not checked on samples which meet one. Each has
-// a test at the end of this file, which is ignored until it is fixed.
-
-fn has_a_known_flaw(samples: &[Sample], project: &Project) -> bool {
-  let rule = project.version_group.as_ref();
-  let is_same_minor = rule.and_then(|rule| rule.get("policy")).and_then(Value::as_str) == Some("sameMinor");
-  samples.iter().any(|sample| is_same_minor && is_short(sample))
-}
-
-/// A version written without its minor or patch number, such as `^1`.
-fn is_short(sample: &Sample) -> bool {
-  let from_its_number = sample.raw.trim_start_matches(|character: char| !character.is_ascii_digit());
-  from_its_number.split('.').count() < 3
 }
 
 async fn assert_holds_at_random(project: &Project, checks: Checks, make: impl Fn(&mut Random) -> Vec<Sample>) {
@@ -333,7 +320,6 @@ async fn same_minor_settles_beside_a_semver_group() {
 }
 
 #[tokio::test]
-#[ignore = "known flaw: sameMinor never settles a version written without its minor number"]
 async fn same_minor_settles_a_short_version() {
   let project = group(json!({"policy": "sameMinor", "preferVersion": "lowestSemver"}));
   assert_fix_settles(&[consumer("^1", None), consumer("^1.1.0", None)], &project, 2).await;
