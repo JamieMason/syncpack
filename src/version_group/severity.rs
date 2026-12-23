@@ -94,6 +94,7 @@ pub(super) const SAME_RANGE_KEYS: &[&str] = &["SemverRangeMismatch"];
 pub(super) const SEMVER_RANGE_ONLY_KEYS: &[&str] = &["SemverRangeMismatch"];
 pub(super) const SAME_MINOR_KEYS: &[&str] = &[
   "DiffersToHighestOrLowestSemverMinor",
+  "DiffersToLocalMinor",
   "SameMinorMissingMinorNumber",
   "SemverRangeMismatch",
   "SameMinorOverridesSemverRange",

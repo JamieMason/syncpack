@@ -278,6 +278,71 @@ async fn a_specifier_with_no_version_is_not_counted_among_differing_majors() {
   );
 }
 
+/// The state and expected specifier of the local `foo` 1.1.0, then of each
+/// dependant in the order given.
+async fn beside_a_local_package(prefer: Option<&str>, specifiers: &[&str]) -> Vec<(InstanceState, String)> {
+  let mut packages: Vec<serde_json::Value> = specifiers
+    .iter()
+    .enumerate()
+    .map(|(n, foo)| json!({"name": format!("package-{n}"), "version": "0.0.0", "dependencies": {"foo": foo}}))
+    .collect();
+  packages.push(json!({"name": "foo", "version": "1.1.0"}));
+  let mut group = json!({"dependencies": ["foo"], "policy": "sameMinor"});
+  if let Some(prefer) = prefer {
+    group["preferVersion"] = json!(prefer);
+  }
+  let ctx = TestBuilder::new().with_packages(packages).with_version_group(group).run().await;
+  let dependants = (0..specifiers.len()).map(|n| format!("foo in /dependencies of package-{n}"));
+  std::iter::once("foo in /version of foo".to_string())
+    .chain(dependants)
+    .map(|id| {
+      let instance = ctx.instances.iter().find(|i| i.id == id).unwrap();
+      let expected = instance.expected_specifier.borrow();
+      (instance.state.borrow().clone(), expected.as_ref().unwrap().get_raw().to_string())
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn the_local_package_decides_the_minor() {
+  for prefer in [None, Some("highestSemver"), Some("lowestSemver")] {
+    assert_eq!(
+      beside_a_local_package(prefer, &["1.2.0", "^1.0.0", "^1", "workspace:*", "alpha"]).await,
+      vec![
+        (InstanceState::valid(IsLocalAndValid), "1.1.0".to_string()),
+        (InstanceState::fixable(DiffersToLocalMinor), "1.1.0".to_string()),
+        (InstanceState::fixable(DiffersToLocalMinor), "~1.1.0".to_string()),
+        (InstanceState::fixable(SameMinorMissingMinorNumber), "~1.1.0".to_string()),
+        (InstanceState::valid(SatisfiesLocal), "workspace:*".to_string()),
+        (InstanceState::unfixable(SameMinorNonSemverMismatch), "alpha".to_string()),
+      ],
+      "preferring {prefer:?}"
+    );
+  }
+}
+
+#[tokio::test]
+async fn another_major_than_the_local_package_is_left_for_you_to_choose() {
+  let found = beside_a_local_package(Some("highestSemver"), &["2.0.0", "1.2.0"]).await;
+  let states: Vec<InstanceState> = found.into_iter().map(|(state, _)| state).collect();
+  assert_eq!(states, vec![InstanceState::unfixable(SameMinorHasMajorMismatch); 3]);
+}
+
+#[tokio::test]
+async fn a_local_package_with_no_version_leaves_its_dependants_unfixable() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "foo"}),
+      json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+    ])
+    .with_version_group(json!({"dependencies": ["foo"], "policy": "sameMinor"}))
+    .run()
+    .await;
+  let state_of = |id: &str| ctx.instances.iter().find(|i| i.id == id).unwrap().state.borrow().get_name();
+  assert_eq!(state_of("foo in /version of foo"), "InvalidLocalVersion");
+  assert_eq!(state_of("foo in /dependencies of package-a"), "DependsOnInvalidLocalPackage");
+}
+
 #[tokio::test]
 async fn major_mismatch_marks_all_unfixable() {
   let ctx = TestBuilder::new()

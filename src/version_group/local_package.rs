@@ -114,6 +114,19 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   }
 }
 
+/// Is it written with no version of its own, so that whatever version the
+/// local package has is what gets installed?
+pub(super) fn is_installed_as_written(instance: &Instance, dep: &DependencyCore, ctx: &Context) -> bool {
+  let specifier = &instance.descriptor.specifier;
+  let is_unversioned_workspace = specifier.is_workspace_protocol() && specifier.get_node_version().is_none();
+  let links_to_it = || {
+    let local_instance = *dep.local_instance.borrow();
+    specifier.is_link()
+      && local_instance.is_some_and(|idx| instance.link_resolves_to_local_package(&ctx.instances[idx.0], &ctx.sources.all, &ctx.disk))
+  };
+  is_unversioned_workspace || links_to_it()
+}
+
 /// A `link:` to the directory of the local package is as good as its
 /// version, and a link to anywhere else is not.
 fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, ctx: &Context, local_specifier: &Rc<Specifier>) {

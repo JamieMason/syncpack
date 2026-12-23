@@ -42,6 +42,7 @@ export const KEYS = {
       name: 'DiffersToHighestOrLowestSemverMinor',
       slug: 'differs-to-highest-or-lowest-semver-minor',
     },
+    { name: 'DiffersToLocalMinor', slug: 'differs-to-local-minor' },
     {
       name: 'SameMinorMissingMinorNumber',
       slug: 'same-minor-missing-minor-number',

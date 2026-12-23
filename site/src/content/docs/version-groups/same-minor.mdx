@@ -20,6 +20,8 @@ One use case where a Same Minor group can help is when using a [dependency group
 
 Every version has to name a minor. `^1`, `1`, `*` and `latest` name none, so they allow other minors to be installed. When the rest of the group agrees on a minor, or `preferVersion` picks one, `fix` writes it for you.
 
+A package developed in your monorepo decides the minor for everything which depends on it, with or without `preferVersion`. Its own `version` is never changed. Versions of another major are still left for you to choose.
+
 ## Configuration
 
 ### policy <Badge text="Required" variant="danger" />
@@ -118,6 +120,8 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 - [IsNonSemverButIdentical](STATUS_IS_NON_SEMVER_BUT_IDENTICAL)
 - [SatisfiesSameMinorGroup](STATUS_SATISFIES_SAME_MINOR_GROUP)
 - [SatisfiesSameMinorOverSemverRange](STATUS_SATISFIES_SAME_MINOR_OVER_SEMVER_RANGE)
+- [IsLocalAndValid](STATUS_IS_LOCAL_AND_VALID)
+- [SatisfiesLocal](STATUS_SATISFIES_LOCAL)
 - [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE)
 - [IsOverrideRemoval](STATUS_IS_OVERRIDE_REMOVAL)
 - [IsOverrideReference](STATUS_IS_OVERRIDE_REFERENCE)
@@ -125,6 +129,7 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 ### Fixable
 
 - [DiffersToHighestOrLowestSemverMinor](STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_MINOR)
+- [DiffersToLocalMinor](STATUS_DIFFERS_TO_LOCAL_MINOR)
 - [SameMinorMissingMinorNumber](STATUS_SAME_MINOR_MISSING_MINOR_NUMBER)
 - [SameMinorOverridesSemverRange](STATUS_SAME_MINOR_OVERRIDES_SEMVER_RANGE)
 - [SameMinorOverridesSemverRangeMismatch](STATUS_SAME_MINOR_OVERRIDES_SEMVER_RANGE_MISMATCH)
@@ -137,3 +142,8 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 - [SameMinorNeedsMinorNumber](STATUS_SAME_MINOR_NEEDS_MINOR_NUMBER)
 - [SameMinorNonSemverMismatch](STATUS_SAME_MINOR_NON_SEMVER_MISMATCH)
 - [NonSemverMismatch](STATUS_NON_SEMVER_MISMATCH)
+- [DependsOnInvalidLocalPackage](STATUS_DEPENDS_ON_INVALID_LOCAL_PACKAGE)
+
+### Suspect
+
+- [InvalidLocalVersion](STATUS_INVALID_LOCAL_VERSION)

@@ -110,6 +110,7 @@ export function linkAliases() {
     STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER: '/status/differs-to-highest-or-lowest-semver/',
     STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_MINOR: '/status/differs-to-highest-or-lowest-semver-minor/',
     STATUS_DIFFERS_TO_LOCAL: '/status/differs-to-local/',
+    STATUS_DIFFERS_TO_LOCAL_MINOR: '/status/differs-to-local-minor/',
     STATUS_DIFFERS_TO_NPM_REGISTRY: '/status/differs-to-npm-registry/',
     STATUS_DIFFERS_TO_PIN: '/status/differs-to-pin/',
     STATUS_DIFFERS_TO_SNAP_TARGET: '/status/differs-to-snap-target/',

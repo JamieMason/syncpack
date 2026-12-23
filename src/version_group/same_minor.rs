@@ -1,6 +1,6 @@
 use {
   super::{
-    Dependencies, DependencyCore, L1, L2, L3, L5, L6, L7, L8, PreferVersion,
+    Dependencies, DependencyCore, L1, L2, L3, L5, L6, L7, L8, PreferVersion, local_package,
     minor_target::{MinorTarget, all_named_majors_agree, minor_target},
   },
   crate::{
@@ -30,11 +30,15 @@ pub(super) fn visit(dependencies: &Dependencies, prefer_version: &Option<PreferV
   for dep in dependencies.values() {
     debug!("visit same minor version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
-    visit_dependency(prefer_version, dep, &ctx.instances);
+    visit_dependency(prefer_version, dep, ctx);
   }
 }
 
-fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore, arena: &[Instance]) {
+fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore, ctx: &Context) {
+  let arena = &ctx.instances;
+  if dep.has_local_instance_with_invalid_specifier(arena) {
+    return local_package::visit_invalid(dep, arena);
+  }
   if !dep.any_has_semver(arena) {
     debug!("{L2}no instances have a semver version");
     if dep.every_specifier_is_already_identical(arena) {
@@ -48,16 +52,56 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
     }
     return;
   }
+  // A package developed in this monorepo decides the minor.
+  let local_specifier = dep.get_local_specifier(arena);
+  if let Some(local_specifier) = &local_specifier {
+    dep.set_expected_specifier(local_specifier);
+  }
   let (versioned, unversioned): (Vec<&Instance>, Vec<&Instance>) = dep
     .visit_peers(arena, 3)
     .partition(|instance| instance.descriptor.specifier.get_node_version().is_some());
-  mark_each_unfixable(&unversioned, UnfixableInstance::SameMinorNonSemverMismatch);
+  for instance in unversioned {
+    visit_unversioned(instance, dep, ctx, local_specifier.is_some());
+  }
   if !all_named_majors_agree(&versioned) {
     debug!("{L2}instances have differing MAJOR versions");
     mark_each_unfixable(&versioned, UnfixableInstance::SameMinorHasMajorMismatch);
     return;
   }
   debug!("{L2}all instances which name a MAJOR share it");
+  match &local_specifier {
+    Some(local_specifier) => follow_the_local_package(versioned, local_specifier),
+    None => agree_among_themselves(prefer_version, versioned),
+  }
+}
+
+/// An instance with no version number cannot be compared, unless it is
+/// written to install whatever the local package is.
+fn visit_unversioned(instance: &Instance, dep: &DependencyCore, ctx: &Context, has_local_package: bool) {
+  if has_local_package && local_package::is_installed_as_written(instance, dep, ctx) {
+    debug!("{L5}it installs the local package");
+    instance.mark_valid(ValidInstance::SatisfiesLocal, &instance.descriptor.specifier);
+  } else {
+    debug!("{L5}it has no version number");
+    instance.mark_unfixable(UnfixableInstance::SameMinorNonSemverMismatch);
+  }
+}
+
+/// Every dependant should have the minor of the local package, whose own
+/// version is never changed.
+fn follow_the_local_package(versioned: Vec<&Instance>, local_specifier: &Rc<Specifier>) {
+  for instance in versioned {
+    if instance.is_local_instance {
+      instance.mark_valid(ValidInstance::IsLocalAndValid, local_specifier);
+    } else if instance.descriptor.specifier.names_no_minor() {
+      name_minor_of(instance, local_specifier);
+    } else {
+      move_to_minor_of(instance, local_specifier, FixableInstance::DiffersToLocalMinor);
+    }
+  }
+}
+
+fn agree_among_themselves(prefer_version: &Option<PreferVersion>, versioned: Vec<&Instance>) {
   let (unnamed, named): (Vec<&Instance>, Vec<&Instance>) = versioned
     .into_iter()
     .partition(|instance| instance.descriptor.specifier.names_no_minor());
@@ -74,7 +118,7 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
     MinorTarget::Found(target) => {
       debug!("{L3}every instance should have the MAJOR.MINOR of {target:?}");
       for instance in named {
-        move_to_minor_of(instance, &target);
+        move_to_minor_of(instance, &target, FixableInstance::DiffersToHighestOrLowestSemverMinor);
       }
       for instance in unnamed {
         name_minor_of(instance, &target);
@@ -84,8 +128,9 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
 }
 
 /// Mark an instance which names a minor, when the instances of its dependency
-/// are to have the major and minor version of `target`.
-fn move_to_minor_of(instance: &Instance, target: &Rc<Specifier>) {
+/// are to have the major and minor version of `target`. One which does not is
+/// marked as `differs`.
+fn move_to_minor_of(instance: &Instance, target: &Rc<Specifier>, differs: FixableInstance) {
   let actual_specifier = &instance.descriptor.specifier;
   if shares_minor(actual_specifier, target) {
     debug!("{L6}instance IS at the target MAJOR.MINOR");
@@ -94,7 +139,7 @@ fn move_to_minor_of(instance: &Instance, target: &Rc<Specifier>) {
     debug!("{L6}instance is NOT at the target MAJOR.MINOR");
     let fix_specifier = specifier_at_minor_of(instance, target);
     debug!("{L7}fix target with range applied: {fix_specifier:?}");
-    instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemverMinor, &fix_specifier);
+    instance.mark_fixable(differs, &fix_specifier);
   }
 }
 

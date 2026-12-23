@@ -256,6 +256,11 @@ pub enum FixableInstance {
   },
   /// - ✘ Instance mismatches the version of its locally-developed package
   DiffersToLocal,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✓ The dependency is a package developed in this monorepo
+  /// - ✘ Instance's MAJOR.MINOR is not that of the local package
+  /// - ! Fix: write its version, with a range which cannot leave its minor
+  DiffersToLocalMinor,
   /// - ✘ Instance mismatches highest/lowest semver in its group
   DiffersToHighestOrLowestSemver,
   /// - ✘ Instance is older than highest semver published to the registry

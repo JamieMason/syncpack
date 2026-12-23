@@ -1,0 +1,28 @@
+---
+title: DiffersToLocalMinor
+status: fixable
+description: Same-minor dependency is not on the minor version of the package developed in this monorepo
+---
+
+import SeverityTable from "@partials/severity/table-fixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ The dependency is a package developed in this monorepo
+- ✓ All instances share the same MAJOR version
+- ✘ Instance's MAJOR.MINOR is not that of its [Local Instance](REF_GLOSSARY#local-instance)
+
+## How it's fixed
+
+The instance is updated to the local package's version. The local package is never changed.
+
+The range is chosen as it is for [DiffersToHighestOrLowestSemverMinor](STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_MINOR): a safe range from its semver group or already on disk is kept, and otherwise `~` is used.
+
+## Severity
+
+<SeverityTable fixEffect="Rewrite the instance to the local package's version.">
+
+Configurable via [`severity`](REF_SEVERITY) on a [Same Minor](VERSION_GROUP_SAME_MINOR) version group.
+
+</SeverityTable>
