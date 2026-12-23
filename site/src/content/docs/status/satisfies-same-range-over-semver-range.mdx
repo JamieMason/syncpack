@@ -1,0 +1,12 @@
+---
+title: SatisfiesSameRangeOverSemverRange
+status: valid
+description: Dependency satisfies its same range group, so the range its semver group asks for is ignored
+---
+
+## When this happens
+
+- ✓ Instance is in a [Same Range](VERSION_GROUP_SAME_RANGE) version group
+- ✓ Instance's range satisfies every other range in its group
+- ! Its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks for a range which would stop that
+- ! Same range policy wins

@@ -953,3 +953,63 @@ mod severity {
       .await;
   }
 }
+
+/// The states of `foo` in packages whose semver groups ask for an exact range.
+async fn states_in_an_exact_semver_group(specifiers: &[&str]) -> Vec<(String, String)> {
+  let packages = specifiers
+    .iter()
+    .enumerate()
+    .map(|(n, foo)| json!({"name": format!("package-{n}"), "version": "0.0.0", "dependencies": {"foo": foo}}))
+    .collect();
+  let ctx = TestBuilder::new()
+    .with_packages(packages)
+    .with_semver_group(json!({"packages": ["**"], "dependencies": ["foo"], "range": ""}))
+    .with_version_group(json!({"dependencies": ["foo"], "policy": "sameRange"}))
+    .run()
+    .await;
+  (0..specifiers.len())
+    .map(|n| {
+      let id = format!("foo in /dependencies of package-{n}");
+      let instance = ctx.instances.iter().find(|i| i.id == id).unwrap();
+      let expected = instance.expected_specifier.borrow().as_ref().unwrap().get_raw().to_string();
+      (instance.state.borrow().get_name(), expected)
+    })
+    .collect()
+}
+
+fn states(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+  expected.iter().map(|(state, raw)| (state.to_string(), raw.to_string())).collect()
+}
+
+#[tokio::test]
+async fn a_semver_group_range_which_would_stop_an_instance_satisfying_the_others_is_not_written() {
+  let found = states_in_an_exact_semver_group(&["^1.0.0", "1.2.0"]).await;
+  let expected = states(&[
+    ("SatisfiesSameRangeOverSemverRange", "^1.0.0"),
+    ("SatisfiesSameRangeGroup", "1.2.0"),
+  ]);
+  assert_eq!(found, expected);
+}
+
+#[tokio::test]
+async fn instances_which_can_follow_their_semver_groups_together_all_do() {
+  let found = states_in_an_exact_semver_group(&["^1.0.0", "~1.0.0"]).await;
+  assert_eq!(found, states(&[("SemverRangeMismatch", "1.0.0"), ("SemverRangeMismatch", "1.0.0")]));
+}
+
+#[tokio::test]
+async fn an_instance_which_is_already_mismatched_is_not_counted_as_following_its_semver_group() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": ">1.0.0"}}),
+      json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": ">=1.1.1"}}),
+      json!({"name": "package-c", "version": "0.0.0", "dependencies": {"foo": "~1.0"}}),
+    ])
+    .with_semver_group(json!({"packages": ["package-a"], "dependencies": ["foo"], "range": "<"}))
+    .with_semver_group(json!({"packages": ["package-b", "package-c"], "dependencies": ["foo"], "range": "*"}))
+    .with_version_group(json!({"dependencies": ["foo"], "policy": "sameRange"}))
+    .run()
+    .await;
+  let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+  assert_eq!(instance.state.borrow().get_name(), "SatisfiesSameRangeOverSemverRange");
+}

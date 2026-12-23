@@ -360,6 +360,7 @@ export type StatusCode =
   | 'SatisfiesHighestOrLowestSemver'
   | 'SatisfiesLocal'
   | 'SatisfiesSameRangeGroup'
+  | 'SatisfiesSameRangeOverSemverRange'
   | 'SatisfiesSameMinorGroup'
   | 'SatisfiesSameMinorOverSemverRange'
   | 'MatchesSemverGroup'

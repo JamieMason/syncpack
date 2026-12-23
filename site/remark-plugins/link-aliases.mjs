@@ -165,6 +165,7 @@ export function linkAliases() {
     STATUS_SATISFIES_SAME_MINOR_GROUP: '/status/satisfies-same-minor-group/',
     STATUS_SATISFIES_SAME_MINOR_OVER_SEMVER_RANGE: '/status/satisfies-same-minor-over-semver-range/',
     STATUS_SATISFIES_SAME_RANGE_GROUP: '/status/satisfies-same-range-group/',
+    STATUS_SATISFIES_SAME_RANGE_OVER_SEMVER_RANGE: '/status/satisfies-same-range-over-semver-range/',
     STATUS_SATISFIES_SNAP_TARGET: '/status/satisfies-snap-target/',
     STATUS_SEMVER_RANGE_MISMATCH: '/status/semver-range-mismatch/',
 

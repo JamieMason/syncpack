@@ -173,6 +173,10 @@ pub enum ValidInstance {
   /// - ✓ Instance's range satisfies all other ranges in its same range group
   /// - ✓ Instance matches its semver group
   SatisfiesSameRangeGroup,
+  /// - ✓ Instance satisfies every other instance in its group
+  /// - ! Following its semver group would stop that
+  /// - ! Same range policy wins
+  SatisfiesSameRangeOverSemverRange,
   /// - ✓ Instance is in a SemverRangeOnly version group
   /// - ✓ Instance matches its semver group (or no range is enforced)
   /// - ! Cross-instance versions are not reconciled in this group
