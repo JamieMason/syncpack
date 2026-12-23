@@ -68,6 +68,14 @@ impl MockDiskIo {
     self.add_file(relative_path, raw);
   }
 
+  /// Every file written becomes a file to read, as on a real disk.
+  pub fn keep_writes(&mut self) {
+    let writes = std::mem::take(&mut *self.writes.lock().expect("writes lock"));
+    for (path, bytes) in writes {
+      self.files.insert(path, String::from_utf8_lossy(&bytes).into_owned());
+    }
+  }
+
   /// Inspect captured write bytes for a path. `None` if nothing was
   /// written there.
   pub fn written_bytes(&self, path: &Path) -> Option<Vec<u8>> {

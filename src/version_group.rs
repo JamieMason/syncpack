@@ -129,6 +129,9 @@ mod npm_overrides_test;
 #[path = "version_group/pnpm_overrides_test.rs"]
 mod pnpm_overrides_test;
 #[cfg(test)]
+#[path = "version_group/properties_test.rs"]
+mod properties_test;
+#[cfg(test)]
 #[path = "version_group/sorted_instances_test.rs"]
 mod sorted_instances_test;
 #[cfg(test)]

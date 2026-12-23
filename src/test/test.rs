@@ -4,4 +4,6 @@ pub mod log_capture;
 pub mod mock;
 pub mod mock_disk;
 pub mod mock_tui;
+pub mod random;
 pub mod registry_client;
+pub mod samples;

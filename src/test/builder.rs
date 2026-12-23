@@ -388,6 +388,11 @@ impl TestBuilder {
     self.try_run_with_updates().await.expect("syncpack analyse/inspect failed")
   }
 
+  /// Like `run`, on the files of `disk` and not those this builder was given.
+  pub async fn run_on(self, disk: &MockDiskIo) -> Context {
+    self.try_run_in(disk).await.expect("syncpack analyse/inspect failed").0
+  }
+
   /// Like `run_with_updates`, but hands back the error `syncpack` returns.
   pub async fn try_run_with_updates(self) -> Result<(Context, Option<RegistryUpdates>), SyncpackError> {
     let disk = self.mock_disk();
@@ -398,8 +403,14 @@ impl TestBuilder {
   /// to the side-effects of the subcommand, such as writing files. Unlike
   /// `run`, which only inspects. Pass `--dry-run`, `--check` and other flags
   /// with `with_flag`.
-  pub async fn run_command(mut self) -> CommandRun {
+  pub async fn run_command(self) -> CommandRun {
     let disk = self.mock_disk();
+    self.run_command_on(disk).await
+  }
+
+  /// Like `run_command`, on the files of `disk` and not those this builder
+  /// was given.
+  pub async fn run_command_on(mut self, disk: MockDiskIo) -> CommandRun {
     let tui = self.tui.take().unwrap_or_else(MockTui::select_all);
     let result = match self.try_run_in(&disk).await {
       Ok((ctx, registry_updates)) => crate::syncpack::run(ctx, registry_updates, &disk, &tui),
