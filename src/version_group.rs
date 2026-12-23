@@ -41,9 +41,11 @@ mod catalog_defs_test;
 #[cfg(test)]
 #[path = "version_group/catalog_test.rs"]
 mod catalog_test;
+mod consumers;
 mod dependencies_by_position;
 mod dependency_core;
 mod ignored;
+mod local_package;
 mod minor_target;
 mod pinned;
 pub mod plainest;

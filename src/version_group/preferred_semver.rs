@@ -1,8 +1,9 @@
 use {
   super::{
-    Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8, L9,
+    Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7,
     catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
-    highest_eligible_for, indent, plainest,
+    consumers::{consumer_peers, consumers, is_not_a_catalog_definition},
+    highest_eligible_for, local_package, plainest,
     preferred_range::{
       Wanted, allows_any_version_of_another_package, excludes_its_own_version, follows_any_version, its_own_specifier,
       its_specifier_with_preferred_range, mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
@@ -48,14 +49,6 @@ enum DecidedBy {
   /// No instance has a semver version, so no specifier can be preferred.
   Nothing,
 }
-
-const THE_LOCAL_VERSION: Wanted = Wanted {
-  name: "the local version",
-  satisfied: ValidInstance::SatisfiesLocal,
-  expected_when_satisfied: its_specifier_with_preferred_range,
-  match_conflicts: SemverGroupAndVersionConflict::MatchConflictsWithLocal,
-  mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithLocal,
-};
 
 const THE_PREFERRED_VERSION: Wanted = Wanted {
   name: "the highest semver version",
@@ -147,8 +140,8 @@ pub(super) fn visit(dependencies: &Dependencies, prefer_highest: bool, ctx: &Con
     debug!("visit standard version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
     match what_decides(prefer_highest, dep, &ctx.instances, registry_updates) {
-      DecidedBy::InvalidLocalPackage => visit_invalid_local_package(dep, &ctx.instances),
-      DecidedBy::LocalPackage(local_specifier) => visit_local_package(dep, ctx, &local_specifier),
+      DecidedBy::InvalidLocalPackage => local_package::visit_invalid(dep, &ctx.instances),
+      DecidedBy::LocalPackage(local_specifier) => local_package::visit(dep, ctx, &local_specifier),
       DecidedBy::CatalogProtocol => visit_catalog_protocol(dep, ctx, prefer_highest),
       DecidedBy::RegistryUpdates(highest_first) => visit_registry_updates(dep, ctx, &highest_first),
       DecidedBy::PreferredSemver(preferred_specifier) => {
@@ -186,122 +179,6 @@ fn updates_from_registry<'a>(
     .as_ref()
     .filter(|_| !dep.has_local_dependency(arena))
     .and_then(|registry_updates| registry_updates.updates_by_internal_name.get(&dep.internal_name))
-}
-
-/// Each of the `peers` of `dep` which is not a catalog definition.
-fn consumers<'a>(dep: &'a DependencyCore, arena: &'a [Instance], level: usize) -> impl Iterator<Item = &'a Instance> {
-  dep
-    .visit_peers(arena, level)
-    .filter(move |instance| is_not_a_catalog_definition(instance, level))
-}
-
-/// A catalog definition is marked on the way past and left out: what
-/// decides the specifier of the instances which use a dependency does not
-/// apply to where it is defined.
-fn is_not_a_catalog_definition(instance: &Instance, level: usize) -> bool {
-  if instance.is_catalog_instance() {
-    debug!("{}it is a catalog definition (defensive short-circuit)", indent(level + 1));
-    mark_unless_its_range_mismatches(instance, ValidInstance::IsCatalogDefinition, level + 2);
-  }
-  !instance.is_catalog_instance()
-}
-
-fn visit_invalid_local_package(dep: &DependencyCore, arena: &[Instance]) {
-  debug!("{L2}it has an invalid local instance");
-  for instance in dep.visit_peers(arena, 3) {
-    if instance.is_local_instance {
-      debug!("{L4}it is the invalid local instance");
-      debug!("{L5}mark as suspect");
-      instance.mark_suspect(SuspectInstance::InvalidLocalVersion);
-    } else {
-      debug!("{L4}it depends on an unknowable version of an invalid local instance");
-      debug!("{L5}mark as error");
-      instance.mark_unfixable(UnfixableInstance::DependsOnInvalidLocalPackage);
-    }
-  }
-}
-
-fn visit_local_package(dep: &DependencyCore, ctx: &Context, local_specifier: &Rc<Specifier>) {
-  debug!("{L2}it is a package developed locally in this monorepo");
-  dep.set_expected_specifier(local_specifier);
-  for instance in consumers(dep, &ctx.instances, 3) {
-    match_to_local_package(instance, dep, ctx, local_specifier);
-  }
-}
-
-fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Context, local_specifier: &Rc<Specifier>) {
-  if instance.is_local_instance {
-    debug!("{L4}it is the valid local instance");
-    instance.mark_valid(ValidInstance::IsLocalAndValid, local_specifier);
-    return;
-  }
-  debug!("{L4}it depends on the local instance");
-  if instance.descriptor.specifier.is_link() {
-    debug!("{L5}it is using the link specifier");
-    let local_instance = *dep.local_instance.borrow();
-    if let Some(local_idx) = local_instance {
-      match_link_to_local_package(instance, &ctx.instances[local_idx.0], ctx, local_specifier);
-      return;
-    }
-  }
-  if instance.descriptor.specifier.is_workspace_protocol() {
-    debug!("{L5}it is using the workspace protocol");
-    if !ctx.config.rcfile.strict {
-      debug!("{L6}strict mode is off");
-      debug!("{L7}mark as satisfying local");
-      instance.mark_valid(ValidInstance::SatisfiesLocal, &instance.descriptor.specifier);
-      return;
-    }
-    debug!("{L6}strict mode is on");
-  } else {
-    debug!("{L5}it is not using the workspace protocol");
-  }
-  if follows_any_version(instance, local_specifier) {
-    debug!("{L5}it allows any version, as its semver group prefers");
-    debug!("{L6}mark as satisfying local");
-    instance.mark_valid(ValidInstance::SatisfiesLocal, &instance.descriptor.specifier);
-    return;
-  }
-  debug!("{L5}its version number (without a range):");
-  if !instance.descriptor.specifier.has_same_version_number_as(local_specifier) {
-    debug!("{L6}differs to the local instance");
-    debug!("{L7}mark as error");
-    mark_to_be_moved(instance, FixableInstance::DiffersToLocal, local_specifier, &THE_LOCAL_VERSION);
-    return;
-  }
-  debug!("{L6}is the same as the local instance");
-  if instance.must_match_preferred_semver_range_which_is_not(&SemverRange::Exact) {
-    debug!(
-      "{L7}it is in a semver group which prefers a different semver range to the local instance ({:?})",
-      instance.preferred_semver_range.as_ref().unwrap()
-    );
-    mark_by_preferred_range(instance, local_specifier, &THE_LOCAL_VERSION, 8);
-    return;
-  }
-  debug!("{L7}it is not in a semver group which prefers a different semver range to the local instance");
-  if instance.already_equals(local_specifier) {
-    debug!("{L8}its semver range matches the local instance");
-    debug!("{L9}mark as valid");
-    instance.mark_valid(ValidInstance::IsIdenticalToLocal, local_specifier);
-  } else {
-    debug!("{L8}its semver range differs to the local instance");
-    debug!("{L9}mark as error");
-    instance.mark_fixable(FixableInstance::DiffersToLocal, local_specifier);
-  }
-}
-
-/// A `link:` to the directory of the local package is as good as its
-/// version, and a link to anywhere else is not.
-fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, ctx: &Context, local_specifier: &Rc<Specifier>) {
-  if instance.link_resolves_to_local_package(local_instance, &ctx.sources.all, &ctx.disk) {
-    debug!("{L6}link resolves to local package directory");
-    debug!("{L7}mark as satisfying local");
-    instance.mark_valid(ValidInstance::SatisfiesLocal, &instance.descriptor.specifier);
-  } else {
-    debug!("{L6}link resolves to a different directory");
-    debug!("{L7}mark as differs to local");
-    mark_to_be_moved(instance, FixableInstance::DiffersToLocal, local_specifier, &THE_LOCAL_VERSION);
-  }
 }
 
 fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: bool) {
@@ -460,11 +337,6 @@ fn visit_preferred_semver(
   if !prefer_highest && would_take_the_lowest_version_away(preferred_specifier, dep, arena) {
     keep_it_in_star_groups(preferred_specifier, dep, arena);
   }
-}
-
-/// Every peer which is not a catalog definition.
-fn consumer_peers<'a>(dep: &'a DependencyCore, arena: &'a [Instance]) -> impl Iterator<Item = &'a Instance> {
-  dep.peers(arena).filter(|instance| !instance.is_catalog_instance())
 }
 
 /// `fix` leaves such an instance allowing any version.
