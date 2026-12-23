@@ -1,7 +1,7 @@
 use {
   super::{
     Dependencies, DependencyCore, L1, L2, L4, L5, L6, L7,
-    preferred_range::{Wanted, follows_any_version, its_own_specifier, mark_by_preferred_range},
+    preferred_range::{Wanted, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_unless_its_range_mismatches},
   },
   crate::{
     context::Context,
@@ -71,6 +71,11 @@ fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
     debug!("{L5}it allows any version, as its semver group prefers");
     debug!("{L6}mark as satisfying the target version");
     instance.mark_valid(ValidInstance::SatisfiesSnapTarget, &instance.descriptor.specifier);
+    return;
+  }
+  if instance.is_written_as_unnumbered(snapped_to_specifier) {
+    debug!("{L5}it is identical to the target version, which has no version number");
+    mark_unless_its_range_mismatches(instance, ValidInstance::IsIdenticalToSnapTarget, 6);
     return;
   }
   debug!("{L5}its version number (without a range):");

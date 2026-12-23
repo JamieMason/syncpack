@@ -11,7 +11,7 @@ use {
     catalog_name::CatalogName,
     cli::UpdateTarget,
     instance::InstanceState,
-    specifier::{Specifier, semver_range::SemverRange},
+    specifier::semver_range::SemverRange,
     test::{
       random::{Random, first_to_break},
       samples::{
@@ -92,23 +92,15 @@ async fn broken_by_fix(samples: &[Sample], project: &Project, found: &[Judged], 
 fn has_a_known_flaw(samples: &[Sample], project: &Project) -> bool {
   let rule = project.version_group.as_ref();
   let is_same_minor = rule.and_then(|rule| rule.get("policy")).and_then(Value::as_str) == Some("sameMinor");
-  let is_snapped_to = rule.is_some_and(|rule| rule.get("snapTo").is_some());
-  samples.iter().any(|sample| {
-    (is_same_minor && (sample.preferred_range.is_some() || is_short(sample)))
-      || (is_snapped_to && sample.snap_place.is_some() && has_no_one_version(sample))
-  })
+  samples
+    .iter()
+    .any(|sample| is_same_minor && (sample.preferred_range.is_some() || is_short(sample)))
 }
 
 /// A version written without its minor or patch number, such as `^1`.
 fn is_short(sample: &Sample) -> bool {
   let from_its_number = sample.raw.trim_start_matches(|character: char| !character.is_ascii_digit());
   from_its_number.split('.').count() < 3
-}
-
-/// A specifier which is not one version, such as `>=1.0.0 <3.0.0` or `alpha`.
-fn has_no_one_version(sample: &Sample) -> bool {
-  let specifier = Specifier::new(&sample.raw);
-  !specifier.has_same_version_number_as(&specifier)
 }
 
 async fn assert_holds_at_random(project: &Project, checks: Checks, make: impl Fn(&mut Random) -> Vec<Sample>) {
@@ -330,7 +322,6 @@ async fn a_semver_group_can_prefer_any_version() {
 }
 
 #[tokio::test]
-#[ignore = "known flaw: a snap target which is not one version is told to change to what it is"]
 async fn a_snap_target_need_not_be_one_version() {
   for raw in [">=1.0.1 <3.0.0", "alpha"] {
     assert_fix_settles(&[target(raw, 0, false)], &snapped_to(), 1).await;

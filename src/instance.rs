@@ -268,6 +268,12 @@ impl Instance {
     self.descriptor.specifier.get_raw() == expected.get_raw()
   }
 
+  /// Is it written exactly as `wanted`, which has no version number to
+  /// compare it by, such as `*` or `alpha`?
+  pub fn is_written_as_unnumbered(&self, wanted: &Rc<Specifier>) -> bool {
+    self.already_equals(wanted) && !wanted.has_same_version_number_as(wanted)
+  }
+
   /// Does this instance's specifier match every one of `specifiers`?
   pub fn already_satisfies_all(&self, specifiers: &[Rc<Specifier>]) -> bool {
     !matches!(&*self.descriptor.specifier, Specifier::None) && self.descriptor.specifier.satisfies_all(specifiers)

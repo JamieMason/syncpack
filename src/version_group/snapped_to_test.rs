@@ -1489,3 +1489,24 @@ async fn a_follower_is_moved_to_any_version_of_the_target_package() {
     );
   }
 }
+
+/// Such a target has no version number, so only its text can be matched.
+#[tokio::test]
+async fn a_specifier_identical_to_a_target_which_is_not_one_version_is_valid() {
+  for raw in [">=1.0.1 <3.0.0", "alpha", "*", "file:../foo"] {
+    let ctx = TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": raw}}),
+        json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": raw}}),
+      ])
+      .with_semver_group(json!({"packages": ["follower"], "range": "^"}))
+      .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
+      .run()
+      .await;
+    for package in ["leader", "follower"] {
+      let id = format!("foo in /dependencies of {package}");
+      let instance = ctx.instances.iter().find(|i| i.id == id).unwrap();
+      assert_eq!(*instance.state.borrow(), InstanceState::valid(IsIdenticalToSnapTarget), "{raw}");
+    }
+  }
+}
