@@ -1347,6 +1347,23 @@ async fn a_follower_allowing_any_version_satisfies_the_target() {
   }
 }
 
+/// Writing `*` on a follower of another package would not make it the
+/// target's, so it is moved at once, though the version numbers agree.
+#[tokio::test]
+async fn a_follower_on_the_same_version_of_another_package_is_moved_at_once() {
+  for (target, follower, expected) in [
+    ("1.1.0", "npm:bar@^1.1.0", "*"),
+    ("npm:bar@^1.1.0", "^1.1.0", "npm:bar@*"),
+    ("npm:bar@^1.1.0", "workspace:1.1.0", "npm:bar@*"),
+  ] {
+    assert_eq!(
+      follower_preferring_any_version(target, follower).await,
+      (InstanceState::fixable(DiffersToSnapTarget), Some(expected.to_string())),
+      "{follower} following {target}",
+    );
+  }
+}
+
 /// `*` of one package does not allow a version of another.
 #[tokio::test]
 async fn a_follower_is_moved_to_any_version_of_the_target_package() {

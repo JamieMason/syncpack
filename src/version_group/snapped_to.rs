@@ -2,7 +2,8 @@ use {
   super::{
     Dependencies, DependencyCore, L1, L2, L5, L6, L7, Rule, local_package,
     preferred_range::{
-      Wanted, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
+      Wanted, allows_any_version_of_another_package, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_to_be_moved,
+      mark_unless_its_range_mismatches,
     },
   },
   crate::{
@@ -168,7 +169,9 @@ fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
     return;
   }
   debug!("{L5}its version number (without a range):");
-  if !instance.descriptor.specifier.has_same_version_number_as(snapped_to_specifier) {
+  let is_to_be_moved = !instance.descriptor.specifier.has_same_version_number_as(snapped_to_specifier)
+    || allows_any_version_of_another_package(instance, snapped_to_specifier);
+  if is_to_be_moved {
     return move_to_target_version(instance, snapped_to_specifier);
   }
   debug!("{L6}is the same as the target version");
