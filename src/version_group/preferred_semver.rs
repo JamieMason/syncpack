@@ -1,7 +1,7 @@
 use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7,
-    catalog::{Missing, missing_from_catalog_by_name, referenced_catalog},
+    catalog::{Missing, has_a_version_to_add, missing_from_catalog_by_name, referenced_catalog},
     consumers::{consumer_peers, consumers, is_not_a_catalog_definition},
     local_package, plainest,
     preferred_range::{
@@ -177,6 +177,20 @@ fn what_decides(prefer_highest: bool, dep: &DependencyCore, arena: &[Instance], 
   }
 }
 
+/// Will every instance of `name` which `fix` can change use a catalog? It will
+/// when the others' `catalog:` references decide, and the one catalog they
+/// name defines it or will have it added.
+pub(super) fn follows_a_catalog(name: &str, dep: &DependencyCore, ctx: &Context, prefer_highest: bool) -> bool {
+  if !matches!(what_decides(prefer_highest, dep, &ctx.instances, &None), DecidedBy::CatalogProtocol) {
+    return false;
+  }
+  let [catalog_name] = &referenced_catalogs(dep, ctx)[..] else {
+    return false;
+  };
+  ctx.catalogs_defining(name).contains(catalog_name)
+    || ctx.catalog_strategy.can_create_catalogs() && has_a_version_to_add(name, catalog_name, dep, ctx, prefer_highest)
+}
+
 /// The versions `update` found in the registry for this dependency. A
 /// package developed in this monorepo is never updated from the registry.
 fn updates_from_registry<'a>(
@@ -217,19 +231,23 @@ fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: b
       None => {
         debug!("{L4}it does not use the catalog: protocol");
         debug!("{L5}mark as error");
-        let should_be = undefined_others_should_be
-          .as_ref()
-          .map(|by_name| &by_name[&instance.descriptor.name]);
-        match (&single_reference, should_be) {
-          (Some((catalog_name, reference)), _) if defining_catalogs.contains(catalog_name) => {
-            instance.mark_fixable(FixableInstance::DiffersToCatalog, reference)
+        match &single_reference {
+          Some((catalog_name, reference)) if defining_catalogs.contains(catalog_name) => {
+            instance.mark_fixable(FixableInstance::DiffersToCatalog, reference);
           }
-          (_, Ok(Ok((fixable, expected)))) => instance.mark_fixable(fixable.clone(), expected),
-          (_, Ok(Err(unfixable)) | Err(unfixable)) => instance.mark_unfixable(unfixable.clone()),
-        };
+          _ => mark_as_the_others_without_a_catalog(instance, &undefined_others_should_be),
+        }
       }
     }
   }
+}
+
+/// Mark an instance whose dependency the referenced catalog does not define.
+fn mark_as_the_others_without_a_catalog(instance: &Instance, others: &Result<HashMap<Name, Missing>, UnfixableInstance>) {
+  match others.as_ref().map(|by_name| &by_name[&instance.descriptor.name]) {
+    Ok(Ok((fixable, expected))) => instance.mark_fixable(fixable.clone(), expected),
+    Ok(Err(unfixable)) | Err(unfixable) => instance.mark_unfixable(unfixable.clone()),
+  };
 }
 
 /// What each instance which does not use the `catalog:` protocol should be,
@@ -246,7 +264,7 @@ fn what_undefined_others_should_be(
     [catalog_name] => {
       let reference = reference_to(catalog_name, dep, &ctx.instances);
       Ok(
-        missing_from_catalog_by_name(catalog_name, dep, &ctx.instances, prefer_highest)
+        missing_from_catalog_by_name(catalog_name, dep, ctx, prefer_highest)
           .into_iter()
           .map(|(name, missing)| (name, missing.map(|(fixable, _)| (fixable, Rc::clone(&reference)))))
           .collect(),
@@ -290,7 +308,7 @@ fn visit_registry_updates(dep: &DependencyCore, ctx: &Context, highest_first: &[
   let mut instances = vec![];
   let not_catalog_definitions = dep
     .visit_instances(&ctx.instances, 3)
-    .filter(|instance| !instance.is_missing_its_local_package() && is_not_a_catalog_definition(instance, 3));
+    .filter(|instance| !instance.is_left_out_of_comparisons() && is_not_a_catalog_definition(instance, 3));
   for instance in not_catalog_definitions {
     if instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref()) {
       mark_unless_its_range_mismatches(instance, ValidInstance::IsScopedOverride, 4);

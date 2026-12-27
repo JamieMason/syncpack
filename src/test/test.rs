@@ -1,3 +1,4 @@
+pub mod after_fix;
 pub mod after_update;
 pub mod builder;
 pub mod expect;

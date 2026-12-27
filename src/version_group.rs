@@ -29,6 +29,7 @@ use {
   },
 };
 
+mod alias_package_mismatch;
 mod banned;
 #[cfg(test)]
 #[path = "version_group/bun_catalog_test.rs"]
@@ -195,6 +196,7 @@ impl VersionGroup {
     if self.rule.compares_versions() {
       missing_local_package::mark(dependencies, ctx);
     }
+    alias_package_mismatch::mark(dependencies, &self.rule, ctx);
     match &self.rule {
       Rule::Banned => banned::visit(dependencies, ctx),
       Rule::Catalog => catalog::visit(dependencies, ctx),

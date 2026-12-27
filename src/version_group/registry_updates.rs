@@ -40,6 +40,9 @@ pub(super) fn can_be_on(instance: &Instance, version: &Rc<Specifier>, cli_target
   if written.has_same_version_number_as(version) {
     return true;
   }
+  if instance.is_alias_of_another_package() {
+    return false;
+  }
   let target = match &instance.preferred_update_policy {
     Some(UpdatePolicy::Skip) => return false,
     Some(UpdatePolicy::UpTo(most_allowed)) => cli_target.stricter(*most_allowed),

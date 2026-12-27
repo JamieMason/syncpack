@@ -174,6 +174,16 @@ impl Instance {
     )
   }
 
+  /// Does what it installs stand apart from the versions of the others, so
+  /// that no version group compares it with them?
+  pub fn is_left_out_of_comparisons(&self) -> bool {
+    let is_a_mismatched_alias = matches!(
+      *self.state.borrow(),
+      InstanceState::Invalid(InvalidInstance::Unfixable(UnfixableInstance::AliasPackageMismatch))
+    );
+    self.is_missing_its_local_package() || is_a_mismatched_alias
+  }
+
   /// Index into `Sources::all` for the file this instance reads from.
   pub fn source_idx(&self) -> SourceIdx {
     self.descriptor.source_idx

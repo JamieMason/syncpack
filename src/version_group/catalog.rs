@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L3, L4, L5, plainest},
+  super::{Dependencies, DependencyCore, L1, L3, L4, L5, alias_package_mismatch::odd_aliases, plainest},
   crate::{
     catalog_name::CatalogName,
     context::Context,
@@ -22,7 +22,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
     debug!("{L1}visit dependency '{}'", dep.internal_name);
     let missing_by_name = catalog_to_add_missing_to
       .as_ref()
-      .map(|catalog_name| missing_from_catalog_by_name(catalog_name, dep, &ctx.instances, true));
+      .map(|catalog_name| missing_from_catalog_by_name(catalog_name, dep, ctx, true));
     for instance in dep.visit_peers(&ctx.instances, 2) {
       visit_instance(instance, ctx, catalog_count, missing_by_name.as_ref());
     }
@@ -38,6 +38,26 @@ fn catalog_to_add_missing_to(ctx: &Context, catalog_count: usize) -> Option<Cata
     1 => ctx.distinct_catalog_names().first().map(|name| (*name).clone()),
     _ => None,
   }
+}
+
+/// Will `fix` add `name` to a catalog? It can when there is one to add it to
+/// and a version to add.
+pub(super) fn will_define(name: &str, dep: &DependencyCore, ctx: &Context) -> bool {
+  catalog_to_add_missing_to(ctx, ctx.distinct_catalog_names().len())
+    .is_some_and(|catalog_name| has_a_version_to_add(name, &catalog_name, dep, ctx, true))
+}
+
+/// Is there a version of `name` for `catalog_name` to define?
+pub(super) fn has_a_version_to_add(
+  name: &str,
+  catalog_name: &CatalogName,
+  dep: &DependencyCore,
+  ctx: &Context,
+  prefer_highest: bool,
+) -> bool {
+  missing_from_catalog_by_name(catalog_name, dep, ctx, prefer_highest)
+    .iter()
+    .any(|(defined, missing)| **defined == *name && missing.is_ok())
 }
 
 fn visit_instance(instance: &Instance, ctx: &Context, catalog_count: usize, missing_by_name: Option<&HashMap<Name, Missing>>) {
@@ -155,22 +175,25 @@ pub(super) fn referenced_catalog(instance: &Instance, ctx: &Context) -> Option<C
 
 /// Per real package name, what its instances which are neither catalog
 /// definitions nor use the `catalog:` protocol should be when `catalog_name`
-/// lacks it, so an alias over several packages picks a winner for each.
+/// lacks it, so an alias over several packages picks a winner for each. An
+/// `npm:` alias of another package than the rest has no say in it.
 pub(super) fn missing_from_catalog_by_name(
   catalog_name: &CatalogName,
   dep: &DependencyCore,
-  arena: &[Instance],
+  ctx: &Context,
   prefer_highest: bool,
 ) -> HashMap<Name, Missing> {
-  specifiers_of_others_by_name(dep, arena)
+  specifiers_of_others_by_name(dep, ctx)
     .into_iter()
     .map(|(name, specifiers)| (name, missing_from_catalog(catalog_name, &specifiers, prefer_highest)))
     .collect()
 }
 
-fn specifiers_of_others_by_name(dep: &DependencyCore, arena: &[Instance]) -> HashMap<Name, Vec<Rc<Specifier>>> {
+fn specifiers_of_others_by_name(dep: &DependencyCore, ctx: &Context) -> HashMap<Name, Vec<Rc<Specifier>>> {
+  let odd = odd_aliases(dep, ctx);
   dep
-    .peers(arena)
+    .peers(&ctx.instances)
+    .filter(|i| !odd.iter().any(|alias| alias.id == i.id))
     .filter(|i| !i.is_catalog_instance())
     .filter(|i| !i.descriptor.specifier.is_catalog())
     .map(|i| (i.descriptor.name.clone(), Rc::clone(&i.descriptor.specifier)))

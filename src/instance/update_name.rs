@@ -19,6 +19,16 @@ impl Instance {
       && !filters.is_some_and(GroupSelector::has_dependency_filters)
   }
 
+  /// Is it an alias of a package which is not the one its dependency is looked
+  /// up as? The versions found are of another package, so are not offered to
+  /// it. An `npm:@jsr/` alias is looked up by the name it gives.
+  pub fn is_alias_of_another_package(&self) -> bool {
+    matches!(
+      &*self.descriptor.specifier,
+      Specifier::Alias(alias) if !alias.name.starts_with("@jsr/") && *alias.name != *self.descriptor.name
+    )
+  }
+
   /// The package to look up in the registry, which for an alias is the aliased package
   pub fn get_update_url(&self) -> Option<UpdateName> {
     if !self.is_local_instance && !matches!(self.preferred_update_policy, Some(UpdatePolicy::Skip)) {
@@ -29,7 +39,7 @@ impl Instance {
         Specifier::Alias(alias) => {
           let aliased_name = &alias.name;
           if !aliased_name.is_empty() {
-            if aliased_name.starts_with("@jsr/") || **aliased_name == **actual_name {
+            if !self.is_alias_of_another_package() {
               Some(UpdateName {
                 internal_name: internal_name.to_string(),
                 package_name: aliased_name.clone(),

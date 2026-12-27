@@ -1,0 +1,51 @@
+---
+title: AliasPackageMismatch
+status: unfixable
+description: An alias installs a different package from others listed under the same name
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a version group where Syncpack chooses the version
+- ✓ Instance uses an `npm:` or `workspace:` alias which names a different package from the name it is listed under
+- ✘ Another instance listed under that name installs something else, such as the package of that name or a git URL with a version
+- ? Their versions cannot be compared, so we have to ask what you meant
+
+```json
+{ "dependencies": { "foo": "1.0.0" } }
+```
+
+```json
+{ "dependencies": { "foo": "npm:bar@2.0.0" } }
+```
+
+The other instances of the dependency are compared without it. `update` does not offer it new versions.
+
+This applies in these groups:
+
+| Version group | When |
+| --- | --- |
+| [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) and [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) | No `catalog:` reference decides the dependency |
+| [Same Range](VERSION_GROUP_SAME_RANGE) and [Same Minor](VERSION_GROUP_SAME_MINOR) | Always |
+| [Catalog](VERSION_GROUP_CATALOG) | No catalog defines the dependency and `fix` will not add it to one |
+| [Snapped To](VERSION_GROUP_SNAPPED_TO) | The group holds the version of a package in your monorepo |
+
+A [Pinned](VERSION_GROUP_PINNED) group, a snap target or a catalog which defines the dependency still replaces an alias, because you named the version.
+
+## Keeping the alias
+
+If the alias is deliberate, such as an override which replaces a package, give aliases their own version group:
+
+```json
+{
+  "versionGroups": [{ "dependencies": ["foo"], "specifierTypes": ["alias"] }]
+}
+```
+
+Or put the dependency in an [ignored](VERSION_GROUP_IGNORED) version group.
+
+## Severity
+
+<SeverityUnfixable />

@@ -123,13 +123,13 @@ impl DependencyCore {
 
   /// The instances whose versions are kept the same as each other's: all
   /// but the overrides which are exempt, see `OverrideExemption`, and those
-  /// whose local package is missing.
+  /// which are left out of comparisons.
   pub fn peers<'a>(&'a self, arena: &'a [Instance]) -> impl Iterator<Item = &'a Instance> {
     self
       .instances
       .iter()
       .map(move |idx| &arena[idx.0])
-      .filter(|instance| instance.descriptor.override_exemption.is_none() && !instance.is_missing_its_local_package())
+      .filter(|instance| instance.descriptor.override_exemption.is_none() && !instance.is_left_out_of_comparisons())
   }
 
   /// `peers`, each named in the debug log `level` steps in as it is reached.
@@ -141,7 +141,7 @@ impl DependencyCore {
         debug!("{}it is an override exempt from version groups ({exemption:?})", indent(level + 1));
         mark_unless_its_range_mismatches(instance, exemption.status(), level + 2);
       }
-      instance.descriptor.override_exemption.is_none() && !instance.is_missing_its_local_package()
+      instance.descriptor.override_exemption.is_none() && !instance.is_left_out_of_comparisons()
     })
   }
 

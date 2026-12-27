@@ -173,9 +173,11 @@ fn specifier(random: &mut Random) -> String {
   let version = version(random);
   let (major, minor) = (1 + random.below(2), random.below(3));
   let range = random.pick(&["^", "~", ">=", ">", "<=", "<", "="]);
-  match random.below(26) {
+  match random.below(28) {
     24 => "link:../foo".to_string(),
     25 => "link:../bar".to_string(),
+    26 => format!("npm:bar@{version}"),
+    27 => format!("npm:bar@^{version}"),
     0 => "alpha".to_string(),
     1 => "beta".to_string(),
     2 => "*".to_string(),

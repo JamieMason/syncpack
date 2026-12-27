@@ -318,6 +318,10 @@ pub enum UnfixableInstance {
   /// - ✘ Instance uses `workspace:` for a package which is not developed in this monorepo
   /// - ? It cannot be installed, so we have to ask what was meant
   DependsOnMissingLocalPackage,
+  /// - ✓ Instance is in a version group where syncpack chooses the version
+  /// - ✘ Instance's alias installs a different package from others of its name
+  /// - ? Their versions cannot be compared, so we have to ask what was meant
+  AliasPackageMismatch,
   /// - ✘ Instance mismatches others in its group
   /// - ✘ One or more Instances are not simple semver
   /// - ? We can't know what's right or what isn't

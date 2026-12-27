@@ -28,6 +28,7 @@ Update dependencies in your monorepo to newer versions from the registries your 
 
 `update` makes no registry request for:
 
+- An `npm:` alias of a different package from its name, such as `"foo": "npm:bar@1.0.0"`, so another package's versions are never written onto it. `@jsr` aliases are updated.
 - A dependency named like a package in your monorepo, even when it is a third-party package which shares that name. A [dependency group](CONFIG_DEPENDENCY_GROUPS) alias is skipped when any package it groups is local. Packages excluded by [`--source`](COMMAND_UPDATE#--source-) are not loaded, so they are not known to be local. The root package.json is always loaded.
 - A dependency whose every instance is matched by an [ignored](UPDATE_GROUP_IGNORED) update group. It is still looked up when only some of its instances are ignored.
 

@@ -31,7 +31,9 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
         Some(UpdatePolicy::Skip) => None,
         None => Some(ctx.config.cli.target),
       };
-      let target = effective_target.and_then(|t| sorted_desc.as_deref().and_then(|s| pick_outdated_target(instance, s, t)));
+      let target = effective_target
+        .filter(|_| !instance.is_alias_of_another_package())
+        .and_then(|t| sorted_desc.as_deref().and_then(|s| pick_outdated_target(instance, s, t)));
 
       if let Some(target) = target {
         debug!("{L3}an eligible registry update applies; mark as DiffersToNpmRegistry ({target:?})");

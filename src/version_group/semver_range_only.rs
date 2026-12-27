@@ -37,7 +37,10 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
 
 fn visit_instance(instance: &Instance, ctx: &Context, is_updating: bool, sorted_desc: Option<&[Rc<Specifier>]>) {
   debug!("{L2}visit instance '{}' ({:?})", instance.id, instance.descriptor.specifier);
-  let can_update = is_updating && !instance.is_local_instance && !instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref());
+  let can_update = is_updating
+    && !instance.is_local_instance
+    && !instance.is_alias_of_another_package()
+    && !instance.is_left_out_of_updates(ctx.config.cli.filters.as_ref());
   if can_update && marked_by_update_policy(instance, ctx, sorted_desc) {
     return;
   }

@@ -100,6 +100,7 @@ export function linkAliases() {
     SEMVER_GROUP_IGNORED: '/semver-groups/ignored/',
     SEMVER_GROUP_WITH_RANGE: '/semver-groups/with-range/',
 
+    STATUS_ALIAS_PACKAGE_MISMATCH: '/status/alias-package-mismatch/',
     STATUS_BUGS_PROPERTY_IS_NOT_FORMATTED: '/status/bugs-property-is-not-formatted/',
     STATUS_CANNOT_INFER_CATALOG_FILE: '/status/cannot-infer-catalog-file/',
     STATUS_DEPENDS_ON_INVALID_LOCAL_PACKAGE: '/status/depends-on-invalid-local-package/',

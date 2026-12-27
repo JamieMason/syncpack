@@ -1,6 +1,8 @@
 use {
   super::{
-    Dependencies, DependencyCore, L1, L2, L5, L6, L7, Rule, local_package,
+    Dependencies, DependencyCore, L1, L2, L5, L6, L7, Rule,
+    alias_package_mismatch::package_it_installs,
+    local_package,
     preferred_range::{
       Wanted, allows_any_version_of_another_package, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_to_be_moved,
       mark_unless_its_range_mismatches,
@@ -101,7 +103,8 @@ pub(super) fn followers_on_their_version<'a>(targets: &[&'a Instance], ctx: &'a 
     .into_iter()
     .filter(|follower| {
       let version = &follower.instance.descriptor.specifier;
-      version.has_same_version_number_as(&follower.target.descriptor.specifier)
+      package_it_installs(follower.instance) == package_it_installs(follower.target)
+        && version.has_same_version_number_as(&follower.target.descriptor.specifier)
     })
     .map(|follower| follower.instance)
     .collect()

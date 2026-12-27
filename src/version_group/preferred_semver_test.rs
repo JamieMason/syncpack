@@ -642,17 +642,22 @@ mod local {
     assert_eq!(expected_of_a_dependant("<", "~1.0").await, "~1.0");
   }
 
+  /// A dependency group can hold a local package and one which is not, whose
+  /// alias installs something else than its own name.
   #[tokio::test]
-  async fn a_star_semver_group_writes_off_an_alias_of_the_local_package_at_once() {
+  async fn a_star_semver_group_writes_off_an_alias_in_a_dependency_group_with_a_local_package_at_once() {
     let ctx = TestBuilder::new()
       .with_packages(vec![
         json!({"name": "foo", "version": "2.0.0"}),
-        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "npm:bar@2.0.0"}}),
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"qux": "npm:bar@2.0.0"}}),
       ])
-      .with_semver_group(json!({"packages": ["package-a"], "range": "*"}))
+      .with_config(json!({
+        "dependencyGroups": [{"aliasName": "stack", "dependencies": ["foo", "qux"]}],
+        "semverGroups": [{"packages": ["package-a"], "range": "*"}],
+      }))
       .run()
       .await;
-    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    let instance = ctx.instances.iter().find(|i| i.id == "qux in /dependencies of package-a").unwrap();
     assert_eq!(instance.state.borrow().get_name(), "DiffersToLocal");
     assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "*");
   }
@@ -1809,22 +1814,6 @@ mod highest_or_lowest {
         "MismatchConflictsWithHighestOrLowestSemver"
       );
     }
-  }
-
-  #[tokio::test]
-  async fn a_star_semver_group_writes_off_an_alias_of_the_lowest_version_at_once() {
-    let ctx = TestBuilder::new()
-      .with_packages(vec![
-        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "npm:bar@1.0.0"}}),
-        json!({"name": "package-b", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
-      ])
-      .with_semver_group(json!({"packages": ["package-a"], "range": "*"}))
-      .with_version_group(json!({"dependencies": ["foo"], "preferVersion": "lowestSemver"}))
-      .run()
-      .await;
-    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
-    assert_eq!(instance.state.borrow().get_name(), "DiffersToHighestOrLowestSemver");
-    assert_eq!(instance.expected_specifier.borrow().as_ref().unwrap().get_raw(), "*");
   }
 
   #[tokio::test]

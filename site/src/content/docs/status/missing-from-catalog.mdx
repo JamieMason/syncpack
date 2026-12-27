@@ -29,6 +29,8 @@ In a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_G
 
 The specifier added is the one every other instance shares, or else the highest semver, or the lowest in a Lowest Semver group. The catalog is created if it is a named catalog which does not exist yet.
 
+An `npm:` alias which installs a different package from the others has no say in the specifier which is added. It is still pointed at the catalog, as the catalog decides what the dependency installs.
+
 The specifier is chosen per package. When a [`dependencyGroups`](CONFIG_DEPENDENCY_GROUPS) alias covers several packages, such as `react` and `react-dom`, the alias decides which catalog they use and each package is added with its own version.
 
 ## Severity

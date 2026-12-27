@@ -35,7 +35,7 @@ fn depends_on_a_missing_package(instance: &Instance, ctx: &Context) -> bool {
 
 /// The package its `workspace:` specifier asks for: the one it names, as in
 /// `workspace:bar@*`, or else the dependency. A path names none.
-fn workspace_package_of(instance: &Instance) -> Option<&str> {
+pub(super) fn workspace_package_of(instance: &Instance) -> Option<&str> {
   let Specifier::WorkspaceProtocol(workspace) = &*instance.descriptor.specifier else {
     return None;
   };
