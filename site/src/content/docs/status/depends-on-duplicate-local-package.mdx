@@ -1,0 +1,19 @@
+---
+title: DependsOnDuplicateLocalPackage
+status: unfixable
+description: Two packages in this monorepo share the name of this dependency
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER), [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Same Range](VERSION_GROUP_SAME_RANGE), [Same Minor](VERSION_GROUP_SAME_MINOR) or [Snapped To](VERSION_GROUP_SNAPPED_TO) version group
+- ✘ Two `package.json` files syncpack reads have the name it depends on
+- ? There is no one local version to follow
+
+Rename one of the two packages.
+
+## Severity
+
+<SeverityUnfixable />

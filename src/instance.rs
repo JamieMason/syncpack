@@ -181,7 +181,12 @@ impl Instance {
       *self.state.borrow(),
       InstanceState::Invalid(InvalidInstance::Unfixable(UnfixableInstance::AliasPackageMismatch))
     );
-    self.is_missing_its_local_package() || is_a_mismatched_alias
+    let is_of_a_duplicated_name = matches!(
+      *self.state.borrow(),
+      InstanceState::Suspect(SuspectInstance::DuplicateLocalPackage)
+        | InstanceState::Invalid(InvalidInstance::Unfixable(UnfixableInstance::DependsOnDuplicateLocalPackage))
+    );
+    self.is_missing_its_local_package() || is_a_mismatched_alias || is_of_a_duplicated_name
   }
 
   /// Index into `Sources::all` for the file this instance reads from.

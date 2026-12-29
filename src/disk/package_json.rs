@@ -104,13 +104,16 @@ pub(super) fn normalise_newlines(text: &str, newline: &str) -> String {
   }
 }
 
+/// What a package.json with no name is called.
+pub const NAME_IS_MISSING: &str = "NAME_IS_MISSING";
+
 /// Read the package's `name` property, falling back to `"NAME_IS_MISSING"`.
 pub fn package_name(file: &File<JsonValue>) -> &str {
   file
     .contents
     .pointer("/name")
     .and_then(|name| name.as_str())
-    .unwrap_or("NAME_IS_MISSING")
+    .unwrap_or(NAME_IS_MISSING)
 }
 
 /// Does a property exist at the given JSON pointer?

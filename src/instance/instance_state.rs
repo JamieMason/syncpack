@@ -323,6 +323,11 @@ pub enum UnfixableInstance {
   /// - ✘ Instance uses `workspace:` for a package which is not developed in this monorepo
   /// - ? It cannot be installed, so we have to ask what was meant
   DependsOnMissingLocalPackage,
+  /// - ✓ Instance is in a version group where the local package's version
+  ///   decides
+  /// - ✘ Two packages in this monorepo share the name it depends on
+  /// - ? There is no one local version to follow
+  DependsOnDuplicateLocalPackage,
   /// - ✓ Instance is in a version group where syncpack chooses the version
   /// - ✘ Instance's alias installs a different package from others of its name
   /// - ? Their versions cannot be compared, so we have to ask what was meant
@@ -437,6 +442,9 @@ pub enum SuspectInstance {
   /// - ! Local Instance has no version property
   /// - ! Not an error on its own unless an instance of it mismatches
   InvalidLocalVersion,
+  /// - ✓ Instance is the version of a package developed in this monorepo
+  /// - ✘ Another package in this monorepo has the same name
+  DuplicateLocalPackage,
   /// - ✓ Instance is in a snapped to version group
   /// - ✘ An instance of the same dependency was not found in any of the snapped to packages
   /// - ! This is a misconfiguration resulting in this instance being orphaned

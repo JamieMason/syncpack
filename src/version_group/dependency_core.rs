@@ -83,12 +83,15 @@ impl DependencyCore {
     self
   }
 
+  /// The version of the local package of this name. None when two share the
+  /// name, as neither is the one to follow.
   pub fn get_local_specifier(&self, arena: &[Instance]) -> Option<Rc<Specifier>> {
     self
       .local_instance
       .borrow()
-      .as_ref()
-      .map(|idx| Rc::clone(&arena[idx.0].descriptor.specifier))
+      .map(|idx| &arena[idx.0])
+      .filter(|instance| !instance.is_left_out_of_comparisons())
+      .map(|instance| Rc::clone(&instance.descriptor.specifier))
   }
 
   pub fn internal_name_is_supported(&self) -> bool {

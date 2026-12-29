@@ -45,6 +45,7 @@ mod catalog_test;
 mod consumers;
 mod dependencies_by_position;
 mod dependency_core;
+mod duplicate_local_package;
 mod ignored;
 mod local_package;
 mod minor_target;
@@ -197,6 +198,11 @@ impl VersionGroup {
       missing_local_package::mark(dependencies, ctx);
     }
     alias_package_mismatch::mark(dependencies, &self.rule, ctx);
+    // An alias of another package depends on neither of two packages so named,
+    // so is told apart first.
+    if self.rule.compares_versions() {
+      duplicate_local_package::mark(dependencies, ctx);
+    }
     match &self.rule {
       Rule::Banned => banned::visit(dependencies, ctx),
       Rule::Catalog => catalog::visit(dependencies, ctx),
