@@ -399,7 +399,12 @@ pub async fn faults_after_fix(samples: &[Sample], project: &Project) -> Vec<Stri
   after
     .instances
     .iter()
-    .filter(|instance| !instance.state.borrow().is_valid() && !cannot_be_mended.contains(&&instance.id))
+    .filter(|instance| {
+      let state = instance.state.borrow();
+      // One which could not be mended must not have become something a second
+      // `fix` would write.
+      !state.is_valid() && (is_fixable(&state) || !cannot_be_mended.contains(&&instance.id))
+    })
     .map(|instance| {
       let status = instance.state.borrow().get_name();
       format!("{status} {} in {}", instance.descriptor.specifier.get_raw(), instance.id)
