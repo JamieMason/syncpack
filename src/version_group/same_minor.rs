@@ -161,7 +161,9 @@ fn shares_minor(specifier: &Specifier, target: &Specifier) -> bool {
 fn at_version_of(specifier: &Specifier, target: &Specifier) -> Option<Rc<Specifier>> {
   let version = target.get_node_version()?;
   if version.patch == HUGE {
-    specifier.with_written_version(&format!("{}.{}", version.major, version.minor))
+    // A git URL is only read back as a version with all three numbers
+    let patch = if matches!(specifier, Specifier::Git(_)) { ".0" } else { "" };
+    specifier.with_written_version(&format!("{}.{}{patch}", version.major, version.minor))
   } else if specifier.names_no_minor() {
     specifier.with_written_version(&version.to_string())
   } else {

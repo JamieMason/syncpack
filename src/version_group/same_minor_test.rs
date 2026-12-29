@@ -2413,7 +2413,12 @@ mod severity {
 /// What `foo` is left as beside `1.1` or `1.1.0`, once fixed and settled.
 #[tokio::test]
 async fn a_git_url_is_moved_to_a_minor_it_can_be_read_back_at() {
-  for (written, other, expected) in [("github:a/foo#semver:~1.0.0", "1.1.0", "github:a/foo#semver:~1.1.0")] {
+  for (written, other, expected) in [
+    ("github:a/foo#semver:~1.0.0", "1.1.0", "github:a/foo#semver:~1.1.0"),
+    ("github:a/foo#semver:~1.0.0", "1.1", "github:a/foo#semver:~1.1.0"),
+    ("github:a/foo#semver:1.0.0", "1.1", "github:a/foo#semver:1.1.0"),
+    ("github:a/foo#v1.0.0", "1.1", "1.1"),
+  ] {
     let new = || {
       TestBuilder::new()
         .with_packages(vec![
