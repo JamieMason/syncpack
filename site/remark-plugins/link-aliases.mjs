@@ -106,6 +106,7 @@ export function linkAliases() {
     STATUS_DEPENDS_ON_INVALID_LOCAL_PACKAGE: '/status/depends-on-invalid-local-package/',
     STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION: '/status/depends-on-missing-catalog-definition/',
     STATUS_DEPENDS_ON_MISSING_LOCAL_PACKAGE: '/status/depends-on-missing-local-package/',
+    STATUS_DEPENDS_ON_AMBIGUOUS_SNAP_TARGET: '/status/depends-on-ambiguous-snap-target/',
     STATUS_DEPENDS_ON_MISSING_SNAP_TARGET: '/status/depends-on-missing-snap-target/',
     STATUS_DIFFERS_TO_CATALOG: '/status/differs-to-catalog/',
     STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE: '/status/differs-to-catalog-and-catalogs-disagree/',

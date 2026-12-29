@@ -1,7 +1,7 @@
 //! Choosing among the versions of a dependency which the registry has.
 
 use {
-  super::preferred_range::excludes_its_own_version,
+  super::{preferred_range::excludes_its_own_version, snapped_to::Follower},
   crate::{
     instance::Instance,
     rcfile::update_group::UpdatePolicy,
@@ -71,10 +71,19 @@ fn range_to_update_with(instance: &Instance) -> Option<SemverRange> {
 }
 
 /// Can every one of `followers` go to `version` too, and be on the same
-/// version as `moved`, which is what they follow is written as there?
-pub(super) fn can_all_follow(followers: &[&Instance], version: &Rc<Specifier>, moved: &Specifier, cli_target: UpdateTarget) -> bool {
+/// version as what it snaps to is written as there? That is `outcomes`, beside
+/// each of `targets`.
+pub(super) fn can_all_follow(
+  followers: &[Follower],
+  version: &Rc<Specifier>,
+  targets: &[&Instance],
+  outcomes: &[Rc<Specifier>],
+  cli_target: UpdateTarget,
+) -> bool {
   followers.iter().all(|follower| {
-    can_be_on(follower, version, cli_target)
-      && written_on(follower, version).is_some_and(|written| written.has_same_version_number_as(moved))
+    follower.outcome(targets, outcomes).is_some_and(|moved| {
+      can_be_on(follower.instance(), version, cli_target)
+        && written_on(follower.instance(), version).is_some_and(|written| written.has_same_version_number_as(moved))
+    })
   })
 }

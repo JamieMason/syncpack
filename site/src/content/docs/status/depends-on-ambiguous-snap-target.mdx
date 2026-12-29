@@ -1,0 +1,21 @@
+---
+title: DependsOnAmbiguousSnapTarget
+status: suspect
+description: The snapped to package lists different versions and Syncpack cannot tell which is meant
+---
+
+import SeveritySuspect from "@partials/severity/suspect-default.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Snapped To](VERSION_GROUP_SNAPPED_TO) version group
+- ✓ The dependency is not a package developed in this monorepo
+- ! An instance snaps to the snapped to package's entry of its own name and dependency type, where it has one
+- ✘ The entries it could snap to have different versions
+- ! Syncpack cannot tell which of them is meant
+
+To resolve it, make those entries of the snapped to package agree, or give it one entry of this instance's dependency type.
+
+## Severity
+
+<SeveritySuspect />

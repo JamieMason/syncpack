@@ -9,7 +9,8 @@ use {
       its_specifier_with_preferred_range, mark_by_preferred_range, mark_to_be_moved, mark_unless_its_range_mismatches,
     },
     registry_updates::{can_all_follow, can_be_on, written_on},
-    snapped_to, sort_updates_desc,
+    snapped_to::{self, Follower},
+    sort_updates_desc,
   },
   crate::{
     catalog_name::CatalogName,
@@ -367,7 +368,7 @@ fn offer_what_all_can_take(instances: &[&Instance], ctx: &Context, highest_first
 fn all_on(
   version: &Rc<Specifier>,
   instances: &[&Instance],
-  followers: &[&Instance],
+  followers: &[Follower],
   cli_target: UpdateTarget,
 ) -> Option<Vec<Rc<Specifier>>> {
   if !instances.iter().all(|instance| can_be_on(instance, version, cli_target)) {
@@ -377,7 +378,7 @@ fn all_on(
     .iter()
     .map(|instance| written_on(instance, version))
     .collect::<Option<_>>()?;
-  can_all_follow(followers, version, &outcomes[0], cli_target).then_some(outcomes)
+  can_all_follow(followers, version, instances, &outcomes, cli_target).then_some(outcomes)
 }
 
 fn visit_preferred_semver(

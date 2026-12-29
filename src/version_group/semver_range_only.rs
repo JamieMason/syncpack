@@ -67,7 +67,8 @@ fn marked_by_update_policy(instance: &Instance, ctx: &Context, sorted_desc: Opti
   // The highest it can take along with all which snap to it.
   let offered = sorted_desc.into_iter().flatten().find_map(|version| {
     highest_eligible_for(std::slice::from_ref(version), actual_specifier, &effective)?;
-    written_on(instance, version).filter(|moved| can_all_follow(&followers, version, moved, ctx.config.cli.target))
+    written_on(instance, version)
+      .filter(|moved| can_all_follow(&followers, version, &[instance], std::slice::from_ref(moved), ctx.config.cli.target))
   });
   let Some(offered) = offered else {
     return false;

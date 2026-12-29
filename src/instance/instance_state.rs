@@ -436,6 +436,11 @@ pub enum SuspectInstance {
   /// - ✘ An instance of the same dependency was not found in any of the snapped to packages
   /// - ! This is a misconfiguration resulting in this instance being orphaned
   DependsOnMissingSnapTarget,
+  /// - ✓ Instance is in a snapped to version group
+  /// - ✘ The entries of the snapped to package which could be meant for it,
+  ///   narrowed by name and then dependency type, have different versions
+  /// - ! Syncpack cannot tell which of them is meant
+  DependsOnAmbiguousSnapTarget,
   /// - ✓ Instance uses the catalog: protocol (bare `catalog:` or `catalog:name`)
   /// - ✓ Instance is in a catalog version group, OR in a highest/lowest semver group
   /// - ✘ The referenced catalog does not exist OR the dep name is not defined in it

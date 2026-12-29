@@ -398,6 +398,7 @@ export type StatusCode =
   | 'DiffersToCatalogAndCatalogsDisagree'
   | 'MissingFromCatalogAndNonSemverMismatch'
   | 'CannotInferCatalogFile'
+  | 'DependsOnAmbiguousSnapTarget'
   | 'DependsOnMissingSnapTarget'
   | 'DependsOnMissingCatalogDefinition'
   | 'RefuseToCatalogLocal'

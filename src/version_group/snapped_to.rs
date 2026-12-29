@@ -32,21 +32,46 @@ const THE_TARGET_VERSION: Wanted = Wanted {
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithSnapTarget,
 };
 
-/// The instance to snap to: the first one of the dependency in the earliest
-/// package of `snap_to` which has one. Later packages are fallbacks for
-/// earlier ones.
-fn get_target<'a>(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &'a [Instance]) -> Option<&'a Instance> {
+/// The entries of the earliest package of `snap_to` which lists the
+/// dependency. Later packages are fallbacks for earlier ones.
+fn get_target_entries<'a>(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &'a [Instance]) -> Vec<&'a Instance> {
   let is_candidate = |instance: &&Instance| {
     *instance.descriptor.internal_name == *dep.internal_name
       && instance.descriptor.override_exemption.is_none()
       && !instance.is_missing_its_local_package()
       && !instance.will_be_removed()
   };
-  let first_in_package = |snapped_to_idx: &SourceIdx| {
-    let mut candidates = all_instances.iter().filter(is_candidate);
-    candidates.find(|instance| instance.source_idx() == *snapped_to_idx)
+  let entries_in_package = |snapped_to_idx: &SourceIdx| {
+    let in_package = |instance: &&Instance| instance.source_idx() == *snapped_to_idx;
+    all_instances.iter().filter(is_candidate).filter(in_package).collect::<Vec<_>>()
   };
-  snap_to.iter().find_map(first_in_package)
+  snap_to
+    .iter()
+    .map(entries_in_package)
+    .find(|entries| !entries.is_empty())
+    .unwrap_or_default()
+}
+
+/// The entries of the target which could be meant for this follower. Its name
+/// narrows them, which tells the members of a dependency group apart, and then
+/// its dependency type. Either is passed over when no entry has it.
+fn entries_for<'a>(follower: &Instance, entries: &[&'a Instance]) -> Vec<&'a Instance> {
+  let of_its_name = narrowed(entries.to_vec(), |entry| entry.descriptor.name == follower.descriptor.name);
+  narrowed(of_its_name, |entry| {
+    entry.descriptor.dependency_type.name == follower.descriptor.dependency_type.name
+  })
+}
+
+/// Those which match, or else all of them.
+fn narrowed(entries: Vec<&Instance>, matches: impl Fn(&Instance) -> bool) -> Vec<&Instance> {
+  let matching: Vec<&Instance> = entries.iter().copied().filter(|entry| matches(entry)).collect();
+  if matching.is_empty() { entries } else { matching }
+}
+
+fn are_all_alike(specifiers: impl Iterator<Item = Rc<Specifier>>) -> bool {
+  let mut written = specifiers.map(|specifier| specifier.get_raw().to_string());
+  let first = written.next();
+  written.all(|other| Some(other) == first)
 }
 
 /// What the target is to be snapped to: its specifier, or the one `fix` or
@@ -60,21 +85,71 @@ fn specifier_of_target(target: &Instance) -> Rc<Specifier> {
     .map_or_else(|| Rc::clone(&target.descriptor.specifier), Rc::clone)
 }
 
-/// An instance of a `snapTo` group, and which of the instances asked about it
-/// snaps to.
-struct Follower<'a> {
-  idx: InstanceIdx,
-  instance: &'a Instance,
-  target: &'a Instance,
+/// The version this instance is judged against, when the entries which could
+/// be meant for it all ask for one. An entry of the target is judged by what it
+/// says now, not by what it will say.
+fn version_to_snap_to(instance: &Instance, entries: &[&Instance]) -> Option<Rc<Specifier>> {
+  let meant = entries_for(instance, entries);
+  if !are_all_alike(meant.iter().map(|entry| specifier_of_target(entry))) {
+    return None;
+  }
+  let is_one_of_them = meant.iter().any(|entry| std::ptr::eq(*entry, instance));
+  if is_one_of_them {
+    Some(Rc::clone(&instance.descriptor.specifier))
+  } else {
+    meant.first().map(|entry| specifier_of_target(entry))
+  }
 }
 
-/// The instances of every `snapTo` group which snap to one of `targets`, all
-/// of which are instances of one dependency.
+/// An instance of a `snapTo` group, and the entries of its target which could
+/// be meant for it, at least one of which was asked about.
+pub(super) struct Follower<'a> {
+  idx: InstanceIdx,
+  instance: &'a Instance,
+  meant: Vec<&'a Instance>,
+}
+
+impl Follower<'_> {
+  /// What `update` would write here, when it writes each of `outcomes` to the
+  /// one of `targets` beside it. None unless every entry which could be meant
+  /// for this instance would be left asking for the same.
+  pub(super) fn outcome<'o>(&self, targets: &[&Instance], outcomes: &'o [Rc<Specifier>]) -> Option<&'o Rc<Specifier>> {
+    let written_to = |entry: &&Instance| {
+      let place = targets.iter().position(|target| std::ptr::eq(*target, *entry));
+      place.map(|place| &outcomes[place])
+    };
+    let first = written_to(self.meant.first()?)?;
+    let is_given_the_same = |entry: &&Instance| written_to(entry).is_some_and(|written| written.get_raw() == first.get_raw());
+    self.meant.iter().all(is_given_the_same).then_some(first)
+  }
+
+  pub(super) fn instance(&self) -> &Instance {
+    self.instance
+  }
+
+  /// Is it on the version it snaps to now?
+  fn is_on_its_target_version(&self) -> bool {
+    let Some(entry) = self.meant.first() else {
+      return false;
+    };
+    are_all_alike(self.meant.iter().map(|entry| Rc::clone(&entry.descriptor.specifier)))
+      && package_it_installs(self.instance) == package_it_installs(entry)
+      && self
+        .instance
+        .descriptor
+        .specifier
+        .has_same_version_number_as(&entry.descriptor.specifier)
+  }
+}
+
+/// The instances of every `snapTo` group which could snap to one of `targets`,
+/// all of which are instances of one dependency.
 fn snapping_to<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<Follower<'a>> {
   let arena = &ctx.instances;
   let Some(dependency) = targets.first().map(|target| &target.descriptor.internal_name) else {
     return vec![];
   };
+  let is_asked_about = |entry: &&Instance| targets.iter().any(|target| std::ptr::eq(*target, *entry));
   let mut followers = vec![];
   for group in ctx.version_groups.iter() {
     let Rule::SnappedTo { snap_to } = group.rule() else {
@@ -83,31 +158,31 @@ fn snapping_to<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<Follower<'
     let Some(dep) = group.dependencies().get(&**dependency) else {
       continue;
     };
-    let is_asked_about = |found: &&Instance| targets.iter().any(|target| std::ptr::eq(*target, *found));
-    let target = get_target(snap_to, dep, arena).filter(is_asked_about);
     // A local package decides instead of the snap target.
-    let Some(target) = target.filter(|_| dep.get_local_specifier(arena).is_none()) else {
+    if dep.get_local_specifier(arena).is_some() {
       continue;
-    };
+    }
+    let entries = get_target_entries(snap_to, dep, arena);
     let others = dep
       .get_instances(arena)
-      .filter(|(_, instance)| !std::ptr::eq(*instance, target) && instance.descriptor.override_exemption.is_none());
-    followers.extend(others.map(|(idx, instance)| Follower { idx, instance, target }));
+      .filter(|(_, instance)| instance.descriptor.override_exemption.is_none());
+    for (idx, instance) in others {
+      let meant = entries_for(instance, &entries);
+      let is_one_of_them = meant.iter().any(|entry| std::ptr::eq(*entry, instance));
+      if !is_one_of_them && meant.iter().any(is_asked_about) {
+        followers.push(Follower { idx, instance, meant });
+      }
+    }
   }
   followers
 }
 
-/// Those which snap to one of `targets` and are on its version now, so would
-/// differ from it if `update` moved it without them.
-pub(super) fn followers_on_their_version<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<&'a Instance> {
+/// Those which could snap to one of `targets` and are on its version now, so
+/// would differ from it if `update` moved it without them.
+pub(super) fn followers_on_their_version<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<Follower<'a>> {
   snapping_to(targets, ctx)
     .into_iter()
-    .filter(|follower| {
-      let version = &follower.instance.descriptor.specifier;
-      package_it_installs(follower.instance) == package_it_installs(follower.target)
-        && version.has_same_version_number_as(&follower.target.descriptor.specifier)
-    })
-    .map(|follower| follower.instance)
+    .filter(Follower::is_on_its_target_version)
     .collect()
 }
 
@@ -143,24 +218,24 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
 }
 
 fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Instance]) {
-  match get_target(snap_to, dep, arena) {
-    Some(target) => {
-      let snapped_to_specifier = specifier_of_target(target);
-      debug!("{L2}a target version was found ({snapped_to_specifier:?})");
-      dep.set_expected_specifier(&snapped_to_specifier);
-      for instance in dep.visit_peers(arena, 3) {
-        // The target is judged by what it says now, not by what it will say.
-        if std::ptr::eq(instance, target) {
-          visit_instance(instance, &target.descriptor.specifier);
-        } else {
-          visit_instance(instance, &snapped_to_specifier);
-        }
-      }
+  let entries = get_target_entries(snap_to, dep, arena);
+  let Some(first_entry) = entries.first() else {
+    debug!("{L2}no target version was found");
+    for instance in dep.visit_peers(arena, 3) {
+      instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
     }
-    None => {
-      debug!("{L2}no target version was found");
-      for instance in dep.visit_peers(arena, 3) {
-        instance.mark_suspect(SuspectInstance::DependsOnMissingSnapTarget);
+    return;
+  };
+  dep.set_expected_specifier(&specifier_of_target(first_entry));
+  for instance in dep.visit_peers(arena, 3) {
+    match version_to_snap_to(instance, &entries) {
+      Some(snapped_to_specifier) => {
+        debug!("{L2}a target version was found ({snapped_to_specifier:?})");
+        visit_instance(instance, &snapped_to_specifier);
+      }
+      None => {
+        debug!("{L5}the target lists different versions which could each be meant");
+        instance.mark_suspect(SuspectInstance::DependsOnAmbiguousSnapTarget);
       }
     }
   }

@@ -18,6 +18,17 @@ Packages developed in your monorepo are the exception. Their own `version` outra
 
 This is useful when certain packages within your monorepo are the source of truth for dependency versions. For example, if your main application package has been carefully tested with specific versions, you want all other packages to follow those same versions to ensure consistency and reduce the variables in your system.
 
+## When the target lists a dependency more than once
+
+A `snapTo` package can list one dependency under several dependency types, at different versions.
+
+- With a [dependency group](CONFIG_DEPENDENCY_GROUPS), an instance takes the entry of its own name first.
+- An instance takes the version listed under its own dependency type: `peerDependencies` follow `peerDependencies`.
+- If the package has no entry of that type, the instance takes the version all its entries agree on. This includes `peerDependencies`.
+- If the entries it could take differ, the instance is reported as [DependsOnAmbiguousSnapTarget](STATUS_DEPENDS_ON_AMBIGUOUS_SNAP_TARGET).
+
+To leave `peerDependencies` out, set `dependencyTypes` on the group.
+
 ## Configuration
 
 ### snapTo <Badge text="Required" variant="danger" />
@@ -103,6 +114,7 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 
 - [InvalidLocalVersion](STATUS_INVALID_LOCAL_VERSION)
 - [DependsOnMissingSnapTarget](STATUS_DEPENDS_ON_MISSING_SNAP_TARGET)
+- [DependsOnAmbiguousSnapTarget](STATUS_DEPENDS_ON_AMBIGUOUS_SNAP_TARGET)
 
 ### Unfixable
 

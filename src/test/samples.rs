@@ -255,7 +255,12 @@ pub fn samples_with_snap_targets(random: &mut Random) -> Vec<Sample> {
     };
     if random.one_in(3) && !places.contains(&place) {
       places.push(place);
-      (sample.snap_place, sample.preferred_range) = (Some(place), None);
+      sample.snap_place = Some(place);
+      // Known flaw: `*` in a semver group writes a `workspace:` target as
+      // `workspace:*`, which a follower in a range group never settles on.
+      if sample.raw.starts_with("workspace:") {
+        sample.preferred_range = None;
+      }
     }
   }
   made
@@ -290,6 +295,13 @@ pub fn samples_in_step(random: &mut Random, snapping: bool) -> Vec<Sample> {
       update_policy: made[0].update_policy.clone(),
       ..target(&version, 0, false)
     };
+    // The target can list it twice, when one of the two can be updated alone.
+    if random.one_in(2) {
+      made[1] = Sample {
+        update_policy: made[1].update_policy.clone(),
+        ..target(&version, 0, true)
+      };
+    }
   }
   made
 }
@@ -487,7 +499,8 @@ fn with_package_manager(builder: TestBuilder, samples: &[Sample], project: &Proj
   }
 }
 
-/// The semver group and update group of `sample`, which is in `package`.
+/// The semver group and update group of `sample`, which is in `package`. Each
+/// is for its dependency type alone, as a package can hold a second sample.
 fn in_its_groups(mut builder: TestBuilder, sample: &Sample, package: &str) -> TestBuilder {
   if let Some(policy) = &sample.update_policy {
     let policy = match policy {
@@ -496,12 +509,14 @@ fn in_its_groups(mut builder: TestBuilder, sample: &Sample, package: &str) -> Te
       UpdatePolicy::UpTo(UpdateTarget::Minor) => json!({"target": "minor"}),
       UpdatePolicy::UpTo(UpdateTarget::Patch) => json!({"target": "patch"}),
     };
-    let mut group = json!({"packages": [package], "dependencies": ["foo"]});
+    let mut group = json!({"packages": [package], "dependencies": ["foo"], "dependencyTypes": [sample.dependency_type()]});
     group.as_object_mut().unwrap().extend(policy.as_object().unwrap().clone());
     builder = builder.with_update_group(group);
   }
   if let Some(range) = &sample.preferred_range {
-    builder = builder.with_semver_group(json!({"packages": [package], "dependencies": ["foo"], "range": range.unwrap()}));
+    let group =
+      json!({"packages": [package], "dependencies": ["foo"], "dependencyTypes": [sample.dependency_type()], "range": range.unwrap()});
+    builder = builder.with_semver_group(group);
   }
   builder
 }

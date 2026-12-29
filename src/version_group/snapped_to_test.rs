@@ -1612,3 +1612,90 @@ async fn a_target_inside_its_own_group_is_followed_where_fix_will_put_it() {
     ]
   );
 }
+
+/// `follower` snaps to `leader`, and nothing else judges `leader`, so its
+/// entries stay as they are.
+fn following_a_leader_left_alone(leader: serde_json::Value, follower: serde_json::Value) -> impl Fn() -> TestBuilder {
+  move || {
+    TestBuilder::new()
+      .with_packages(vec![follower.clone(), leader.clone()])
+      .with_version_groups(vec![
+        json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}),
+        json!({"dependencies": ["foo"], "isIgnored": true}),
+      ])
+  }
+}
+
+#[tokio::test]
+async fn a_follower_takes_the_targets_entry_of_its_own_dependency_type() {
+  let leader = json!({"name": "leader", "version": "0.0.0",
+    "devDependencies": {"foo": "1.2.0"}, "peerDependencies": {"foo": "^1.0.0"}});
+  let follower = json!({"name": "follower", "version": "0.0.0",
+    "devDependencies": {"foo": "1.0.0"}, "peerDependencies": {"foo": "^0.9.0"}});
+  let [before, _] = before_and_after_fix(following_a_leader_left_alone(leader, follower)).await;
+  assert_eq!(
+    before[..2],
+    [
+      "follower 1.0.0 DiffersToSnapTarget 1.2.0",
+      "follower ^0.9.0 DiffersToSnapTarget ^1.0.0"
+    ]
+  );
+}
+
+#[tokio::test]
+async fn a_follower_of_a_type_the_target_lacks_takes_its_one_version() {
+  let leader = json!({"name": "leader", "version": "0.0.0", "devDependencies": {"foo": "18.2.0"}});
+  let follower = json!({"name": "follower", "version": "0.0.0", "peerDependencies": {"foo": "^18.0.0"}});
+  let [before, _] = before_and_after_fix(following_a_leader_left_alone(leader, follower)).await;
+  assert_eq!(before[0], "follower ^18.0.0 DiffersToSnapTarget 18.2.0");
+}
+
+#[tokio::test]
+async fn a_follower_is_not_told_which_of_two_versions_to_take() {
+  let leader = json!({"name": "leader", "version": "0.0.0",
+    "devDependencies": {"foo": "1.2.0"}, "peerDependencies": {"foo": "^1.0.0"}});
+  let follower = json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}});
+  let [before, after] = before_and_after_fix(following_a_leader_left_alone(leader, follower)).await;
+  assert_eq!(before[0], "follower 1.0.0 DependsOnAmbiguousSnapTarget 1.0.0");
+  assert_eq!(after[0], before[0]);
+}
+
+#[tokio::test]
+async fn update_does_not_move_one_of_two_entries_which_a_follower_takes_as_one() {
+  let new = || {
+    TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "leader", "version": "0.0.0",
+          "devDependencies": {"foo": "1.0.0"}, "peerDependencies": {"foo": "1.0.0"}}),
+      ])
+      .with_version_groups(vec![
+        json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}),
+        json!({"dependencies": ["foo"], "dependencyTypes": ["peer"], "isIgnored": true}),
+        json!({"dependencies": ["foo"], "preferVersion": "highestSemver"}),
+      ])
+  };
+  let after = update_then_lint(new, json!(["1.0.0", "2.0.0"])).await;
+  assert!(after.iter().all(|line| line.contains(" 1.0.0 ")), "{after:?}");
+}
+
+#[tokio::test]
+async fn a_member_of_a_dependency_group_follows_the_targets_entry_of_its_own_name() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "follower", "version": "0.0.0", "dependencies": {"@sdk/sqs": "3.0.0"}}),
+      json!({"name": "leader", "version": "0.0.0", "dependencies": {"@sdk/s3": "3.1.0", "@sdk/sqs": "3.2.0"}}),
+    ])
+    .with_config(json!({
+      "dependencyGroups": [{"aliasName": "sdk", "dependencies": ["@sdk/**"]}],
+      "versionGroups": [
+        {"dependencies": ["sdk"], "packages": ["follower"], "snapTo": ["leader"]},
+        {"dependencies": ["sdk"], "isIgnored": true},
+      ],
+    }))
+    .run()
+    .await;
+  let follower = ctx.instances.iter().find(|i| i.descriptor.specifier.get_raw() == "3.0.0").unwrap();
+  assert_eq!(follower.state.borrow().get_name(), "DiffersToSnapTarget");
+  assert_eq!(follower.expected_specifier.borrow().as_ref().unwrap().get_raw(), "3.2.0");
+}
