@@ -156,6 +156,17 @@ serve-coverage:
 test:
     cargo test -- --nocapture --color=always
 
+# Mutation testing of the version group rules, or of some of their files.
+# Needs cargo-mutants. A full run is slow: set MUTANTS_JOBS to use more cores.
+mutate-groups *files:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    files=({{ files }})
+    if [ ${#files[@]} -eq 0 ]; then
+      files=(src/version_group/{alias_package_mismatch,banned,catalog,catalog_defs,consumers,duplicate_local_package,ignored,local_package,minor_target,missing_local_package,pinned,plainest,preferred_range,preferred_semver,registry_updates,same_minor,same_range,semver_range_only,snapped_to}.rs)
+    fi
+    cargo mutants --jobs "${MUTANTS_JOBS:-4}" "${files[@]/#/--file=}" -- --bin syncpack version_group
+
 # Run test in watch mode
 watch pattern=no_pattern:
     tput rmam && cargo watch --clear --exec 'test -- --nocapture --color=always {{ pattern }}'
