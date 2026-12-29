@@ -264,7 +264,9 @@ pub enum FixableInstance {
     catalog_name: CatalogName,
     winning_specifier: Rc<Specifier>,
   },
-  /// - ✘ Instance mismatches the version of its locally-developed package
+  /// - ✘ Instance specifier is not the local version in the form its semver group and strict mode require
+  /// - ! Fix: replace the specifier with the local version, in the range of its semver group if it has one
+  /// - ! A range that would not satisfy the local version gives MatchConflictsWithLocal or MismatchConflictsWithLocal instead
   DiffersToLocal,
   /// - ✓ Instance is in a sameMinor version group
   /// - ✓ The dependency is a package developed in this monorepo
@@ -439,12 +441,12 @@ pub enum SemverGroupAndVersionConflict {
   /// - ? We can't know whether the incompatible range matters or not and have to ask
   MismatchConflictsWithSnapTarget,
   /// - ✓ Instance matches its semver group
-  /// - ✘ Range preferred by semver group will not satisfy the local instance
-  /// - ? We can't know whether the incompatible range matters or not and have to ask
+  /// - ✘ Range of its semver group, applied to the local version, would not satisfy the local version (such as `<` or `>`)
+  /// - ? Syncpack cannot follow both, so it asks and writes nothing
   MatchConflictsWithLocal,
   /// - ✘ Instance mismatches its semver group
-  /// - ✘ Range preferred by semver group will not satisfy the local instance
-  /// - ? We can't know whether the incompatible range matters or not and have to ask
+  /// - ✘ Range of its semver group, applied to the local version, would not satisfy the local version (such as `<` or `>`)
+  /// - ? Syncpack cannot follow both, so it asks and writes nothing
   MismatchConflictsWithLocal,
 }
 
