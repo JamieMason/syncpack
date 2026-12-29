@@ -99,3 +99,8 @@ impl YarnFlavour {
 pub fn pinned_yarn_version(package_json: &Value) -> Option<&str> {
   package_json.get("packageManager")?.as_str()?.strip_prefix("yarn@")
 }
+
+/// What follows `pnpm@` there, such as `11.26.0+sha512.…`.
+pub fn pinned_pnpm_version(package_json: &Value) -> Option<&str> {
+  package_json.get("packageManager")?.as_str()?.strip_prefix("pnpm@")
+}

@@ -331,6 +331,8 @@ pub struct Project {
   pub is_npm: bool,
   /// A pnpm project, even when it has no catalog and nothing refers to one.
   pub is_pnpm: bool,
+  /// Its pnpm cannot install `workspace:`, `file:` or `link:` from a catalog.
+  pub has_old_pnpm: bool,
   /// Must a `workspace:` specifier have the version of the local package?
   pub strict: bool,
   /// Is `foo` developed here, its own version outside the version group, when
@@ -498,8 +500,10 @@ fn with_package_manager(builder: TestBuilder, samples: &[Sample], project: &Proj
   } else if project.is_npm {
     builder.with_npm_package_manager()
   } else if uses_pnpm {
+    let release = if project.has_old_pnpm { "pnpm@10.0.0" } else { "pnpm@12.6.0" };
     builder
       .with_pnpm_package_manager()
+      .with_package_manager_field(release)
       .with_pnpm_catalogs(&catalogs_yaml(&project.catalogs))
   } else {
     builder

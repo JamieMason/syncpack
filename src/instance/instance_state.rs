@@ -383,6 +383,12 @@ pub enum UnfixableInstance {
   /// - ✘ Instance does not use the catalog: protocol
   /// - ? Syncpack cannot determine which catalog the dependency belongs to
   NotUsingCatalogAndCatalogUnknown,
+  /// - ✓ Project uses pnpm
+  /// - ✓ `fix` would write a `workspace:`, `file:` or `link:` specifier into a
+  ///   catalog
+  /// - ✘ The pnpm named by `packageManager` reads that protocol in a catalog
+  /// - ? pnpm would refuse to install, so nothing is changed
+  CatalogCannotHoldSpecifier,
   /// - ✓ Instance is in a highest/lowest semver group
   /// - ✓ The catalog: instances in the group reference two or more different catalogs
   /// - ✘ Instance does not use the catalog: protocol

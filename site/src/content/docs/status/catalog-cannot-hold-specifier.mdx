@@ -1,0 +1,43 @@
+---
+title: CatalogCannotHoldSpecifier
+status: unfixable
+description: A catalog would need a workspace, file or link specifier which your pnpm cannot install from it
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Project uses pnpm
+- ✓ `syncpack fix` would write a `workspace:`, `file:` or `link:` specifier into a catalog
+- ✘ The pnpm named by `packageManager` can install that from a catalog
+- ? pnpm would refuse to install, so nothing is changed
+
+pnpm reads these protocols in a catalog from the following releases:
+
+| Specifier | pnpm 11 | pnpm 12 and later |
+| --- | --- | --- |
+| `workspace:` | 11.26.0 | 12.2.0 |
+| `file:` and `link:` | Never | 12.6.0 |
+
+No release before 11 reads any of them.
+
+## When no release is named
+
+Without a `packageManager` field such as `"pnpm@12.6.0"` in the root `package.json`, Syncpack cannot tell which pnpm you use. It reports this status rather than write something pnpm might refuse.
+
+## Where it appears
+
+| Version group | When |
+| --- | --- |
+| [Catalog](VERSION_GROUP_CATALOG) | The dependency is not in the catalog yet, and this is what would be added |
+| [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) and [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) | The same, where other instances use a `catalog:` reference |
+| [Pinned](VERSION_GROUP_PINNED) and [Snapped To](VERSION_GROUP_SNAPPED_TO) | A catalog definition would be changed to the pin or the target's specifier |
+
+## How to resolve it
+
+Name a pnpm release which reads the specifier in `packageManager`, or keep the dependency out of the catalog.
+
+## Severity
+
+<SeverityUnfixable />

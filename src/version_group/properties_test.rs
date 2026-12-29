@@ -284,6 +284,11 @@ async fn catalog_holds_at_random() {
     let project = with_catalogs(policy(), &defining, &others);
     assert_holds_at_random(&project, Checks::All, samples_with_catalogs).await;
   }
+  let old_pnpm = Project {
+    has_old_pnpm: true,
+    ..policy()
+  };
+  assert_holds_at_random(&old_pnpm, Checks::All, samples_with_catalogs).await;
   let npm = Project { is_npm: true, ..policy() };
   assert_holds_at_random(&npm, Checks::All, samples_with_catalogs).await;
 }

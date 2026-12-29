@@ -1,7 +1,7 @@
 use {
   crate::{
     catalog_name::CatalogName,
-    catalog_strategy::{CatalogStrategy, pnpm_or_bun_catalog_name},
+    catalog_strategy::{CatalogStrategy, CatalogValues, pnpm_or_bun_catalog_name},
     disk::{Disk, PackageManager, parse_json_file, parse_yaml_file},
     errors::SyncpackError,
     instance::{InstanceState, ValidInstance::*},
@@ -14,6 +14,10 @@ use {
   },
   serde_json::json,
   std::path::PathBuf,
+};
+
+const PNPM: CatalogStrategy = CatalogStrategy::Pnpm {
+  values: CatalogValues::NoLocalProtocols,
 };
 
 /// Build an empty Disk with a synthetic cwd (`/test`) for catalog strategy unit tests.
@@ -684,7 +688,12 @@ fn of_maps_each_package_manager_to_its_strategy() {
     disk.package_manager = package_manager;
     CatalogStrategy::of(&disk)
   };
-  assert_eq!(of(Some(PackageManager::Pnpm)), CatalogStrategy::Pnpm);
+  assert_eq!(
+    of(Some(PackageManager::Pnpm)),
+    CatalogStrategy::Pnpm {
+      values: CatalogValues::NoLocalProtocols
+    }
+  );
   assert_eq!(of(Some(PackageManager::Bun)), CatalogStrategy::Bun);
   assert_eq!(of(Some(PackageManager::Npm)), CatalogStrategy::None);
   assert_eq!(
@@ -699,14 +708,14 @@ fn of_maps_each_package_manager_to_its_strategy() {
 
 #[test]
 fn only_pnpm_and_bun_can_create_a_default_catalog() {
-  assert!(CatalogStrategy::Pnpm.can_create_catalogs());
+  assert!(PNPM.can_create_catalogs());
   assert!(CatalogStrategy::Bun.can_create_catalogs());
   assert!(!CatalogStrategy::None.can_create_catalogs());
 }
 
 #[test]
 fn resolve_treats_a_bare_or_default_reference_as_the_default_catalog() {
-  for strategy in [CatalogStrategy::Pnpm, CatalogStrategy::Bun] {
+  for strategy in [PNPM, CatalogStrategy::Bun] {
     assert_eq!(strategy.resolve(None), CatalogName::Default);
     assert_eq!(strategy.resolve(Some("default")), CatalogName::Default);
   }

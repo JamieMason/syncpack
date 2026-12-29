@@ -15,14 +15,17 @@ mod bun;
 mod pnpm;
 mod yarn;
 
+pub use pnpm::CatalogValues;
+
 /// Where the project's package manager keeps its catalogs, and how they are
 /// read and written.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogStrategy {
   /// The package manager has no catalogs, could not be told, or there is no file to keep them in.
   None,
-  /// Catalogs live in pnpm-workspace.yaml.
-  Pnpm,
+  /// Catalogs live in pnpm-workspace.yaml, and what they can hold depends on
+  /// the project's pnpm.
+  Pnpm { values: CatalogValues },
   /// Catalogs live in the root package.json, at the top or under `/workspaces`.
   Bun,
   /// Catalogs live in the root `.yarnrc.yml`, which can only be given new
@@ -34,7 +37,9 @@ impl CatalogStrategy {
   /// A Bun project without a root package.json has nowhere to keep catalogs.
   pub fn of(disk: &Disk) -> Self {
     match disk.package_manager {
-      Some(PackageManager::Pnpm) => Self::Pnpm,
+      Some(PackageManager::Pnpm) => Self::Pnpm {
+        values: pnpm::catalog_values(disk),
+      },
       Some(PackageManager::Bun) if disk.package_json_root().is_some() => Self::Bun,
       Some(PackageManager::Yarn) => Self::Yarn {
         can_create_catalogs: yarn::supports_catalogs(disk),
@@ -48,7 +53,7 @@ impl CatalogStrategy {
     let start = Instant::now();
     match self {
       Self::None => Ok(vec![]),
-      Self::Pnpm => pnpm::dep_types(disk),
+      Self::Pnpm { .. } => pnpm::dep_types(disk),
       Self::Bun => bun::dep_types(disk),
       Self::Yarn { .. } => Ok(yarn::dep_types(disk)),
     }
@@ -59,13 +64,22 @@ impl CatalogStrategy {
   pub fn resolve(self, reference: Option<&str>) -> CatalogName {
     match self {
       Self::Yarn { .. } => yarn::resolve(reference),
-      Self::None | Self::Pnpm | Self::Bun => reference.map_or(CatalogName::Default, pnpm_or_bun_catalog_name),
+      Self::None | Self::Pnpm { .. } | Self::Bun => reference.map_or(CatalogName::Default, pnpm_or_bun_catalog_name),
     }
   }
 
   /// Whether a catalog, default or named, can be created when the project lacks it.
   pub fn can_create_catalogs(self) -> bool {
-    matches!(self, Self::Pnpm | Self::Bun | Self::Yarn { can_create_catalogs: true })
+    matches!(self, Self::Pnpm { .. } | Self::Bun | Self::Yarn { can_create_catalogs: true })
+  }
+
+  /// Whether the package manager can install from a catalog which defines a
+  /// dependency as `specifier`. Only pnpm has been checked.
+  pub fn can_hold(self, specifier: &Specifier) -> bool {
+    match self {
+      Self::Pnpm { values } => values.include(specifier),
+      Self::None | Self::Bun | Self::Yarn { .. } => true,
+    }
   }
 
   /// Define `dep_name` as `specifier` in the catalog called `catalog_name`,
@@ -73,7 +87,7 @@ impl CatalogStrategy {
   pub fn define(self, disk: &mut Disk, catalog_name: &CatalogName, dep_name: &str, specifier: &Rc<Specifier>) -> bool {
     match self {
       Self::None => false,
-      Self::Pnpm => pnpm::define(disk, catalog_name, dep_name, specifier),
+      Self::Pnpm { .. } => pnpm::define(disk, catalog_name, dep_name, specifier),
       Self::Bun => bun::define(disk, catalog_name, dep_name, specifier),
       Self::Yarn { .. } => yarn::define(disk, catalog_name, dep_name, specifier),
     }

@@ -392,6 +392,7 @@ export type StatusCode =
   | 'DependsOnMissingLocalPackage'
   | 'DependsOnDuplicateLocalPackage'
   | 'AliasPackageMismatch'
+  | 'CatalogCannotHoldSpecifier'
   | 'NonSemverMismatch'
   | 'SameRangeMismatch'
   | 'SameMinorMismatch'

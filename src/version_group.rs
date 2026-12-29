@@ -215,6 +215,8 @@ impl VersionGroup {
       Rule::SemverRangeOnly => semver_range_only::visit(dependencies, ctx, registry_updates),
       Rule::SnappedTo { snap_to } => snapped_to::visit(dependencies, snap_to, ctx),
     }
+    // A pin or a snap target can name anything for a definition too.
+    catalog::refuse_unreadable_definitions(dependencies, ctx);
   }
 
   pub fn variant_label(&self) -> &str {

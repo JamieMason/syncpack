@@ -3553,3 +3553,76 @@ mod alias_over_several_packages {
     ]);
   }
 }
+
+mod what_a_catalog_cannot_hold {
+  use super::*;
+
+  /// The state of `react` in `pkg-a`, missing from a catalog, in a project
+  /// whose `packageManager` is `package_manager`.
+  async fn missing(package_manager: Option<&str>, specifier: &str) -> String {
+    let mut builder = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  other: ^1.0.0\n")
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": specifier}}),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}));
+    if let Some(field) = package_manager {
+      builder = builder.with_package_manager_field(field);
+    }
+    let ctx = builder.run().await;
+    let id = "react in /dependencies of pkg-a";
+    ctx.instances.iter().find(|i| i.id == id).unwrap().state.borrow().get_name()
+  }
+
+  #[tokio::test]
+  async fn each_protocol_is_written_from_the_pnpm_release_which_reads_it() {
+    let (cannot, can) = ("CatalogCannotHoldSpecifier", "MissingFromCatalog");
+    for (release, workspace, file_and_link) in [
+      ("10.34.0", cannot, cannot),
+      ("11.25.0", cannot, cannot),
+      ("11.26.0+sha512.abc", can, cannot),
+      ("11.29.1", can, cannot),
+      ("12.1.0", cannot, cannot),
+      ("12.2.0", can, cannot),
+      ("12.5.1", can, cannot),
+      ("12.6.0", can, can),
+      ("13.0.0", can, can),
+    ] {
+      let pnpm = format!("pnpm@{release}");
+      assert_eq!(missing(Some(&pnpm), "workspace:*").await, workspace, "{pnpm} workspace:");
+      assert_eq!(missing(Some(&pnpm), "file:../x").await, file_and_link, "{pnpm} file:");
+      assert_eq!(missing(Some(&pnpm), "link:../x").await, file_and_link, "{pnpm} link:");
+    }
+  }
+
+  #[tokio::test]
+  async fn no_protocol_is_written_when_no_pnpm_release_is_named() {
+    for specifier in ["workspace:*", "file:../x", "link:../x"] {
+      assert_eq!(missing(None, specifier).await, "CatalogCannotHoldSpecifier", "{specifier}");
+    }
+    for specifier in ["1.0.0", "npm:react@1.0.0", "github:a/react#v1.0.0"] {
+      assert_eq!(missing(None, specifier).await, "MissingFromCatalog", "{specifier}");
+    }
+  }
+
+  #[tokio::test]
+  async fn a_pin_or_snap_target_is_not_written_over_a_definition_either() {
+    for rule in [json!({"pinVersion": "workspace:*"}), json!({"pinVersion": "file:../x"})] {
+      let new = || {
+        let mut group = json!({"dependencies": ["react"]});
+        group.as_object_mut().unwrap().extend(rule.as_object().unwrap().clone());
+        TestBuilder::new()
+          .with_pnpm_catalogs("catalog:\n  react: 1.0.0\n")
+          .with_package_manager_field("pnpm@10.0.0")
+          .with_packages(vec![
+            json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "1.0.0"}}),
+          ])
+          .with_version_group(group)
+      };
+      let ctx = new().run().await;
+      let id = "react in /catalog of pnpm-workspace.yaml";
+      let definition = ctx.instances.iter().find(|i| i.id == id).unwrap();
+      assert_eq!(definition.state.borrow().get_name(), "CatalogCannotHoldSpecifier", "{rule}");
+    }
+  }
+}

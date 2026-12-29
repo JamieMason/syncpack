@@ -2,8 +2,9 @@ use {
   super::{Dependencies, DependencyCore, L1, L3, L4, L5, alias_package_mismatch::odd_aliases, plainest},
   crate::{
     catalog_name::CatalogName,
+    catalog_strategy::CatalogStrategy,
     context::Context,
-    instance::{FixableInstance, Instance, Name, SuspectInstance, UnfixableInstance, ValidInstance},
+    instance::{FixableInstance, Instance, InstanceState, InvalidInstance, Name, SuspectInstance, UnfixableInstance, ValidInstance},
     specifier::Specifier,
   },
   itertools::Itertools,
@@ -38,6 +39,29 @@ fn catalog_to_add_missing_to(ctx: &Context, catalog_count: usize) -> Option<Cata
     1 => ctx.distinct_catalog_names().first().map(|name| (*name).clone()),
     _ => None,
   }
+}
+
+/// Report each catalog definition which `fix` would give a specifier that the
+/// package manager cannot install from a catalog.
+pub(super) fn refuse_unreadable_definitions(dependencies: &Dependencies, ctx: &Context) {
+  dependencies
+    .values()
+    .flat_map(|dep| &dep.instances)
+    .map(|idx| &ctx.instances[idx.0])
+    .filter(|instance| instance.is_catalog_instance() && would_be_given_what_no_catalog_can_hold(instance, ctx))
+    .for_each(|instance| {
+      debug!("{L4}mark '{}' as CatalogCannotHoldSpecifier", instance.id);
+      instance.mark_unfixable(UnfixableInstance::CatalogCannotHoldSpecifier);
+    });
+}
+
+fn would_be_given_what_no_catalog_can_hold(instance: &Instance, ctx: &Context) -> bool {
+  matches!(*instance.state.borrow(), InstanceState::Invalid(InvalidInstance::Fixable(_)))
+    && instance
+      .expected_specifier
+      .borrow()
+      .as_ref()
+      .is_some_and(|expected| !ctx.catalog_strategy.can_hold(expected))
 }
 
 /// Will `fix` add `name` to a catalog? It can when there is one to add it to
@@ -185,7 +209,10 @@ pub(super) fn missing_from_catalog_by_name(
 ) -> HashMap<Name, Missing> {
   specifiers_of_others_by_name(dep, ctx)
     .into_iter()
-    .map(|(name, specifiers)| (name, missing_from_catalog(catalog_name, &specifiers, prefer_highest)))
+    .map(|(name, specifiers)| {
+      let missing = missing_from_catalog(catalog_name, &specifiers, prefer_highest, ctx.catalog_strategy);
+      (name, missing)
+    })
     .collect()
 }
 
@@ -202,17 +229,23 @@ fn specifiers_of_others_by_name(dep: &DependencyCore, ctx: &Context) -> HashMap<
 
 /// What an instance of a dependency which `catalog_name` lacks should be:
 /// referencing the catalog, once it defines the winner of `specifiers`, or
-/// reported when there is no winner.
-fn missing_from_catalog(catalog_name: &CatalogName, specifiers: &[Rc<Specifier>], prefer_highest: bool) -> Missing {
-  pick_winning_specifier(specifiers, prefer_highest)
-    .map(|winning_specifier| {
-      let missing = FixableInstance::MissingFromCatalog {
-        catalog_name: catalog_name.clone(),
-        winning_specifier,
-      };
-      (missing, catalog_name.target_specifier())
-    })
-    .map_err(|()| UnfixableInstance::MissingFromCatalogAndNonSemverMismatch(catalog_name.clone()))
+/// reported when there is no winner or the catalog cannot hold it.
+fn missing_from_catalog(
+  catalog_name: &CatalogName,
+  specifiers: &[Rc<Specifier>],
+  prefer_highest: bool,
+  strategy: CatalogStrategy,
+) -> Missing {
+  let winning_specifier = pick_winning_specifier(specifiers, prefer_highest)
+    .map_err(|()| UnfixableInstance::MissingFromCatalogAndNonSemverMismatch(catalog_name.clone()))?;
+  if !strategy.can_hold(&winning_specifier) {
+    return Err(UnfixableInstance::CatalogCannotHoldSpecifier);
+  }
+  let missing = FixableInstance::MissingFromCatalog {
+    catalog_name: catalog_name.clone(),
+    winning_specifier,
+  };
+  Ok((missing, catalog_name.target_specifier()))
 }
 
 /// Resolve the specifier to enshrine in the catalog when the dep is missing.
