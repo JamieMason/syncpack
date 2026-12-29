@@ -132,6 +132,28 @@ impl MockDiskIo {
       .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
   }
 
+  /// Whether anything has been written since the disk was built or since `commit_writes`
+  pub fn has_writes(&self) -> bool {
+    !self.writes.lock().expect("writes lock").is_empty()
+  }
+
+  /// Make what was written the contents of the files, so that the next
+  /// command reads what the last one wrote
+  pub fn commit_writes(&mut self) {
+    let written = std::mem::take(&mut *self.writes.lock().expect("writes lock"));
+    for (path, bytes) in written {
+      let path = self.resolve(&path);
+      match String::from_utf8(bytes) {
+        Ok(text) => {
+          self.files.insert(path, text);
+        }
+        Err(error) => {
+          self.byte_files.insert(path, error.into_bytes());
+        }
+      }
+    }
+  }
+
   fn has_children(&self, dir: &Path) -> bool {
     self
       .files
