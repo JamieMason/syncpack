@@ -1,7 +1,7 @@
 use {
   crate::{
     instance::{FixableInstance::*, InstanceState, SemverGroupAndVersionConflict::*, SuspectInstance::*, ValidInstance::*},
-    test::after_update::update_then_lint,
+    test::{after_fix::before_and_after_fix, after_update::update_then_lint},
     test::{
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
@@ -1497,34 +1497,6 @@ async fn an_override_exempt_from_version_groups_does_not_follow_the_target() {
   );
 }
 
-/// Each follower and leader instance of `foo`, as `lint` finds them in the
-/// project `new` makes and then once `fix` has run.
-async fn before_and_after_fix(new: impl Fn() -> TestBuilder) -> [Vec<String>; 2] {
-  let described = |ctx: &crate::context::Context| {
-    let mut found: Vec<String> = ctx
-      .instances
-      .iter()
-      .filter(|instance| &*instance.descriptor.internal_name == "foo")
-      .map(|instance| {
-        let package = instance.id.rsplit(' ').next().unwrap();
-        let expected = instance.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
-        let status = instance.state.borrow().get_name();
-        format!(
-          "{package} {} {status} {}",
-          instance.descriptor.specifier.get_raw(),
-          expected.unwrap_or_default()
-        )
-      })
-      .collect();
-    found.sort();
-    found
-  };
-  let before = described(&new().run().await);
-  let mut disk = new().with_subcommand("fix").run_command().await.disk;
-  disk.keep_writes();
-  [before, described(&new().run_on(&disk).await)]
-}
-
 /// `follower` snaps to `leader`, whose `foo` is judged against `other`.
 fn a_leader_which_is_outranked(leader_group: serde_json::Value) -> impl Fn() -> TestBuilder {
   move || {
@@ -1747,4 +1719,32 @@ async fn a_workspace_target_which_its_semver_group_allows_is_identical() {
   };
   let [before, _] = before_and_after_fix(new).await;
   assert_eq!(before[0], "follower workspace:^ IsIdenticalToSnapTarget workspace:^");
+}
+
+#[tokio::test]
+async fn a_star_semver_group_keeps_a_git_url_on_tagged_versions() {
+  for group in [
+    json!({"preferVersion": "highestSemver"}),
+    json!({"preferVersion": "lowestSemver"}),
+    json!({"policy": "semverRangeOnly"}),
+    json!({"snapTo": ["leader"]}),
+  ] {
+    let new = || {
+      let mut group = group.clone();
+      group["dependencies"] = json!(["foo"]);
+      TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "github:a/foo#v1.0.0"}}),
+          json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "github:a/foo#v1.0.0"}}),
+        ])
+        .with_semver_group(json!({"packages": ["follower"], "range": "*"}))
+        .with_version_group(group)
+    };
+    let [_, after] = before_and_after_fix(new).await;
+    assert!(after[0].starts_with("follower github:a/foo#semver:* "), "{group}: {after:?}");
+    assert!(
+      after.iter().all(|line| !line.contains("Differs") && !line.contains("Mismatch")),
+      "{group}: {after:?}"
+    );
+  }
 }

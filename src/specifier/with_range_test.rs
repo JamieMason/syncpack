@@ -163,7 +163,7 @@ fn to_any() {
   for version in &git_ranges {
     let full_value = format!("git@github.com:npm/cli.git#semver:{version}");
     let actual = Specifier::new(&full_value).with_range(&range);
-    let expected = Some(Specifier::new("git@github.com:npm/cli.git"));
+    let expected = Some(Specifier::new("git@github.com:npm/cli.git#semver:*"));
     assert_eq!(actual, expected, "Failed for: {full_value}");
   }
 
@@ -171,7 +171,16 @@ fn to_any() {
   for version in &exact_versions {
     let full_value = format!("git@github.com:npm/cli.git#{version}");
     let actual = Specifier::new(&full_value).with_range(&range);
-    let expected = Some(Specifier::new("git@github.com:npm/cli.git"));
+    let expected = Some(Specifier::new("git@github.com:npm/cli.git#semver:*"));
     assert_eq!(actual, expected, "Failed for: {full_value}");
+  }
+}
+
+/// There is no version in `#semver:*` for another range to be written on.
+#[test]
+fn a_git_url_for_any_version_takes_no_other_range() {
+  let any = Specifier::new("github:npm/cli#semver:*");
+  for range in [SemverRange::Exact, SemverRange::Minor, SemverRange::Patch, SemverRange::Gte] {
+    assert_eq!(any.with_range(&range), None, "{range:?}");
   }
 }

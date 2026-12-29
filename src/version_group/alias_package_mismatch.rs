@@ -66,7 +66,7 @@ fn says_what_it_installs(instance: &Instance) -> bool {
   match &*instance.descriptor.specifier {
     // One with a version is compared as the package of its name, and `fix`
     // may write it over the registry versions which would have said so.
-    Specifier::Git(git) => git.node_version.is_some(),
+    Specifier::Git(git) => git.node_version.is_some() || git.allows_any_version(),
     Specifier::Catalog(_) | Specifier::File(_) | Specifier::Link(_) | Specifier::Unsupported(_) | Specifier::Url(_) => false,
     _ => true,
   }

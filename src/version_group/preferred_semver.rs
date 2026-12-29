@@ -426,6 +426,7 @@ fn is_in_a_star_group(instance: &Instance) -> bool {
 /// Would writing `*` on every instance in a `*` semver group leave the others
 /// to be judged against something else on the next run? They are not when one
 /// of them will be written as the preferred version is, or all of them alike.
+/// With no others, the group's own instances may still be left to differ.
 fn would_take_the_version_away(preferred: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance]) -> bool {
   let others: Vec<&Instance> = consumer_peers(dep, arena)
     .filter(|instance| !is_in_a_star_group(instance))
@@ -436,7 +437,14 @@ fn would_take_the_version_away(preferred: &Rc<Specifier>, dep: &DependencyCore, 
     .collect();
   let one_has_it = outcomes.iter().any(|outcome| outcome.as_deref() == Some(preferred.get_raw()));
   let all_alike = outcomes.windows(2).all(|pair| pair[0] == pair[1]) && outcomes.first().is_some_and(Option::is_some);
-  names_a_version(preferred) && !others.is_empty() && !one_has_it && !all_alike
+  let others_would_be_left_to_differ = !others.is_empty() && !one_has_it && !all_alike;
+  // One which allows any version without naming one, such as `#semver:*`, is
+  // left as it is, and so differs from whatever the rest are rewritten to.
+  let one_stays_unnumbered = || {
+    consumer_peers(dep, arena)
+      .any(|instance| instance.descriptor.specifier.get_node_version().is_none() && follows_any_version(instance, preferred))
+  };
+  names_a_version(preferred) && (others_would_be_left_to_differ || (others.is_empty() && one_stays_unnumbered()))
 }
 
 /// The specifier `fix` leaves a marked instance with, unless it is in a

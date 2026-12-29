@@ -31,6 +31,8 @@ Which semver range every dependency in this group should use.
 | `"<"`  | `<1.2.3`  |
 | `"*"`  | `*`       |
 
+A git URL with a version tag takes `"*"` as `#semver:*`, which installs its newest version tag. Dropping the `#` part would install the default branch instead.
+
 ```json title=".syncpackrc.json"
 {
   "semverGroups": [

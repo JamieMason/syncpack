@@ -464,7 +464,7 @@ impl Specifier {
   /// - "^1" + "*" → "*"
   /// - "npm:foo@^1" + "*" → "npm:foo@*"
   /// - "workspace:^1" + "*" → "workspace:*"
-  /// - "git@github.com:npm/cli.git#^1" + "*" → "git@github.com:npm/cli.git"
+  /// - "git@github.com:npm/cli.git#^1" + "*" → "git@github.com:npm/cli.git#semver:*"
   pub fn with_range(&self, range: &SemverRange) -> Option<Rc<Self>> {
     if matches!(range, SemverRange::Any) {
       return match self {
@@ -479,7 +479,8 @@ impl Specifier {
             None
           }
         }
-        Self::Git(s) => s.semver_number.as_ref().map(|_| Self::new(&s.origin)),
+        // The origin alone installs the default branch, not a tagged version.
+        Self::Git(s) => s.semver_number.as_ref().map(|_| Self::new(&format!("{}#semver:*", s.origin))),
         Self::Catalog(_)
         | Self::ComplexSemver(_)
         | Self::File(_)
@@ -814,8 +815,8 @@ impl Specifier {
     }
   }
 
-  /// Is this `*`, `latest` or `x`, or one of them behind `npm:` or
-  /// `workspace:`?
+  /// Is this `*`, `latest` or `x`, one of them behind `npm:` or `workspace:`,
+  /// or a git URL's `#semver:*`?
   pub fn allows_any_version(&self) -> bool {
     match self {
       Self::Alias(a) => a.inner_specifier.allows_any_version(),
@@ -823,6 +824,7 @@ impl Specifier {
         w.inner_specifier,
         workspace_specifier::WorkspaceSpecifier::RangeOnly(SemverRange::Any)
       ),
+      Self::Git(g) => g.allows_any_version(),
       _ => matches!(self, Self::Latest(_)),
     }
   }

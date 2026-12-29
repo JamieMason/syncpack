@@ -5,6 +5,7 @@ use {
       FixableInstance::*, InstanceState, SemverGroupAndVersionConflict::*, SuspectInstance::*, UnfixableInstance::*, ValidInstance::*,
     },
     test::{
+      after_fix::before_and_after_fix,
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
     },
@@ -6198,4 +6199,44 @@ mod holding_back {
     let found = update_then_lint(new, json!(["1.0.0", "2.0.0"])).await;
     assert_eq!(found, ["a 2.0.0 IsHighestOrLowestSemver", "b 1.0.0 IsScopedOverride"]);
   }
+}
+
+/// `#semver:*` names no version, so anything which does is preferred to it.
+#[tokio::test]
+async fn a_git_url_for_any_tagged_version_ranks_below_every_version() {
+  for policy in ["highestSemver", "lowestSemver"] {
+    for other in ["1.1.0", "github:a/foo#v1.0.0"] {
+      let new = || {
+        TestBuilder::new()
+          .with_packages(vec![
+            json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": "github:a/foo#semver:*"}}),
+            json!({"name": "b", "version": "0.0.0", "dependencies": {"foo": other}}),
+          ])
+          .with_version_group(json!({"dependencies": ["foo"], "preferVersion": policy}))
+      };
+      let [_, after] = before_and_after_fix(new).await;
+      assert!(
+        after
+          .iter()
+          .all(|line| line.contains(&format!(" {other} IsHighestOrLowestSemver "))),
+        "{policy} {other}: {after:?}"
+      );
+    }
+  }
+}
+
+/// `fix` writes `#semver:*` over the version which said what `foo` installs.
+#[tokio::test]
+async fn an_alias_stays_reported_once_a_git_url_allows_any_tagged_version() {
+  let new = || {
+    TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": "npm:bar@1.0.0"}}),
+        json!({"name": "b", "version": "0.0.0", "dependencies": {"foo": "github:a/foo#v3.0.0"}}),
+      ])
+      .with_semver_group(json!({"packages": ["b"], "range": "*"}))
+  };
+  let [_, after] = before_and_after_fix(new).await;
+  assert!(after[0].starts_with("a npm:bar@1.0.0 AliasPackageMismatch"), "{after:?}");
+  assert!(after[1].starts_with("b github:a/foo#semver:* "), "{after:?}");
 }

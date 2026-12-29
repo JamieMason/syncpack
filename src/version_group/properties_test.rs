@@ -445,6 +445,23 @@ async fn fix_settles_when_another_instance_is_moved_onto_the_winning_workspace_v
   assert_fix_settles(&samples, &foo_developed_elsewhere()).await;
 }
 
+/// `#semver:*` already allows any version and names none, so the `workspace:`
+/// version must stay.
+#[tokio::test]
+async fn fix_settles_when_only_a_git_url_for_any_version_would_be_left_beside_it() {
+  for policy in ["highestSemver", "lowestSemver"] {
+    let samples = [
+      consumer("workspace:^1.1.1", Some(SemverRange::Any)),
+      consumer("github:a/foo#semver:*", Some(SemverRange::Any)),
+    ];
+    let project = Project {
+      foo_is_developed_elsewhere: true,
+      ..group(json!({"preferVersion": policy}))
+    };
+    assert_fix_settles(&samples, &project).await;
+  }
+}
+
 #[tokio::test]
 async fn fix_settles_when_only_a_workspace_version_in_a_star_semver_group_has_a_version() {
   let samples = [

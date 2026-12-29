@@ -70,6 +70,11 @@ pub struct Git {
 }
 
 impl Git {
+  /// Is it `#semver:*`, which installs the newest tagged version?
+  pub fn allows_any_version(&self) -> bool {
+    self.semver_number.is_none() && self.semver_range == Some(SemverRange::Any)
+  }
+
   pub fn create(raw: &str) -> Specifier {
     raw
       .find('#')
@@ -113,6 +118,19 @@ impl Git {
               origin: origin.to_string(),
               semver_number: None,
               semver_range: None,
+            });
+          }
+
+          // `#semver:*` allows every tagged version and names none, so there is
+          // none to rank it by or to write another range on
+          if matches!(git_tag, "semver:*" | "semver:x") {
+            return Specifier::Git(Self {
+              raw: raw.to_string(),
+              node_range,
+              node_version: None,
+              origin: origin.to_string(),
+              semver_number: None,
+              semver_range: Some(SemverRange::Any),
             });
           }
 
