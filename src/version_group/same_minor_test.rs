@@ -2418,6 +2418,8 @@ async fn a_git_url_is_moved_to_a_minor_it_can_be_read_back_at() {
     ("github:a/foo#semver:~1.0.0", "1.1", "github:a/foo#semver:~1.1.0"),
     ("github:a/foo#semver:1.0.0", "1.1", "github:a/foo#semver:1.1.0"),
     ("github:a/foo#v1.0.0", "1.1", "1.1"),
+    // The tag takes the target's specifier, but not a range which lets it move on
+    ("github:a/foo#v1.0.0", "^1.1.0", "~1.1.0"),
   ] {
     let new = || {
       TestBuilder::new()

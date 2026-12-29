@@ -231,12 +231,15 @@ fn visit_instance_at_correct_minor(instance: &Instance, actual_specifier: &Rc<Sp
 /// which cannot leave it.
 fn specifier_at_minor_of(instance: &Instance, target: &Rc<Specifier>) -> Rc<Specifier> {
   let actual_specifier = &instance.descriptor.specifier;
+  // One with no version to write on, like a `v` tag, takes the target's.
+  let at_target_version = at_version_of(actual_specifier, target).unwrap_or_else(|| Rc::clone(target));
   let range_to_apply = match &instance.preferred_semver_range {
     Some(preferred_range) if is_safe_range(preferred_range) => {
       debug!("{L8}its semver group prefers a safe range ({preferred_range:?})");
       Some(preferred_range.clone())
     }
-    _ if has_safe_range(actual_specifier) => {
+    // What is written may be the target's own specifier, `^` and all
+    _ if has_safe_range(actual_specifier) && has_safe_range(&at_target_version) => {
       debug!("{L8}its own range is safe — preserving");
       None
     }
@@ -245,12 +248,9 @@ fn specifier_at_minor_of(instance: &Instance, target: &Rc<Specifier>) -> Rc<Spec
       Some(SemverRange::Patch)
     }
   };
-  let at_target_version = at_version_of(actual_specifier, target);
-  match range_to_apply {
-    Some(range) => at_target_version.and_then(|specifier| specifier.with_range(&range)),
-    None => at_target_version,
-  }
-  .unwrap_or_else(|| Rc::clone(target))
+  range_to_apply
+    .and_then(|range| at_target_version.with_range(&range))
+    .unwrap_or(at_target_version)
 }
 
 /// Mark every instance of a dependency as one which cannot be fixed, for a
