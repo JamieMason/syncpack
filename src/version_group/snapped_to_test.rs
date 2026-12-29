@@ -1496,3 +1496,119 @@ async fn an_override_exempt_from_version_groups_does_not_follow_the_target() {
     ["follower 1.0.0 IsScopedOverride", "leader 2.0.0 IsHighestOrLowestSemver"]
   );
 }
+
+/// Each follower and leader instance of `foo`, as `lint` finds them in the
+/// project `new` makes and then once `fix` has run.
+async fn before_and_after_fix(new: impl Fn() -> TestBuilder) -> [Vec<String>; 2] {
+  let described = |ctx: &crate::context::Context| {
+    let mut found: Vec<String> = ctx
+      .instances
+      .iter()
+      .filter(|instance| &*instance.descriptor.internal_name == "foo")
+      .map(|instance| {
+        let package = instance.id.rsplit(' ').next().unwrap();
+        let expected = instance.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
+        let status = instance.state.borrow().get_name();
+        format!(
+          "{package} {} {status} {}",
+          instance.descriptor.specifier.get_raw(),
+          expected.unwrap_or_default()
+        )
+      })
+      .collect();
+    found.sort();
+    found
+  };
+  let before = described(&new().run().await);
+  let mut disk = new().with_subcommand("fix").run_command().await.disk;
+  disk.keep_writes();
+  [before, described(&new().run_on(&disk).await)]
+}
+
+/// `follower` snaps to `leader`, whose `foo` is judged against `other`.
+fn a_leader_which_is_outranked(leader_group: serde_json::Value) -> impl Fn() -> TestBuilder {
+  move || {
+    TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "other", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+      ])
+      .with_version_groups(vec![
+        json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}),
+        leader_group.clone(),
+      ])
+  }
+}
+
+#[tokio::test]
+async fn a_follower_is_told_at_once_where_fix_will_put_its_target() {
+  let [before, after] = before_and_after_fix(a_leader_which_is_outranked(json!({"dependencies": ["**"]}))).await;
+  assert_eq!(before[0], "follower 1.0.0 DiffersToSnapTarget 2.0.0");
+  assert_eq!(after[0], "follower 2.0.0 IsIdenticalToSnapTarget 2.0.0");
+}
+
+#[tokio::test]
+async fn a_target_which_severity_leaves_alone_is_followed_as_written() {
+  let group = json!({"dependencies": ["**"], "severity": {"DiffersToHighestOrLowestSemver": "warn"}});
+  let [before, after] = before_and_after_fix(a_leader_which_is_outranked(group)).await;
+  assert_eq!(before[0], "follower 1.0.0 IsIdenticalToSnapTarget 1.0.0");
+  assert_eq!(after[0], before[0]);
+}
+
+#[tokio::test]
+async fn a_target_which_fix_will_remove_is_not_followed() {
+  let group = json!({"dependencies": ["**"], "isBanned": true});
+  let [before, after] = before_and_after_fix(a_leader_which_is_outranked(group)).await;
+  assert_eq!(before[0], "follower 1.0.0 DependsOnMissingSnapTarget 1.0.0");
+  assert_eq!(after[0], before[0]);
+}
+
+#[tokio::test]
+async fn a_chain_of_snap_targets_is_followed_to_its_end_in_either_order() {
+  let inner = json!({"dependencies": ["foo"], "packages": ["middle"], "snapTo": ["leader"]});
+  let outer = json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["middle"]});
+  for groups in [[inner.clone(), outer.clone()], [outer, inner]] {
+    let new = || {
+      TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+          json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+          json!({"name": "middle", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+          json!({"name": "other", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+        ])
+        .with_version_groups(groups.to_vec())
+    };
+    let [before, _] = before_and_after_fix(new).await;
+    assert_eq!(before[0], "follower 1.0.0 DiffersToSnapTarget 2.0.0");
+    assert_eq!(before[2], "middle 1.0.0 DiffersToSnapTarget 2.0.0");
+  }
+}
+
+#[tokio::test]
+async fn a_target_inside_its_own_group_is_followed_where_fix_will_put_it() {
+  let new = || {
+    TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      ])
+      .with_semver_group(json!({"packages": ["leader"], "range": "^"}))
+      .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
+  };
+  let [before, after] = before_and_after_fix(new).await;
+  assert_eq!(
+    before,
+    [
+      "follower 1.0.0 DiffersToSnapTarget ^1.0.0",
+      "leader 1.0.0 SemverRangeMismatch ^1.0.0"
+    ]
+  );
+  assert_eq!(
+    after,
+    [
+      "follower ^1.0.0 IsIdenticalToSnapTarget ^1.0.0",
+      "leader ^1.0.0 IsIdenticalToSnapTarget ^1.0.0"
+    ]
+  );
+}

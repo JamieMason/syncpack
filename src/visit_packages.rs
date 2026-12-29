@@ -1,32 +1,42 @@
-use {
-  crate::{context::Context, registry::updates::RegistryUpdates, version_group::Rule},
-  itertools::Itertools,
+use crate::{
+  context::Context,
+  registry::updates::RegistryUpdates,
+  version_group::{Rule, VersionGroup},
 };
 
-/// Iterate version groups (SnappedTo last) and assign `InstanceState` to every
-/// instance via each group's `visit()`. Then call `resolve_action` for every
-/// instance against its claiming group so `instance.severity` is populated and
-/// reporters / JSON output / test assertions can read it directly without
-/// re-invoking the resolver. Takes ownership of `Context` and returns it.
+/// Assign an `InstanceState` to every instance via each version group's
+/// `visit()`, and an `instance.severity` so reporters, JSON output and test
+/// assertions can read it without re-invoking the resolver. Takes ownership of
+/// `Context` and returns it.
 pub fn visit_packages(ctx: Context, registry_updates: &Option<RegistryUpdates>) -> Context {
-  ctx
+  // SnappedTo groups follow where `fix` or `update` will put the instances
+  // they snap to, so every other group is visited and resolved first.
+  let (snapped_to, others): (Vec<_>, Vec<_>) = ctx
     .version_groups
     .iter()
-    // SnappedTo groups depend on other groups' visit results, such as what
-    // `update` offers the instance they snap to, so they must be visited last.
-    .sorted_by_key(|group| matches!(group.rule(), Rule::SnappedTo { .. }))
-    .for_each(|group| {
-      group.visit(&ctx, registry_updates);
-    });
+    .partition(|group| matches!(group.rule(), Rule::SnappedTo { .. }));
+  visit_and_resolve(&ctx, &others, registry_updates);
+  // One of them can snap to an instance of another, or of its own. The first
+  // pass settles the targets they judge themselves, and each one after it
+  // settles one more link of a chain.
+  for _ in 0..=snapped_to.len() {
+    visit_and_resolve(&ctx, &snapped_to, registry_updates);
+  }
+  ctx
+}
 
+/// Judge every instance of the groups, then decide what each command does with
+/// it.
+fn visit_and_resolve(ctx: &Context, groups: &[&VersionGroup], registry_updates: &Option<RegistryUpdates>) {
+  for group in groups {
+    group.visit(ctx, registry_updates);
+  }
   let strict = ctx.config.rcfile.strict;
-  for group in ctx.version_groups.iter() {
+  for group in groups {
     for dep in group.dependencies().values() {
       for &idx in &dep.instances {
-        let instance = &ctx.instances[idx.0];
-        group.resolve_action(instance, strict);
+        group.resolve_action(&ctx.instances[idx.0], strict);
       }
     }
   }
-  ctx
 }

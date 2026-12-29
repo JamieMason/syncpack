@@ -203,6 +203,13 @@ async fn snapped_to_holds_at_random() {
   assert_holds_at_random(&snapped_to(), Checks::All, samples_with_snap_targets).await;
 }
 
+/// The targets are left to the default group, so `fix` can move them.
+#[tokio::test]
+async fn a_snap_target_judged_by_another_group_holds_at_random() {
+  let followers = group(json!({"packages": ["pkg-*"], "snapTo": ["target-9", "target-8"]}));
+  assert_holds_at_random(&followers, Checks::All, samples_with_snap_targets).await;
+}
+
 #[tokio::test]
 async fn snapped_to_holds_on_small_sets() {
   let mut universe = universe(&["alpha"]);

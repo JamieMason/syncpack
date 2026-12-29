@@ -273,6 +273,17 @@ impl Instance {
     self.state.borrow().is_banned()
   }
 
+  /// Will `fix` change this instance? Only known once its group has resolved
+  /// its severity.
+  pub fn will_be_fixed(&self) -> bool {
+    matches!(*self.severity.borrow(), Some(Severity::Fix))
+  }
+
+  /// Will `fix` delete this instance?
+  pub fn will_be_removed(&self) -> bool {
+    self.will_be_fixed() && self.is_banned()
+  }
+
   pub fn is_outdated(&self) -> bool {
     self.state.borrow().is_outdated()
   }

@@ -40,6 +40,7 @@ fn get_target<'a>(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &'
     *instance.descriptor.internal_name == *dep.internal_name
       && instance.descriptor.override_exemption.is_none()
       && !instance.is_missing_its_local_package()
+      && !instance.will_be_removed()
   };
   let first_in_package = |snapped_to_idx: &SourceIdx| {
     let mut candidates = all_instances.iter().filter(is_candidate);
@@ -48,14 +49,14 @@ fn get_target<'a>(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &'
   snap_to.iter().find_map(first_in_package)
 }
 
-/// What the target is to be snapped to: its specifier, or the one `update`
-/// is offering it, so that those which snap to it can be moved along with it.
+/// What the target is to be snapped to: its specifier, or the one `fix` or
+/// `update` will give it, so that those which snap to it move along with it.
 fn specifier_of_target(target: &Instance) -> Rc<Specifier> {
   target
     .expected_specifier
     .borrow()
     .as_ref()
-    .filter(|_| target.is_outdated())
+    .filter(|_| target.is_outdated() || target.will_be_fixed())
     .map_or_else(|| Rc::clone(&target.descriptor.specifier), Rc::clone)
 }
 
@@ -142,12 +143,18 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
 }
 
 fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Instance]) {
-  match get_target(snap_to, dep, arena).map(specifier_of_target) {
-    Some(snapped_to_specifier) => {
+  match get_target(snap_to, dep, arena) {
+    Some(target) => {
+      let snapped_to_specifier = specifier_of_target(target);
       debug!("{L2}a target version was found ({snapped_to_specifier:?})");
       dep.set_expected_specifier(&snapped_to_specifier);
       for instance in dep.visit_peers(arena, 3) {
-        visit_instance(instance, &snapped_to_specifier);
+        // The target is judged by what it says now, not by what it will say.
+        if std::ptr::eq(instance, target) {
+          visit_instance(instance, &target.descriptor.specifier);
+        } else {
+          visit_instance(instance, &snapped_to_specifier);
+        }
       }
     }
     None => {
