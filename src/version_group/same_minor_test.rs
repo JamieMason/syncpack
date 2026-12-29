@@ -2,6 +2,7 @@ use {
   crate::{
     instance::{FixableInstance::*, InstanceState, UnfixableInstance::*, ValidInstance::*},
     test::{
+      after_fix::before_and_after_fix,
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
     },
@@ -2406,5 +2407,25 @@ mod severity {
       }))
       .run()
       .await;
+  }
+}
+
+/// What `foo` is left as beside `1.1` or `1.1.0`, once fixed and settled.
+#[tokio::test]
+async fn a_git_url_is_moved_to_a_minor_it_can_be_read_back_at() {
+  for (written, other, expected) in [("github:a/foo#semver:~1.0.0", "1.1.0", "github:a/foo#semver:~1.1.0")] {
+    let new = || {
+      TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": written}}),
+          json!({"name": "b", "version": "0.0.0", "dependencies": {"foo": other}}),
+        ])
+        .with_version_group(json!({"dependencies": ["foo"], "policy": "sameMinor", "preferVersion": "highestSemver"}))
+    };
+    let [_, after] = before_and_after_fix(new).await;
+    assert!(
+      after[0].starts_with(&format!("a {expected} SatisfiesSameMinorGroup")),
+      "{written} beside {other}: {after:?}"
+    );
   }
 }

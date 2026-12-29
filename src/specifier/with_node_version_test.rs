@@ -228,3 +228,17 @@ fn comprehensive_range_preservation() {
     }
   }
 }
+
+/// Without `semver:` a URL names a ref, and git allows no `~` or `^` in one.
+#[test]
+fn a_git_url_keeps_semver_before_its_version() {
+  let version = Specifier::new_node_version("2.3.4").unwrap();
+  for (before, after) in [
+    ("github:user/repo#semver:~1.2.3", "github:user/repo#semver:~2.3.4"),
+    ("github:user/repo#semver:^1", "github:user/repo#semver:^2"),
+    ("github:user/repo#semver:1.2.3", "github:user/repo#semver:2.3.4"),
+  ] {
+    let actual = Specifier::new(before).with_node_version(&version);
+    assert_eq!(actual, Some(Specifier::new(after)), "{before}");
+  }
+}

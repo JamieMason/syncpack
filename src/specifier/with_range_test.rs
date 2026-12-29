@@ -184,3 +184,17 @@ fn a_git_url_for_any_version_takes_no_other_range() {
     assert_eq!(any.with_range(&range), None, "{range:?}");
   }
 }
+
+/// Without `semver:` the version names a tag or branch of exactly that name,
+/// which is not the tag `v1.0.0`.
+#[test]
+fn a_git_url_keeps_semver_before_an_exact_version() {
+  for (before, after) in [
+    ("github:npm/cli#semver:^1.0.0", "github:npm/cli#semver:1.0.0"),
+    ("github:npm/cli#semver:~v1.0.0", "github:npm/cli#semver:v1.0.0"),
+    ("github:npm/cli#^1.0.0", "github:npm/cli#1.0.0"),
+  ] {
+    let actual = Specifier::new(before).with_range(&SemverRange::Exact);
+    assert_eq!(actual, Some(Specifier::new(after)), "{before}");
+  }
+}

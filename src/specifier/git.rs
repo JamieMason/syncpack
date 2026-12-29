@@ -75,6 +75,15 @@ impl Git {
     self.semver_number.is_none() && self.semver_range == Some(SemverRange::Any)
   }
 
+  /// This URL with `range_and_version` after its `#`, behind `semver:` if the
+  /// old one was. Without it they name a ref, and git allows no ref with a `~`
+  /// or `^` in it.
+  pub fn with_ref(&self, range_and_version: &str) -> Rc<Specifier> {
+    let is_semver = self.raw[self.origin.len()..].starts_with("#semver:");
+    let prefix = if is_semver { "semver:" } else { "" };
+    Specifier::new(&format!("{}#{prefix}{range_and_version}", self.origin))
+  }
+
   pub fn create(raw: &str) -> Specifier {
     raw
       .find('#')

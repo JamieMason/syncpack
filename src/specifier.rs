@@ -541,8 +541,7 @@ impl Specifier {
       }
       Self::Git(s) => s.semver_number.as_ref().map(|semver_number| {
         if range_str.is_empty() {
-          // Exact version: use #version
-          Self::new(&format!("{}#{}", s.origin, semver_number))
+          s.with_ref(semver_number)
         } else {
           // Range: use #semver:range+version
           Self::new(&format!("{}#semver:{}{}", s.origin, range_str, semver_number))
@@ -617,8 +616,6 @@ impl Specifier {
         .and_then(|resolved| resolved.with_node_version(node_version))
         .map(|new_inner| Self::new(&format!("workspace:{}", new_inner.get_raw()))),
 
-      // Note: Output format is always origin#range+version, not
-      // origin#semver:range+version
       Self::Git(g) => g
         .semver_number
         .as_ref()
@@ -626,7 +623,7 @@ impl Specifier {
           let range_str = g.semver_range.as_ref().map(|r| r.unwrap()).unwrap_or_default();
           Self::new(&format!("{range_str}{semver_number}")).with_node_version(node_version)
         })
-        .map(|new_inner| Self::new(&format!("{}#{}", g.origin, new_inner.get_raw()))),
+        .map(|new_inner| g.with_ref(new_inner.get_raw())),
 
       // These types don't have semver versions, return None
       Self::Catalog(_)
@@ -662,7 +659,7 @@ impl Specifier {
       // A tag such as `v1.0.0` has no bare version to write in its place
       Self::Git(g) => g.semver_number.as_ref().filter(|old| !old.starts_with('v')).map(|_| {
         let range = g.semver_range.as_ref().map(|range| range.unwrap()).unwrap_or_default();
-        Self::new(&format!("{}#{range}{version}", g.origin))
+        g.with_ref(&format!("{range}{version}"))
       }),
       Self::Catalog(_)
       | Self::ComplexSemver(_)
