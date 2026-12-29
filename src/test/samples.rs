@@ -173,7 +173,10 @@ fn specifier(random: &mut Random) -> String {
   let version = version(random);
   let (major, minor) = (1 + random.below(2), random.below(3));
   let range = random.pick(&["^", "~", ">=", ">", "<=", "<", "="]);
-  match random.below(28) {
+  match random.below(31) {
+    28 => format!("github:a/foo#v{version}"),
+    29 => format!("github:a/foo#semver:^{version}"),
+    30 => "github:a/foo#semver:*".to_string(),
     24 => "link:../foo".to_string(),
     25 => "link:../bar".to_string(),
     26 => format!("npm:bar@{version}"),
