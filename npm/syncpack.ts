@@ -354,6 +354,7 @@ export type StatusCode =
   | 'IsIdenticalToPin'
   | 'IsIdenticalToPinOverSemverRange'
   | 'IsIdenticalToSnapTarget'
+  | 'IsIdenticalToSnapTargetOverSemverRange'
   | 'IsIgnored'
   | 'IsScopedOverride'
   | 'IsOverrideRemoval'

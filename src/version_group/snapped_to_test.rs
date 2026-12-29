@@ -1699,3 +1699,52 @@ async fn a_member_of_a_dependency_group_follows_the_targets_entry_of_its_own_nam
   assert_eq!(follower.state.borrow().get_name(), "DiffersToSnapTarget");
   assert_eq!(follower.expected_specifier.borrow().as_ref().unwrap().get_raw(), "3.2.0");
 }
+
+#[tokio::test]
+async fn a_workspace_target_with_no_version_wins_over_a_semver_group() {
+  for (target, range) in [
+    ("workspace:*", "^"),
+    ("workspace:*", ""),
+    ("workspace:^", "~"),
+    ("workspace:~", ">="),
+  ] {
+    let new = || {
+      TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "foo", "version": "1.0.0"}),
+          json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "^1.0.0"}}),
+          json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": target}}),
+        ])
+        .with_semver_group(json!({"packages": ["follower"], "range": range}))
+        .with_version_groups(vec![
+          json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}),
+          json!({"dependencies": ["foo"], "isIgnored": true}),
+        ])
+    };
+    let [before, after] = before_and_after_fix(new).await;
+    assert_eq!(before[0], format!("follower ^1.0.0 DiffersToSnapTarget {target}"));
+    assert_eq!(
+      after[0],
+      format!("follower {target} IsIdenticalToSnapTargetOverSemverRange {target}")
+    );
+  }
+}
+
+#[tokio::test]
+async fn a_workspace_target_which_its_semver_group_allows_is_identical() {
+  let new = || {
+    TestBuilder::new()
+      .with_packages(vec![
+        json!({"name": "foo", "version": "1.0.0"}),
+        json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "workspace:^"}}),
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "workspace:^"}}),
+      ])
+      .with_semver_group(json!({"packages": ["follower"], "range": "^"}))
+      .with_version_groups(vec![
+        json!({"dependencies": ["foo"], "packages": ["follower"], "snapTo": ["leader"]}),
+        json!({"dependencies": ["foo"], "isIgnored": true}),
+      ])
+  };
+  let [before, _] = before_and_after_fix(new).await;
+  assert_eq!(before[0], "follower workspace:^ IsIdenticalToSnapTarget workspace:^");
+}

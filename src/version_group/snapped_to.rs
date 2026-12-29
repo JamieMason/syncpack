@@ -242,6 +242,10 @@ fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Insta
 }
 
 fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
+  let is_unversioned_workspace = snapped_to_specifier.is_workspace_protocol() && snapped_to_specifier.get_node_version().is_none();
+  if is_unversioned_workspace {
+    return match_unversioned_workspace(instance, snapped_to_specifier);
+  }
   if instance.is_written_as_unnumbered(snapped_to_specifier) {
     debug!("{L5}it is identical to the target version, which has no version number");
     mark_unless_its_range_mismatches(instance, ValidInstance::IsIdenticalToSnapTarget, 6);
@@ -269,6 +273,21 @@ fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
     mark_by_preferred_range(instance, snapped_to_specifier, &THE_TARGET_VERSION, 8);
   } else {
     match_target_version(instance, snapped_to_specifier);
+  }
+}
+
+/// A `workspace:` target with no version has nothing for a semver group to
+/// write its range on, so it wins over the group, as a pin does.
+fn match_unversioned_workspace(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
+  if !instance.already_equals(snapped_to_specifier) {
+    debug!("{L5}it differs to the target, which has no version number");
+    instance.mark_fixable(FixableInstance::DiffersToSnapTarget, snapped_to_specifier);
+  } else if instance.goes_against_its_semver_group() {
+    debug!("{L5}it is identical to the target, whatever its semver group asks");
+    instance.mark_valid(ValidInstance::IsIdenticalToSnapTargetOverSemverRange, snapped_to_specifier);
+  } else {
+    debug!("{L5}it is identical to the target");
+    instance.mark_valid(ValidInstance::IsIdenticalToSnapTarget, snapped_to_specifier);
   }
 }
 

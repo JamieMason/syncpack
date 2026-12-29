@@ -256,10 +256,9 @@ pub fn samples_with_snap_targets(random: &mut Random) -> Vec<Sample> {
     if random.one_in(3) && !places.contains(&place) {
       places.push(place);
       sample.snap_place = Some(place);
-      // Known flaw: `*` in a semver group writes a `workspace:` target as
-      // `workspace:*`, which a follower in a range group never settles on.
-      if sample.raw.starts_with("workspace:") {
-        sample.preferred_range = None;
+      // A target can leave the version out, which no range can be written on.
+      if sample.raw.starts_with("workspace:") && random.one_in(2) {
+        sample.raw = random.pick(&["workspace:*", "workspace:^", "workspace:~"]).to_string();
       }
     }
   }

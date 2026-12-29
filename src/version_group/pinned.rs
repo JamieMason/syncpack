@@ -55,10 +55,7 @@ fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
 /// another range, so there is nothing to change.
 fn accept_the_pinned_specifier(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
   debug!("{L3}it is identical to the pinned version");
-  let goes_against_its_semver_group = instance.must_match_preferred_semver_range()
-    && !instance.matches_preferred_semver_range()
-    && instance.get_specifier_with_preferred_semver_range().is_some();
-  let state = if goes_against_its_semver_group {
+  let state = if instance.goes_against_its_semver_group() {
     ValidInstance::IsIdenticalToPinOverSemverRange
   } else {
     ValidInstance::IsIdenticalToPin

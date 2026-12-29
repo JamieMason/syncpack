@@ -297,6 +297,14 @@ impl Instance {
     self.descriptor.specifier.get_raw() == expected.get_raw()
   }
 
+  /// Would its semver group have it written another way? A pin or a target
+  /// with no version number wins over that.
+  pub fn goes_against_its_semver_group(&self) -> bool {
+    self.must_match_preferred_semver_range()
+      && !self.matches_preferred_semver_range()
+      && self.get_specifier_with_preferred_semver_range().is_some()
+  }
+
   /// Is it written exactly as `wanted`, which has no version number to
   /// compare it by, such as `*` or `alpha`?
   pub fn is_written_as_unnumbered(&self, wanted: &Rc<Specifier>) -> bool {

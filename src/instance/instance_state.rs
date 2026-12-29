@@ -202,6 +202,11 @@ pub enum ValidInstance {
   /// - ✓ Instance is identical to a matching snapTo instance
   /// - ✓ No semver group asks for a range which could be written on it
   IsIdenticalToSnapTarget,
+  /// - ✓ Instance is in a snapped to version group
+  /// - ✓ Instance is identical to its snap target, a `workspace:` specifier
+  ///   with no version
+  /// - ! Its semver group asks for a different range, and the target wins
+  IsIdenticalToSnapTargetOverSemverRange,
   /// - ✓ Instance is written differently from the matching snapTo instance, as its semver group asks
   /// - ✓ It still allows that version
   /// - ! Considered a loose match we should highlight
