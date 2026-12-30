@@ -2,6 +2,7 @@
 //!
 //! - `run` (this file) shows the updates which were found, asks which to apply when `--interactive`, and writes those to disk.
 //! - `rows` is the table of updates which is shown.
+//! - `blocked` lists newer versions of entries in config dependencies.
 //! - `failures` is what is said about the lookups which went wrong.
 
 use {
@@ -19,6 +20,7 @@ use {
   std::borrow::Cow,
 };
 
+mod blocked;
 mod failures;
 mod rows;
 #[cfg(test)]
@@ -26,6 +28,7 @@ mod rows;
 mod update_test;
 
 pub use {
+  blocked::blocked_updates,
   failures::{is_auth_failure, render_failures, render_untimed_hosts, render_warnings},
   rows::{build_update_rows, filter_rows_for_display},
 };
@@ -50,6 +53,12 @@ pub fn run<D: DiskIo>(mut ctx: Context, registry_updates: RegistryUpdates, io: &
   let rows_to_show = rows_to_apply.rows_to_show(&rows);
   update_row::render_rows(&rows_to_show, None);
   update_row::render_summary(update_row::count_diffs(&rows_to_show));
+  let blocked = blocked_updates(&ctx);
+  if !blocked.is_empty() {
+    info!(" ");
+    blocked::print(&ctx, &blocked);
+  }
+  let was_outdated = was_outdated || !blocked.is_empty();
 
   for idx in rows_to_apply.instances(&rows) {
     ctx.write_expected_specifier(idx);

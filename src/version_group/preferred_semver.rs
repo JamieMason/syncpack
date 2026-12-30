@@ -359,19 +359,27 @@ fn by_current_version(instances: Vec<&Instance>) -> Vec<Vec<&Instance>> {
 
 /// Mark each instance as differing to the highest version in the registry
 /// which every one of them can take, along with all which snap to them. One
-/// which others could not follow would leave them differing from it.
+/// which others could not follow would leave them differing from it, so when
+/// one of them cannot be written it is reported and none of the rest is offered.
 fn offer_what_all_can_take(instances: &[&Instance], ctx: &Context, highest_first: &[Rc<Specifier>]) {
   let cli_target = ctx.config.cli.target;
   let followers = snapped_to::followers_on_their_version(instances, ctx);
   let outcomes = highest_first
     .iter()
     .find_map(|version| all_on(version, instances, &followers, cli_target));
+  let is_held_back = outcomes.as_ref().is_some_and(|outcomes| {
+    instances
+      .iter()
+      .zip(outcomes)
+      .any(|(instance, outcome)| !instance.can_be_written() && differs(instance, outcome))
+  });
   for (idx, instance) in instances.iter().enumerate() {
     if matches!(instance.preferred_update_policy, Some(UpdatePolicy::Skip)) {
       debug!("{L4}updateGroup policy is Skip; mark as ignored");
       instance.mark_valid(ValidInstance::IsIgnored, &instance.descriptor.specifier);
     } else if let Some(outcomes) = &outcomes
-      && outcomes[idx].get_raw() != instance.descriptor.specifier.get_raw()
+      && differs(instance, &outcomes[idx])
+      && !(is_held_back && instance.can_be_written())
     {
       debug!("{L4}an eligible update {:?} is available", outcomes[idx]);
       instance.mark_fixable_or(
@@ -381,6 +389,10 @@ fn offer_what_all_can_take(instances: &[&Instance], ctx: &Context, highest_first
       );
     }
   }
+}
+
+fn differs(instance: &Instance, outcome: &Specifier) -> bool {
+  outcome.get_raw() != instance.descriptor.specifier.get_raw()
 }
 
 /// What each instance is written as if all of them go to `version`, when they

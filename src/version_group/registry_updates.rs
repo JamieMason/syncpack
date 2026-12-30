@@ -82,7 +82,9 @@ pub(super) fn can_all_follow(
 ) -> bool {
   followers.iter().all(|follower| {
     follower.outcome(targets, outcomes).is_some_and(|moved| {
-      can_be_on(follower.instance(), version, cli_target)
+      let is_written = follower.instance().can_be_written() || moved.get_raw() == follower.instance().descriptor.specifier.get_raw();
+      is_written
+        && can_be_on(follower.instance(), version, cli_target)
         && written_on(follower.instance(), version).is_some_and(|written| written.has_same_version_number_as(moved))
     })
   })

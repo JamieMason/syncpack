@@ -3748,3 +3748,80 @@ async fn update_offers_nothing_to_a_config_dependency_catalog() {
     .await;
   assert!(build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW).is_empty());
 }
+
+/// What a config dependency holds cannot be written, so `update` lists its
+/// newer version, and offers that version to nothing which agrees with it
+mod entries_of_config_dependencies {
+  use {super::*, crate::commands::update::blocked_updates, crate::test::builder::TestBuilder};
+
+  const ENTRY: &str = "react in /overrides of node_modules/.pnpm-config/@acme/policy";
+  const PACKAGE: &str = "react in /dependencies of package-a";
+
+  fn project(entry: &str, react: &str) -> TestBuilder {
+    TestBuilder::new()
+      .with_pnpm_catalogs("configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\n")
+      .with_config_dependency("@acme/policy", &format!("overrides:\n  react: {entry}\n"))
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "1.0.0", "dependencies": {"react": react}}),
+      ])
+      .with_registry_updates(json!({"react": ["17.0.0", "18.0.0", "19.0.0"]}))
+  }
+
+  /// The ids of the rows offered, and of the entries listed as held
+  async fn offered_and_listed(builder: TestBuilder) -> (Vec<String>, Vec<String>) {
+    let (ctx, updates) = builder.run_with_updates().await;
+    let offered = build_update_rows(&ctx, &updates.unwrap(), FROZEN_NOW)
+      .iter()
+      .flat_map(|row| row.instance_indices.iter().map(|idx| ctx.instances[idx.0].id.clone()))
+      .collect();
+    let listed = blocked_updates(&ctx)
+      .iter()
+      .flat_map(|blocked| blocked.instances.iter().map(|instance| instance.id.clone()))
+      .collect();
+    (offered, listed)
+  }
+
+  #[tokio::test]
+  async fn a_version_an_entry_cannot_take_is_offered_to_nothing_which_agrees_with_it() {
+    let (offered, listed) = offered_and_listed(project("18.0.0", "18.0.0")).await;
+    assert_eq!(offered, Vec::<String>::new());
+    assert_eq!(listed, vec![ENTRY.to_string()]);
+  }
+
+  #[tokio::test]
+  async fn what_already_differs_from_the_entry_is_still_updated() {
+    let (offered, listed) = offered_and_listed(project("17.0.0", "18.0.0")).await;
+    assert_eq!(offered, vec![PACKAGE.to_string()]);
+    assert_eq!(listed, vec![ENTRY.to_string()]);
+  }
+
+  /// A follower of a snap target which cannot be written holds the target back
+  #[tokio::test]
+  async fn a_follower_in_a_config_dependency_holds_its_target_back() {
+    let builder = project("18.0.0", "18.0.0").with_version_group(json!({
+      "dependencies": ["react"],
+      "packages": ["node_modules/.pnpm-config/@acme/policy"],
+      "snapTo": ["package-a"],
+    }));
+    let (offered, _) = offered_and_listed(builder).await;
+    assert_eq!(offered, Vec::<String>::new());
+  }
+
+  #[tokio::test]
+  async fn check_fails_for_an_entry_alone_and_a_plain_update_does_not() {
+    let checked = project("18.0.0", "18.0.0")
+      .with_subcommand("update")
+      .with_flag("--check")
+      .run_command()
+      .await;
+    assert!(checked.result.is_err(), "an entry has a newer version");
+    let updated = project("18.0.0", "18.0.0").with_subcommand("update").run_command().await;
+    assert!(updated.result.is_ok(), "{:?}", updated.result.as_ref().err());
+    for file in [
+      "node_modules/.pnpm-config/@acme/policy/config.yaml",
+      "packages/package-a/package.json",
+    ] {
+      assert_eq!(updated.disk.written_text(&updated.disk.root().join(file)), None, "{file}");
+    }
+  }
+}
