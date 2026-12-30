@@ -405,6 +405,11 @@ pub enum UnfixableInstance {
   /// - ? Syncpack cannot add what the catalog is not to have
   /// - Carries the target catalog name.
   MissingFromCatalogAndBannedFromCatalog(CatalogName),
+  /// - ✓ Instance's dependency is missing from the catalog it is to use
+  /// - ✘ The entry `fix` would add would not satisfy the version group which
+  ///   judges it, and `fix` could not correct that
+  /// - ! Nothing is added
+  MissingFromCatalogAndMismatchesInCatalog(CatalogName),
   /// - ✓ Instance is in a catalog version group
   /// - ✓ Two or more catalogs exist in the project
   /// - ✓ Instance's dependency is defined in zero OR two-or-more of those catalogs

@@ -17,11 +17,12 @@ use {
     disk::{Disk, PackageManager},
     errors::SyncpackError,
     group_selector::GroupSelector,
-    instance::Instance,
+    instance::{Instance, Name},
     rcfile::{Rcfile, from_disk::RcfileError, semver_group::SemverGroup},
     registry::config::RegistryConfig,
     sources::{InstancesRead, ShadowedCustomType, Sources},
     version_group::VersionGroup,
+    visit_packages::proposed_entries::EntryVerdict,
   },
   std::{
     collections::{BTreeSet, HashMap},
@@ -87,6 +88,9 @@ pub struct Context {
   /// Kept, with the semver groups, to place a catalog entry `fix` is to add.
   pub dependency_groups: Vec<GroupSelector>,
   pub semver_groups: Vec<SemverGroup>,
+  /// What the groups made of catalog entries `fix` is to add, where that is
+  /// not the version first asked for.
+  pub entry_verdicts: HashMap<(CatalogName, Name), EntryVerdict>,
 }
 
 impl Context {
@@ -135,6 +139,7 @@ impl Context {
       version_groups: groups.version,
       dependency_groups: groups.dependency,
       semver_groups: groups.semver,
+      entry_verdicts: HashMap::new(),
     })
   }
 

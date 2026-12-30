@@ -19,7 +19,7 @@ When no catalog yet exists and the project uses pnpm or Bun, Syncpack creates th
 
 When `pnpm-workspace.yaml` uses `include`, each catalog is read from and written to the file which owns it, and a catalog nobody owns goes in `pnpm-workspace.yaml`. A catalog which a config dependency owns is read and checked, but never written. An entry which would be added to it is [MissingFromConfigDependencyCatalog](STATUS_MISSING_FROM_CONFIG_DEPENDENCY_CATALOG). See [Included pnpm Files](REF_DEPENDENCY_TYPES#included-pnpm-files).
 
-An entry `fix` adds is given the version its own version group asks for, so that one `fix` is enough. Which group that is depends on the entry, not on the packages which use it. A [pinned](VERSION_GROUP_PINNED) group adds its pin, a [semver group](CONFIG_SEMVER_GROUPS) adds its range, and [snapTo](VERSION_GROUP_SNAPPED_TO) and [sameMinor](VERSION_GROUP_SAME_MINOR) groups add what they would ask for. When the group bans the dependency, nothing is added.
+Before `fix` adds an entry, the version group of that entry judges it as if it were already there, so that one `fix` is enough. Which group that is depends on the entry, not on the packages which use it. The entry is added as its group would have it: at a [pin](VERSION_GROUP_PINNED), in the range of a [semver group](CONFIG_SEMVER_GROUPS), or at what a [snapTo](VERSION_GROUP_SNAPPED_TO) or [sameMinor](VERSION_GROUP_SAME_MINOR) group asks for. The other instances of that group are compared with it from the first `lint`. Nothing is added when the group [bans](STATUS_MISSING_FROM_CATALOG_AND_BANNED_FROM_CATALOG) the dependency, or when the entry would be a [mismatch](STATUS_MISSING_FROM_CATALOG_AND_MISMATCHES_IN_CATALOG).
 
 A catalog is kept at the workspace root, so a relative path added to it is written as the root names it. `link:../../vendor/foo` in `packages/a` is added as `link:vendor/foo`.
 
@@ -105,6 +105,7 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 - [NotUsingCatalogAndCatalogUnknown](STATUS_NOT_USING_CATALOG_AND_CATALOG_UNKNOWN)
 - [MissingFromCatalogAndNonSemverMismatch](STATUS_MISSING_FROM_CATALOG_AND_NON_SEMVER_MISMATCH)
 - [MissingFromCatalogAndBannedFromCatalog](STATUS_MISSING_FROM_CATALOG_AND_BANNED_FROM_CATALOG)
+- [MissingFromCatalogAndMismatchesInCatalog](STATUS_MISSING_FROM_CATALOG_AND_MISMATCHES_IN_CATALOG)
 - [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE)
 - [AliasPackageMismatch](STATUS_ALIAS_PACKAGE_MISMATCH)
 - [CatalogCannotHoldSpecifier](STATUS_CATALOG_CANNOT_HOLD_SPECIFIER)

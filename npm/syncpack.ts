@@ -401,6 +401,7 @@ export type StatusCode =
   | 'DiffersToCatalogAndCatalogsDisagree'
   | 'MissingFromCatalogAndNonSemverMismatch'
   | 'MissingFromCatalogAndBannedFromCatalog'
+  | 'MissingFromCatalogAndMismatchesInCatalog'
   | 'CannotInferCatalogFile'
   | 'MissingFromConfigDependencyCatalog'
   | 'IsBannedInConfigDependency'

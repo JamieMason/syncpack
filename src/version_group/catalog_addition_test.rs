@@ -147,3 +147,66 @@ async fn an_entry_is_judged_under_its_dependency_group() {
   .await;
   assert!(!cycle.second_fix_wrote, "a second fix wrote");
 }
+
+/// Judge `react` in overrides and in catalog entries together, by `rule`, where
+/// the override pins it to `forced` and `a`, which is to use the catalog, has
+/// 17.0.0.
+async fn beside_an_override(forced: &str, rule: Value) -> FixCycle {
+  let workspace = format!("{WORKSPACE}overrides:\n  react: {forced}\n");
+  let mut peers = json!({"dependencies": ["react"], "dependencyTypes": ["pnpmOverrides", "pnpmCatalog"]});
+  peers.as_object_mut().unwrap().extend(rule.as_object().unwrap().clone());
+  TestBuilder::run_fix_cycle(|| {
+    TestBuilder::new()
+      .with_pnpm_catalogs(&workspace)
+      .with_packages(vec![json!({"name": "a", "version": "0.0.0", "dependencies": {"react": "17.0.0"}})])
+      .with_version_groups(vec![peers.clone(), catalog_group()])
+  })
+  .await
+}
+
+/// The state and raw specifier of the instance whose id ends with `suffix`.
+fn found(instances: &[crate::instance::Instance], suffix: &str) -> Option<(String, String)> {
+  instances.iter().find(|instance| instance.id.ends_with(suffix)).map(|instance| {
+    let state = instance.state.borrow().get_name();
+    (state, instance.descriptor.specifier.get_raw().to_string())
+  })
+}
+
+#[tokio::test]
+async fn the_first_lint_judges_peers_against_the_entry_fix_will_add() {
+  for (forced, preference) in [("19.0.0", "lowestSemver"), ("16.0.0", "highestSemver")] {
+    let cycle = beside_an_override(forced, json!({"preferVersion": preference})).await;
+    let (state, _) = found(&cycle.before.instances, "/overrides of pnpm-workspace.yaml").expect("an override");
+    assert_eq!(state, "DiffersToHighestOrLowestSemver", "{preference}");
+    assert!(!cycle.second_fix_wrote, "{preference}: a second fix wrote");
+  }
+}
+
+#[tokio::test]
+async fn an_entry_is_added_as_its_peers_need_it() {
+  let rule = json!({"policy": "sameMinor", "preferVersion": "highestSemver"});
+  let cycle = beside_an_override("17.1.0", rule).await;
+  assert!(!cycle.second_fix_wrote, "a second fix wrote");
+  let entry = found(&cycle.after.instances, "react in /catalog of pnpm-workspace.yaml").expect("an entry");
+  assert_eq!(entry.1, "17.1.0");
+}
+
+#[tokio::test]
+async fn an_entry_which_would_mismatch_its_peers_is_not_added() {
+  for (forced, rule) in [
+    ("19.0.0", json!({"policy": "sameRange"})),
+    ("17.1.0", json!({"policy": "sameMinor"})),
+  ] {
+    let cycle = beside_an_override(forced, rule.clone()).await;
+    let a = found(&cycle.before.instances, "react in /dependencies of a").expect("a uses react");
+    assert_eq!(a.0, "MissingFromCatalogAndMismatchesInCatalog", "{rule}");
+    assert_eq!(
+      found(&cycle.after.instances, "react in /catalog of pnpm-workspace.yaml"),
+      None,
+      "{rule}"
+    );
+    let (state, _) = found(&cycle.after.instances, "/overrides of pnpm-workspace.yaml").expect("an override");
+    assert!(state.starts_with("Satisfies"), "{rule}: {state}");
+    assert!(!cycle.second_fix_wrote, "{rule}: a second fix wrote");
+  }
+}

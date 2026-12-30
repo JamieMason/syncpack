@@ -11,22 +11,22 @@ use {
     source::Source,
     sources::SourceIdx,
     specifier::Specifier,
-    version_group::{Rule, VersionGroup},
+    version_group::Rule,
   },
   std::rc::Rc,
 };
 
 /// The entry, and the version group which will judge it.
-pub struct ProposedEntry<'a> {
+pub struct ProposedEntry {
   pub instance: Instance,
-  pub group: &'a VersionGroup,
+  pub group_idx: usize,
 }
 
 impl Context {
   /// `name` defined as `specifier` in the catalog called `catalog_name`.
   /// `None` when the project's package manager keeps no catalogs. The CLI
   /// filters do not apply: the entry is written whatever they select.
-  pub fn proposed_entry(&self, catalog_name: &CatalogName, name: &Name, specifier: &Rc<Specifier>) -> Option<ProposedEntry<'_>> {
+  pub fn proposed_entry(&self, catalog_name: &CatalogName, name: &Name, specifier: &Rc<Specifier>) -> Option<ProposedEntry> {
     let dependency_type = Rc::new(self.catalog_strategy.dep_type_of_catalog(catalog_name)?);
     let (source_idx, file_name) = self.catalog_file();
     let is_local_dependency = self.sources.find_package(name.as_str()).is_some();
@@ -64,9 +64,9 @@ impl Context {
     // the catalog definitions group, never to the catch-all after it. That
     // group lists only the catalogs the project has, and this one may be new.
     let (_catch_all, others) = self.version_groups.split_last()?;
-    let group = others
+    let group_idx = others
       .iter()
-      .find(|group| matches!(group.rule(), Rule::CatalogDefs) || selects(group.selector(), &candidate, grouped_as.as_str()))?;
+      .position(|group| matches!(group.rule(), Rule::CatalogDefs) || selects(group.selector(), &candidate, grouped_as.as_str()))?;
     let semver_range = self
       .semver_groups
       .iter()
@@ -76,7 +76,7 @@ impl Context {
     let id = Instance::format_id(&descriptor.key, &descriptor.dependency_type.path, &file_name);
     Some(ProposedEntry {
       instance: Instance::with_id(descriptor, id, semver_range, None),
-      group,
+      group_idx,
     })
   }
 

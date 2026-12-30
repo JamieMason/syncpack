@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L3, L4, L5, alias_package_mismatch::odd_aliases, catalog_addition::entry_to_add, plainest},
+  super::{Dependencies, DependencyCore, L1, L3, L4, L5, alias_package_mismatch::odd_aliases, plainest},
   crate::{
     catalog_name::CatalogName,
     catalog_strategy::CatalogStrategy,
@@ -327,7 +327,11 @@ pub(super) fn missing_from_catalog_by_name(
         .collect();
       let missing = pick_winning_specifier(&specifiers, prefer_highest)
         .map_err(|()| UnfixableInstance::MissingFromCatalogAndNonSemverMismatch(catalog_name.clone()))
-        .and_then(|winner| entry_to_add(catalog_name, &name, winner, dep, ctx))
+        // Its own group may have asked for another, or refused it
+        .and_then(|winner| {
+          let judged = ctx.entry_verdicts.get(&(catalog_name.clone(), name.clone()));
+          judged.cloned().unwrap_or(Ok(winner))
+        })
         .and_then(|entry| missing_from_catalog(catalog_name, entry, ctx.catalog_strategy));
       (name, missing)
     })

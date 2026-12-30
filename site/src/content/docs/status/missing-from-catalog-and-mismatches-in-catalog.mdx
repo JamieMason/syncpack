@@ -1,0 +1,22 @@
+---
+title: MissingFromCatalogAndMismatchesInCatalog
+status: unfixable
+description: Dependency is missing from a catalog, where the entry for it would be a mismatch
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance does not use the `catalog:` protocol
+- ✓ It is to use a catalog which does not define the dependency
+- ✘ The entry `fix` would add would not satisfy the version group of that catalog entry, and `fix` could not correct that
+- ? Syncpack does not add an entry it would then report
+
+For example, a [Same Range](VERSION_GROUP_SAME_RANGE) group covers overrides and catalog entries, an override has `19.0.0` and a package which is to use the catalog has `17.0.0`. An entry of `17.0.0` would not satisfy the override, so nothing is added.
+
+Change the package's version or the other versions in that group, so that the entry would agree with them.
+
+## Severity
+
+<SeverityUnfixable />

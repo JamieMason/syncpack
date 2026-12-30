@@ -185,15 +185,6 @@ fn at_version_of(specifier: &Specifier, target: &Specifier) -> Option<Rc<Specifi
   }
 }
 
-/// The specifier of an entry `fix` adds to a catalog this group judges, as the
-/// group would have it. `entry` is not one of the project's instances yet.
-pub(super) fn specifier_of_new_entry(entry: &Instance) -> Rc<Specifier> {
-  let actual_specifier = &entry.descriptor.specifier;
-  visit_instance_at_correct_minor(entry, actual_specifier);
-  let expected = entry.expected_specifier.borrow().clone();
-  expected.unwrap_or_else(|| Rc::clone(actual_specifier))
-}
-
 fn visit_instance_at_correct_minor(instance: &Instance, actual_specifier: &Rc<Specifier>) {
   if instance.must_match_preferred_semver_range() {
     debug!("{L5}it belongs to a semver group");

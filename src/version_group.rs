@@ -16,7 +16,7 @@ use {
     dependency::UpdateName,
     errors::UnsupportedConfigError,
     group_selector::GroupSelector,
-    instance::{Instance, severity::SeverityMap},
+    instance::{Instance, InstanceIdx, severity::SeverityMap},
     registry::updates::RegistryUpdates,
     sources::Sources,
   },
@@ -35,7 +35,6 @@ mod banned;
 #[path = "version_group/bun_catalog_test.rs"]
 mod bun_catalog_test;
 mod catalog;
-mod catalog_addition;
 #[cfg(test)]
 #[path = "version_group/catalog_addition_test.rs"]
 mod catalog_addition_test;
@@ -183,6 +182,25 @@ impl VersionGroup {
 
   pub fn dependencies(&self) -> &Dependencies {
     &self.dependencies
+  }
+
+  /// Add an instance of a dependency to a group which may not have it yet.
+  pub fn add_instance(&mut self, idx: InstanceIdx, instance: &Instance) {
+    let name = instance.descriptor.internal_name.to_string();
+    self
+      .dependencies
+      .entry(name.clone())
+      .or_insert_with(|| DependencyCore::new(name))
+      .add_instance(idx, instance);
+  }
+
+  /// Take out the instances at `first` and after, and any dependency left with
+  /// none.
+  pub fn forget_instances_from(&mut self, first: usize) {
+    for dep in self.dependencies.values_mut() {
+      dep.instances.retain(|idx| idx.0 < first);
+    }
+    self.dependencies.retain(|_, dep| !dep.instances.is_empty());
   }
 
   pub fn rule(&self) -> &Rule {
