@@ -348,6 +348,7 @@ fn rcfile_catalog_dep_type_names_uses_flag() {
     strategy: Strategy::VersionsByName,
     source: crate::source::SourceKind::PackageJson,
     catalog: None,
+    is_custom: false,
   });
   // Add an actual auto-gen catalog dep type.
   rcfile.all_dependency_types.push(DependencyType {
@@ -357,6 +358,7 @@ fn rcfile_catalog_dep_type_names_uses_flag() {
     strategy: Strategy::VersionsByName,
     source: crate::source::SourceKind::PnpmWorkspace,
     catalog: Some(CatalogName::Default),
+    is_custom: false,
   });
   let names = rcfile.catalog_dep_type_names_for_test();
   assert_eq!(names, vec!["pnpmCatalog".to_string()]);

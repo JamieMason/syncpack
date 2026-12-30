@@ -19,6 +19,7 @@ fn make_dep_type() -> DependencyType {
     strategy: Strategy::VersionsByName,
     source: SourceKind::PackageJson,
     catalog: None,
+    is_custom: false,
   }
 }
 

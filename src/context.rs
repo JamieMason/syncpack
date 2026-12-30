@@ -19,10 +19,13 @@ use {
     instance::Instance,
     rcfile::{Rcfile, from_disk::RcfileError},
     registry::config::RegistryConfig,
-    sources::{InstancesRead, Sources},
+    sources::{InstancesRead, ShadowedCustomType, Sources},
     version_group::VersionGroup,
   },
-  std::{collections::HashMap, mem},
+  std::{
+    collections::{BTreeSet, HashMap},
+    mem,
+  },
   thiserror::Error,
 };
 
@@ -68,6 +71,8 @@ pub struct Context {
   pub registry_config: RegistryConfig,
   /// Registry config lines which are read but never acted on.
   pub config_warnings: Vec<ConfigWarning>,
+  /// Custom types which read entries that built-in types read already.
+  pub shadowed_custom_types: BTreeSet<ShadowedCustomType>,
   /// Sole owner of every `Source` reference. Pnpm yaml is a unit-variant
   /// slot; the actual file lives on `disk.pnpm_workspace`.
   pub sources: Sources,
@@ -90,12 +95,13 @@ impl Context {
     config.rcfile.all_dependency_types.extend(dep_types);
     let mut groups = Groups::from_config(&mut config, &sources)?;
 
-    let read = if config.cli.subcommand.reads_instances() {
+    let mut read = if config.cli.subcommand.reads_instances() {
       sources.read_instances(&disk, &config.rcfile.all_dependency_types)
     } else {
       InstancesRead::default()
     };
 
+    let shadowed_custom_types = mem::take(&mut read.shadowed_custom_types);
     let names = GroupedNames::new(&read.names, &groups.dependency);
     let memberships = find_memberships(&read, &names, &groups, config.cli.filters.as_ref(), &sources);
     let GroupedNames {
@@ -111,6 +117,7 @@ impl Context {
       instances,
       registry_config: RegistryConfig::default(),
       config_warnings: vec![],
+      shadowed_custom_types,
       sources,
       version_groups: groups.version,
     })

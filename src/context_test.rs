@@ -753,3 +753,47 @@ mod writes_go_to_the_file_the_instance_came_from {
     assert!(is_dirty(&ctx, PnpmFileId::Root));
   }
 }
+
+/// npm's `overrides` in the root `package.json`, read by the built-in type and
+/// by a custom type, each pinned to a different version.
+fn overrides_read_twice() -> TestBuilder {
+  TestBuilder::new()
+    .with_manifest_at(
+      "package.json",
+      json!({"name": "root", "version": "0.0.0", "overrides": {"foo": "1.0.0", "@a/b": "1.0.0"}}),
+    )
+    .with_config(json!({
+      "customTypes": {"mine": {"strategy": "versionsByName", "path": "overrides"}},
+      "versionGroups": [
+        {"dependencyTypes": ["overrides"], "pinVersion": "2.0.0"},
+        {"dependencyTypes": ["mine"], "pinVersion": "3.0.0"}
+      ]
+    }))
+}
+
+#[tokio::test]
+async fn a_custom_type_does_not_read_what_a_built_in_type_reads() {
+  let ctx = overrides_read_twice().run().await;
+  let types_of = |name: &str| -> Vec<&str> {
+    ctx
+      .instances
+      .iter()
+      .filter(|instance| &*instance.descriptor.name == name)
+      .map(|instance| instance.descriptor.dependency_type.name.as_str())
+      .collect()
+  };
+  assert_eq!(types_of("foo"), ["overrides"]);
+  assert_eq!(types_of("@a/b"), ["overrides"]);
+  let shadowed: Vec<(&str, &str)> = ctx
+    .shadowed_custom_types
+    .iter()
+    .map(|shadowed| (shadowed.custom_type.as_str(), shadowed.built_in_type.as_str()))
+    .collect();
+  assert_eq!(shadowed, [("mine", "overrides")]);
+}
+
+#[tokio::test]
+async fn one_fix_settles_an_entry_which_a_custom_type_also_names() {
+  let [_, after] = crate::test::after_fix::before_and_after_fix(overrides_read_twice).await;
+  assert_eq!(after, ["root 2.0.0 IsIdenticalToPin 2.0.0"]);
+}

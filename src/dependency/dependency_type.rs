@@ -45,6 +45,9 @@ pub struct DependencyType {
   /// The catalog whose block it reads: a built-in catalog dep type, or a
   /// customType pointed at the same block.
   pub catalog: Option<CatalogName>,
+  /// Set for one from `customTypes`, which gives way to a built-in type where
+  /// both read the same entry.
+  pub is_custom: bool,
 }
 
 impl DependencyType {
@@ -81,6 +84,7 @@ impl DependencyType {
       strategy,
       source,
       catalog: None,
+      is_custom: false,
     })
   }
 

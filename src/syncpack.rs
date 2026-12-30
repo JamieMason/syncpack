@@ -9,17 +9,17 @@ use {
     env::Env,
     errors::SyncpackError,
     logger,
-    rcfile::Rcfile,
+    rcfile::{Rcfile, from_disk},
     registry::{client::RegistryClient, config::RegistryConfig, release_age::ReleaseAgePolicy, updates::RegistryUpdates},
     source_patterns::get_source_patterns,
-    sources::Sources,
+    sources::{ShadowedCustomType, Sources},
     tui::Tui,
     unmatched_sources::report_unmatched_sources,
     visit_formatting::visit_formatting,
     visit_packages::visit_packages,
   },
   log::log,
-  std::{mem, sync::Arc},
+  std::{collections::BTreeSet, mem, sync::Arc},
 };
 
 /// Run the full syncpack CLI using injected dependencies
@@ -41,6 +41,7 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
   let (registry_config, registry_warnings) = load_registry_config(&cli, io, env, &disk)?;
+  let rcfile_name = from_disk::name_of(&disk.cwd, &rcfile.filepath);
 
   let config = Config {
     cli,
@@ -54,12 +55,29 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   let dep_types = CatalogStrategy::of(&disk).dep_types(&disk)?;
   let sources = Sources::from_disk(&disk, &file_paths);
   Context::create(config, disk, sources, dep_types)
-    .map(|ctx| Context {
-      registry_config,
-      config_warnings: registry_warnings,
-      ..ctx
+    .map(|ctx| {
+      let custom_type_warnings = warn_of_shadowed_custom_types(&ctx.shadowed_custom_types, &rcfile_name);
+      Context {
+        registry_config,
+        config_warnings: registry_warnings.into_iter().chain(custom_type_warnings).collect(),
+        ..ctx
+      }
     })
     .map_err(SyncpackError::ContextError)
+}
+
+fn warn_of_shadowed_custom_types<'a>(
+  shadowed: &'a BTreeSet<ShadowedCustomType>,
+  rcfile_name: &'a str,
+) -> impl Iterator<Item = ConfigWarning> + 'a {
+  shadowed.iter().map(|shadowed| ConfigWarning {
+    source: rcfile_name.to_string(),
+    key: format!("customTypes.{}", shadowed.custom_type),
+    message: format!(
+      "reads entries which the {} dependency type reads; syncpack ignores the custom type there",
+      shadowed.built_in_type
+    ),
+  })
 }
 
 /// How to reach the npm registry, which only `update` needs to know.

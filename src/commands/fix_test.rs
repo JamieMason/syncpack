@@ -3611,18 +3611,17 @@ mod custom_types_by_owner {
     assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
   }
 
+  /// The built-in catalog type has this entry, so a rule for the custom type
+  /// has nothing to apply to.
   #[tokio::test]
-  async fn the_nested_entries_of_the_default_catalog_are_rewritten_in_the_included_file() {
+  async fn nothing_is_written_for_an_entry_a_built_in_type_reads() {
     let run = fix(
       "include:\n  ./c.yaml: [catalog, catalogMode]\n",
       &[("c.yaml", "catalog:\n  entries:\n    request: ^2.0.0\n  mode: strict\n")],
       "catalog.entries",
     )
     .await;
-    assert_eq!(
-      written(&run, "c.yaml").as_deref(),
-      Some("catalog:\n  entries:\n    request: 1.0.0\n  mode: strict\n")
-    );
+    assert_eq!(written(&run, "c.yaml"), None, "c.yaml is not written");
     assert_eq!(written(&run, "pnpm-workspace.yaml"), None, "pnpm-workspace.yaml is not written");
   }
 

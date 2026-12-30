@@ -3646,21 +3646,11 @@ mod custom_types_which_read_a_catalog {
     let definition = format!("{holder} 1.0.0 IsCatalogDefinition 1.0.0");
     assert_eq!(
       before,
-      [
-        "a catalog: IsCatalog catalog:",
-        "b 1.0.0 DiffersToCatalog catalog:",
-        &definition,
-        &definition
-      ]
+      ["a catalog: IsCatalog catalog:", "b 1.0.0 DiffersToCatalog catalog:", &definition]
     );
     assert_eq!(
       after,
-      [
-        "a catalog: IsCatalog catalog:",
-        "b catalog: IsCatalog catalog:",
-        &definition,
-        &definition
-      ]
+      ["a catalog: IsCatalog catalog:", "b catalog: IsCatalog catalog:", &definition]
     );
   }
 

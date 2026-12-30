@@ -20,6 +20,7 @@ fn pkg_json_dep_type(name: &str, path: &str, strategy: Strategy) -> DependencyTy
     strategy,
     source: SourceKind::PackageJson,
     catalog: None,
+    is_custom: false,
   }
 }
 
@@ -31,6 +32,7 @@ fn pnpm_yaml_user_dep_type(name: &str, path: &str) -> DependencyType {
     strategy: Strategy::VersionsByName,
     source: SourceKind::PnpmWorkspace,
     catalog: None,
+    is_custom: false,
   }
 }
 
@@ -42,6 +44,7 @@ fn auto_gen_pnpm_catalog_dep_type(catalog_name: CatalogName) -> DependencyType {
     strategy: Strategy::VersionsByName,
     source: SourceKind::PnpmWorkspace,
     catalog: Some(catalog_name),
+    is_custom: false,
   }
 }
 
@@ -53,6 +56,7 @@ fn name_version_props_dep_type(name: &str, name_path: &str, path: &str) -> Depen
     strategy: Strategy::NameAndVersionProps,
     source: SourceKind::PackageJson,
     catalog: None,
+    is_custom: false,
   }
 }
 
@@ -220,6 +224,7 @@ fn iter_silent_skip_on_no_match() {
     strategy: Strategy::NameAndVersionProps,
     source: SourceKind::PnpmWorkspace,
     catalog: None,
+    is_custom: false,
   }];
   let descriptors: Vec<_> = sources.iter_instances(&disk, &dep_types).collect();
   assert!(descriptors.is_empty());
@@ -1100,6 +1105,10 @@ mod custom_types_by_owner {
 
   /// (name, file) of each instance of the custom type `trusted`, sorted
   async fn read_trusted(root: &str, files: &[(&str, &str)], path: &str) -> Vec<(String, String)> {
+    rows_of(&project(root, files, path).await, "trusted")
+  }
+
+  async fn project(root: &str, files: &[(&str, &str)], path: &str) -> crate::context::Context {
     let mut builder = TestBuilder::new()
       .with_pnpm_catalogs(root)
       .with_config(json!({"customTypes": {"trusted": {"strategy": "versionsByName", "path": path, "source": "PnpmWorkspace"}}}))
@@ -1107,11 +1116,15 @@ mod custom_types_by_owner {
     for (file, contents) in files {
       builder = builder.with_text_file(file, contents);
     }
-    let ctx = builder.run().await;
+    builder.run().await
+  }
+
+  /// (name, file) of each instance of the dependency type `name`, sorted
+  fn rows_of(ctx: &crate::context::Context, name: &str) -> Vec<(String, String)> {
     let mut rows: Vec<_> = ctx
       .instances
       .iter()
-      .filter(|instance| instance.descriptor.dependency_type.name == "trusted")
+      .filter(|instance| instance.descriptor.dependency_type.name == name)
       .map(|instance| {
         let file = instance.id.rsplit_once(" of ").map_or("", |(_, file)| file);
         (instance.descriptor.name.to_string(), file.to_string())
@@ -1125,26 +1138,27 @@ mod custom_types_by_owner {
     (name.to_string(), file.to_string())
   }
 
+  /// `built_in` reads `dependency` from `file`, and `trusted` naming the same
+  /// entry finds it in that file too, so adds nothing.
+  async fn assert_left_to(built_in: &str, dependency: &str, file: &str, root: &str, files: &[(&str, &str)], path: &str) {
+    let ctx = project(root, files, path).await;
+    assert_eq!(rows_of(&ctx, built_in), [row(dependency, file)], "{path}");
+    assert_eq!(rows_of(&ctx, "trusted"), [], "{path}");
+    assert_eq!(ctx.shadowed_custom_types.len(), 1, "{path}");
+  }
+
   #[tokio::test]
   async fn a_named_catalog_is_read_from_the_file_which_owns_it() {
-    let rows = read_trusted(
-      "include:\n  ./c.yaml: [catalogs.shared]\n",
-      &[("c.yaml", "catalogs:\n  shared:\n    react: ^19.0.0\n")],
-      "catalogs.shared",
-    )
-    .await;
-    assert_eq!(rows, [row("react", "c.yaml")]);
+    let root = "include:\n  ./c.yaml: [catalogs.shared]\n";
+    let files = [("c.yaml", "catalogs:\n  shared:\n    react: ^19.0.0\n")];
+    assert_left_to("pnpmCatalog:shared", "react", "c.yaml", root, &files, "catalogs.shared").await;
   }
 
   #[tokio::test]
   async fn a_catalog_whose_name_contains_a_slash_is_read_from_the_file_which_owns_it() {
-    let rows = read_trusted(
-      "include:\n  ./sub/c.yaml: [catalogs.a/b]\n",
-      &[("sub/c.yaml", "catalogs:\n  a/b:\n    react: ^18.0.0\n")],
-      "catalogs.a~1b",
-    )
-    .await;
-    assert_eq!(rows, [row("react", "sub/c.yaml")]);
+    let root = "include:\n  ./sub/c.yaml: [catalogs.a/b]\n";
+    let files = [("sub/c.yaml", "catalogs:\n  a/b:\n    react: ^18.0.0\n")];
+    assert_left_to("pnpmCatalog:a/b", "react", "sub/c.yaml", root, &files, "catalogs.a~1b").await;
   }
 
   #[tokio::test]
@@ -1153,20 +1167,16 @@ mod custom_types_by_owner {
       ("catalog", "catalog:\n  react: ^19.0.0\n"),
       ("catalogs.default", "catalogs:\n  default:\n    react: ^19.0.0\n"),
     ] {
-      let rows = read_trusted("include:\n  ./c.yaml: [catalog]\n", &[("c.yaml", file)], path).await;
-      assert_eq!(rows, [row("react", "c.yaml")], "{path}");
+      let root = "include:\n  ./c.yaml: [catalog]\n";
+      assert_left_to("pnpmCatalog", "react", "c.yaml", root, &[("c.yaml", file)], path).await;
     }
   }
 
   #[tokio::test]
   async fn the_nested_entries_of_the_default_catalog_are_read_from_its_owner() {
-    let rows = read_trusted(
-      "include:\n  ./c.yaml: [catalog, catalogMode]\n",
-      &[("c.yaml", "catalog:\n  entries:\n    react: ^19.0.0\n  mode: strict\n")],
-      "catalog.entries",
-    )
-    .await;
-    assert_eq!(rows, [row("react", "c.yaml")]);
+    let root = "include:\n  ./c.yaml: [catalog, catalogMode]\n";
+    let files = [("c.yaml", "catalog:\n  entries:\n    react: ^19.0.0\n  mode: strict\n")];
+    assert_left_to("pnpmCatalog", "react", "c.yaml", root, &files, "catalog.entries").await;
   }
 
   #[tokio::test]
@@ -1226,13 +1236,9 @@ mod custom_types_by_owner {
 
   #[tokio::test]
   async fn overrides_are_still_read_from_the_file_which_owns_them() {
-    let rows = read_trusted(
-      "include:\n  ./c.yaml: [overrides]\n",
-      &[("c.yaml", "overrides:\n  zoo: ^1.0.0\n")],
-      "overrides",
-    )
-    .await;
-    assert_eq!(rows, [row("zoo", "c.yaml")]);
+    let root = "include:\n  ./c.yaml: [overrides]\n";
+    let files = [("c.yaml", "overrides:\n  zoo: ^1.0.0\n")];
+    assert_left_to("pnpmOverrides", "zoo", "c.yaml", root, &files, "overrides").await;
   }
 
   #[tokio::test]
@@ -1360,14 +1366,18 @@ mod rebased_specifiers {
       json!({"customTypes": {"trusted": {"strategy": "versionsByName", "path": "overrides", "source": "PnpmWorkspace"}}}),
     )
     .await;
-    let mut rows: Vec<_> = ctx
+    let rows: Vec<_> = ctx
       .instances
       .iter()
-      .filter(|instance| instance.descriptor.dependency_type.name == "trusted")
-      .map(|instance| instance.descriptor.specifier.get_raw().to_string())
+      .filter(|instance| &*instance.descriptor.name == "a")
+      .map(|instance| {
+        (
+          instance.descriptor.dependency_type.name.as_str(),
+          instance.descriptor.specifier.get_raw().to_string(),
+        )
+      })
       .collect();
-    rows.sort();
-    assert_eq!(rows, ["link:vendor/a"]);
+    assert_eq!(rows, [("pnpmOverrides", "link:vendor/a".to_string())]);
   }
 
   /// (id, in_root_terms) of each instance whose id ends with ` of {file}`

@@ -1425,6 +1425,7 @@ mod disk_ops {
       strategy: Strategy::VersionsByName,
       source: SourceKind::PackageJson,
       catalog: None,
+      is_custom: false,
     };
     let instance = make_instance("react", dep_type, "18.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1442,6 +1443,7 @@ mod disk_ops {
       strategy: Strategy::VersionsByName,
       source: SourceKind::PackageJson,
       catalog: None,
+      is_custom: false,
     };
     let instance = make_instance("@scope/lib", dep_type, "2.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1460,6 +1462,7 @@ mod disk_ops {
       strategy: Strategy::VersionsByName,
       source: SourceKind::PackageJson,
       catalog: None,
+      is_custom: false,
     };
     let instance = make_instance("@scope/lib", dep_type, "2.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1478,6 +1481,7 @@ mod disk_ops {
       strategy: Strategy::VersionsByName,
       source: SourceKind::PackageJson,
       catalog: None,
+      is_custom: false,
     };
     let instance = make_instance("react", dep_type, "18.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1494,6 +1498,7 @@ mod disk_ops {
       strategy: Strategy::NameAndVersionProps,
       source: SourceKind::PackageJson,
       catalog: None,
+      is_custom: false,
     };
     let instance = make_instance("pkg", dep_type, "2.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1511,6 +1516,7 @@ mod disk_ops {
       strategy: Strategy::NamedVersionString,
       source: SourceKind::PackageJson,
       catalog: None,
+      is_custom: false,
     };
     let instance = make_instance("pnpm", dep_type, "8.0.0");
     copy_expected_specifier_json(&mut file, &instance);
@@ -1528,6 +1534,7 @@ mod disk_ops {
       strategy: Strategy::UnnamedVersionString,
       source: SourceKind::PackageJson,
       catalog: None,
+      is_custom: false,
     };
     let instance = make_instance("node", dep_type, ">=18");
     copy_expected_specifier_json(&mut file, &instance);

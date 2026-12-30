@@ -26,11 +26,17 @@ pub mod update_group;
 pub mod value_group;
 
 pub fn compute_all_dependency_types(custom_types: &BTreeMap<String, CustomType>) -> Result<Vec<DependencyType>, UnsupportedConfigError> {
-  default_dependency_types()
+  let built_in = default_dependency_types();
+  let built_in = built_in
     .iter()
-    .chain(custom_types.iter())
-    .map(|(name, custom_type)| DependencyType::new(name, custom_type))
-    .collect()
+    .map(|(name, built_in_type)| DependencyType::new(name, built_in_type));
+  let custom = custom_types.iter().map(|(name, custom_type)| {
+    DependencyType::new(name, custom_type).map(|dependency_type| DependencyType {
+      is_custom: true,
+      ..dependency_type
+    })
+  });
+  built_in.chain(custom).collect()
 }
 
 /// The dependency types syncpack knows without any `customTypes` config.

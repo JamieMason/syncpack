@@ -148,5 +148,6 @@ fn catalog_dep_type(catalog_name: CatalogName, name_prefix: &str, source: Source
     strategy: Strategy::VersionsByName,
     source,
     catalog: Some(catalog_name),
+    is_custom: false,
   }
 }

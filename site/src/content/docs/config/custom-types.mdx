@@ -232,6 +232,16 @@ Only two locations have their keys read as [pnpm override keys](REF_DEPENDENCY_T
 
 Must be `"versionsByName"`.
 
+## Entries a built-in type reads
+
+A custom type gets no instance for an entry which a built-in type already reads, such as npm `overrides` or a catalog. The built-in type keeps it, and syncpack warns:
+
+```
+.syncpackrc.json: customTypes.mine reads entries which the overrides dependency type reads; syncpack ignores the custom type there
+```
+
+A version group or `--dependency-types` filter which names the custom type does not apply to those entries. Name the built-in type instead, such as `overrides`, `pnpmOverrides` or `pnpmCatalog`.
+
 ## Reading from pnpm-workspace.yaml
 
 By default a custom type reads from each `package.json`. Set `source` to `"PnpmWorkspace"` to read from `pnpm-workspace.yaml` instead, which is how the built-in `pnpmOverrides` type is defined.
@@ -253,7 +263,7 @@ trustedDependencies:
 }
 ```
 
-When `pnpm-workspace.yaml` uses `include`, the custom type reads the file which owns the first segment of its `path`, or the owner of the catalog for `/catalogs/<name>`. A setting no file owns is read from `pnpm-workspace.yaml`. If a config dependency owns the setting, syncpack reads and checks it but never writes to it, so a value `fix` would change is reported with a status ending `InConfigDependency`. See [Included pnpm Files](REF_DEPENDENCY_TYPES#included-pnpm-files).
+When `pnpm-workspace.yaml` uses `include`, the custom type reads the file which owns the first segment of its `path`. A setting no file owns is read from `pnpm-workspace.yaml`. If a config dependency owns the setting, syncpack reads and checks it but never writes to it, so a value `fix` would change is reported with a status ending `InConfigDependency`. See [Included pnpm Files](REF_DEPENDENCY_TYPES#included-pnpm-files).
 
 ### \[name\].source <Badge text="Optional" variant="note" />
 

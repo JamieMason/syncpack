@@ -14,6 +14,7 @@ use {
     dependency::{DependencyType, Strategy},
     disk::{Disk, PnpmFileId, PnpmWorkspace, YarnFlavour, package_map_pointer, reads_in_root_terms, yarn_catalogs_view},
     instance::{InstanceDescriptor, Name, OverrideExemption},
+    json_pointer,
     npm_override_key::{NpmOverride, visit_overrides},
     parallel::{chunk_size, par_map},
     pnpm_override_key::{OverrideKey, parse_override_key},
@@ -25,7 +26,7 @@ use {
   serde_json::Value,
   std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
   },
 };
@@ -39,6 +40,8 @@ pub struct InstancesRead {
   pub names: Vec<Name>,
   /// For each of `descriptors`, where its name is in `names`
   pub name_positions: Vec<usize>,
+  /// Each custom type which read an entry a built-in type also reads
+  pub shadowed_custom_types: BTreeSet<ShadowedCustomType>,
 }
 
 impl Sources {
@@ -61,6 +64,7 @@ impl Sources {
     let reads = self.dependency_reads(disk, &dep_types, &yaml_json);
     let found = find_on_threads(&reads, disk.yarn_flavour);
     let mut read = share_names_and_specifiers(&found, &dep_types, &self.local_package_names());
+    read.leave_entries_to_built_in_types();
     self.mark_where_they_were_read(disk, &mut read.descriptors);
     read
   }
@@ -509,6 +513,7 @@ fn share_names_and_specifiers(
     descriptors: Vec::with_capacity(total),
     names: vec![],
     name_positions: Vec::with_capacity(total),
+    shadowed_custom_types: BTreeSet::new(),
   };
   let mut name_is_local: Vec<bool> = vec![];
   let mut position_of_name: HashMap<&str, usize> = HashMap::new();
@@ -558,6 +563,61 @@ fn share_names_and_specifiers(
     }
   }
   out
+}
+
+/// A custom type which read an entry a built-in type also reads.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ShadowedCustomType {
+  pub custom_type: String,
+  pub built_in_type: String,
+}
+
+impl InstancesRead {
+  /// One entry of one file is one instance: a custom type gets none where a
+  /// built-in type has read the entry already, or two version groups could each
+  /// rewrite it in turn.
+  fn leave_entries_to_built_in_types(&mut self) {
+    if !self.descriptors.iter().any(|descriptor| descriptor.dependency_type.is_custom) {
+      return;
+    }
+    let built_in_entries: HashMap<(usize, String), &str> = self
+      .descriptors
+      .iter()
+      .filter(|descriptor| !descriptor.dependency_type.is_custom)
+      .map(|descriptor| (entry_of(descriptor), descriptor.dependency_type.name.as_str()))
+      .collect();
+    let shadowed: Vec<Option<ShadowedCustomType>> = self
+      .descriptors
+      .iter()
+      .map(|descriptor| {
+        let built_in_type = descriptor
+          .dependency_type
+          .is_custom
+          .then(|| built_in_entries.get(&entry_of(descriptor)))
+          .flatten()?;
+        Some(ShadowedCustomType {
+          custom_type: descriptor.dependency_type.name.clone(),
+          built_in_type: built_in_type.to_string(),
+        })
+      })
+      .collect();
+    let mut is_shadowed = shadowed.iter().map(Option::is_some);
+    self.descriptors.retain(|_| !is_shadowed.next().unwrap_or_default());
+    let mut is_shadowed = shadowed.iter().map(Option::is_some);
+    self.name_positions.retain(|_| !is_shadowed.next().unwrap_or_default());
+    self.shadowed_custom_types = shadowed.into_iter().flatten().collect();
+  }
+}
+
+/// Which file an instance was read from, and where in it.
+fn entry_of(descriptor: &InstanceDescriptor) -> (usize, String) {
+  let dependency_type = &descriptor.dependency_type;
+  let pointer = match &descriptor.write_pointer {
+    Some(write_pointer) => write_pointer.to_string(),
+    None if matches!(dependency_type.strategy, Strategy::VersionsByName) => json_pointer::child(&dependency_type.path, &descriptor.key),
+    None => dependency_type.path.clone(),
+  };
+  (descriptor.source_idx.0, pointer)
 }
 
 /// Call `found` with the name and specifier of every dependency of one

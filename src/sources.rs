@@ -14,7 +14,7 @@ mod read_instances;
 #[path = "sources_test.rs"]
 mod sources_test;
 
-pub use read_instances::InstancesRead;
+pub use read_instances::{InstancesRead, ShadowedCustomType};
 
 /// Index into the `Sources.all` arena.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
