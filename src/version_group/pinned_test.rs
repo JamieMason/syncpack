@@ -2,6 +2,7 @@ use {
   crate::{
     instance::{FixableInstance::*, InstanceState, SuspectInstance::*, ValidInstance::*},
     test::{
+      after_fix::before_and_after_fix,
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
     },
@@ -812,4 +813,30 @@ async fn an_instance_identical_to_the_pin_says_when_its_semver_group_is_not_appl
     let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
     assert_eq!(instance.state.borrow().get_name(), state, "{range}");
   }
+}
+
+/// A catalog defines what `catalog:` means, so it can't say `catalog:` itself.
+#[tokio::test]
+async fn a_pin_to_a_catalog_leaves_the_catalog_itself_alone() {
+  let new = || {
+    TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  foo: 1.0.0\n")
+      .with_package(json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}))
+      .with_version_group(json!({"dependencies": ["foo"], "pinVersion": "catalog:"}))
+  };
+  let [before, after] = before_and_after_fix(new).await;
+  assert_eq!(
+    before,
+    [
+      "a 1.0.0 DiffersToPin catalog:",
+      "pnpm-workspace.yaml 1.0.0 IsCatalogDefinition 1.0.0",
+    ]
+  );
+  assert_eq!(
+    after,
+    [
+      "a catalog: IsIdenticalToPin catalog:",
+      "pnpm-workspace.yaml 1.0.0 IsCatalogDefinition 1.0.0",
+    ]
+  );
 }

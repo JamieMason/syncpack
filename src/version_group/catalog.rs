@@ -110,8 +110,9 @@ fn visit_instance(instance: &Instance, ctx: &Context, catalog_count: usize, miss
   debug!("{L5}fell through every catalog branch — stays Unknown (unexpected)");
 }
 
-/// A catalog definition is valid as it is.
-fn mark_catalog_definition(instance: &Instance) {
+/// A catalog definition is what `catalog:` points at, so a rule which asks for
+/// `catalog:` has nothing to ask of it.
+pub(super) fn mark_catalog_definition(instance: &Instance) {
   debug!("{L3}it is a catalog definition");
   debug!("{L4}mark as catalog definition");
   instance.mark_valid(ValidInstance::IsCatalogDefinition, &instance.descriptor.specifier);

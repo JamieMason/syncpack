@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, L1, L2, L3, L4, L5, L6, L7, L8},
+  super::{Dependencies, L1, L2, L3, L4, L5, L6, L7, L8, catalog::mark_catalog_definition},
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, SuspectInstance, ValidInstance},
@@ -32,6 +32,9 @@ fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
   }
   if instance.already_equals(pinned_specifier) {
     return accept_the_pinned_specifier(instance, pinned_specifier);
+  }
+  if instance.is_a_definition_which_cannot_take(pinned_specifier) {
+    return mark_catalog_definition(instance);
   }
   debug!("{L3}it depends on the local instance");
   debug!("{L4}its version number (without a range):");

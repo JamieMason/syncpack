@@ -166,6 +166,12 @@ impl Instance {
     self.catalog_name().is_some()
   }
 
+  /// Would writing `specifier` leave a catalog saying `catalog:`? A catalog is
+  /// what `catalog:` refers to, so its own entries can't say it.
+  pub fn is_a_definition_which_cannot_take(&self, specifier: &Rc<Specifier>) -> bool {
+    self.is_catalog_instance() && specifier.is_catalog() && !self.already_equals(specifier)
+  }
+
   /// Has it been found to use `workspace:` for a package not developed here?
   pub fn is_missing_its_local_package(&self) -> bool {
     matches!(
