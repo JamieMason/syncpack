@@ -40,11 +40,23 @@ pub struct DependencyType {
   /// Defaults to `PackageJson` for user `customTypes`. Auto-generated
   /// catalog dep types set explicitly.
   pub source: SourceKind,
-  /// Set only for the built-in catalog dep types; user customTypes get None.
+  /// The catalog whose block it reads: a built-in catalog dep type, or a
+  /// customType pointed at the same block.
   pub catalog: Option<CatalogName>,
 }
 
 impl DependencyType {
+  /// A custom type can read a catalog's block too, and what it finds there are
+  /// that catalog's definitions, like any other.
+  pub fn mark_those_which_read_a_catalog(dep_types: &mut [DependencyType], catalog_types: &[DependencyType]) {
+    for dep_type in dep_types {
+      let reads_the_same_block = |catalog: &&DependencyType| catalog.source == dep_type.source && catalog.path == dep_type.path;
+      if let Some(catalog_type) = catalog_types.iter().find(reads_the_same_block) {
+        dep_type.catalog = catalog_type.catalog.clone();
+      }
+    }
+  }
+
   pub fn new(name: &str, config: &CustomType) -> Result<DependencyType, UnsupportedConfigError> {
     let strategy = Strategy::new(&config.strategy).ok_or_else(|| UnsupportedConfigError::InvalidStrategy {
       name: name.to_string(),

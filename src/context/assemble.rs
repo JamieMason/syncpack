@@ -29,10 +29,11 @@ pub(super) fn assemble_instances(
   let mut dependencies: Vec<DependenciesByPosition> = groups.version.iter().map(|_| DependenciesByPosition::new()).collect();
   for ((mut descriptor, membership), mut name_position) in read.descriptors.into_iter().zip(memberships).zip(read.name_positions) {
     if let Some(catalog_name) = &descriptor.dependency_type.catalog {
-      catalogs_by_dependency
-        .entry(descriptor.name.to_string())
-        .or_default()
-        .push(catalog_name.clone());
+      let catalogs = catalogs_by_dependency.entry(descriptor.name.to_string()).or_default();
+      // A custom type can read the same definition again.
+      if !catalogs.contains(catalog_name) {
+        catalogs.push(catalog_name.clone());
+      }
     }
     // Excluded by the CLI filters
     let Some(membership) = membership else { continue };

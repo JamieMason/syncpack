@@ -85,6 +85,7 @@ impl Context {
     // Append catalog dep types BEFORE validation or version-group construction
     // — user-referenced catalog dep types (e.g. `pnpmCatalog:react18`) must
     // resolve here.
+    DependencyType::mark_those_which_read_a_catalog(&mut config.rcfile.all_dependency_types, &dep_types);
     config.rcfile.all_dependency_types.extend(dep_types);
     let mut groups = Groups::from_config(&mut config, &sources)?;
 

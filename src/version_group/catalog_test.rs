@@ -3626,3 +3626,78 @@ mod what_a_catalog_cannot_hold {
     }
   }
 }
+
+/// What a custom type reads from a catalog is a definition, like any other.
+mod custom_types_which_read_a_catalog {
+  use super::*;
+  use crate::test::after_fix::before_and_after_fix;
+
+  fn members(builder: TestBuilder, custom_type: serde_json::Value) -> TestBuilder {
+    builder
+      .with_packages(vec![
+        json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": "catalog:"}}),
+        json!({"name": "b", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      ])
+      .with_config(json!({"customTypes": {"mine": custom_type}}))
+  }
+
+  async fn leaves_the_catalog_alone(new: impl Fn() -> TestBuilder, holder: &str) {
+    let [before, after] = before_and_after_fix(new).await;
+    let definition = format!("{holder} 1.0.0 IsCatalogDefinition 1.0.0");
+    assert_eq!(
+      before,
+      [
+        "a catalog: IsCatalog catalog:",
+        "b 1.0.0 DiffersToCatalog catalog:",
+        &definition,
+        &definition
+      ]
+    );
+    assert_eq!(
+      after,
+      [
+        "a catalog: IsCatalog catalog:",
+        "b catalog: IsCatalog catalog:",
+        &definition,
+        &definition
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn in_the_pnpm_default_catalog() {
+    let new = || {
+      members(
+        TestBuilder::new().with_pnpm_catalogs("catalog:\n  foo: 1.0.0\n"),
+        json!({"strategy": "versionsByName", "path": "catalog", "source": "PnpmWorkspace"}),
+      )
+    };
+    leaves_the_catalog_alone(new, "pnpm-workspace.yaml").await;
+  }
+
+  /// It is one catalog, however many types read it.
+  #[tokio::test]
+  async fn counts_once_among_the_catalogs_which_define_a_dependency() {
+    let new = || {
+      members(
+        TestBuilder::new().with_pnpm_catalogs("catalog:\n  foo: 1.0.0\n"),
+        json!({"strategy": "versionsByName", "path": "catalog", "source": "PnpmWorkspace"}),
+      )
+      .with_version_group(json!({"dependencies": ["foo"], "policy": "catalog"}))
+    };
+    let [before, after] = before_and_after_fix(new).await;
+    assert!(before.contains(&"b 1.0.0 NotUsingCatalog catalog:".to_string()), "{before:?}");
+    assert!(after.contains(&"b catalog: IsCatalog catalog:".to_string()), "{after:?}");
+  }
+
+  #[tokio::test]
+  async fn in_a_bun_catalog() {
+    let new = || {
+      members(
+        TestBuilder::new().with_bun_workspaces_catalogs(json!({"catalog": {"foo": "1.0.0"}})),
+        json!({"strategy": "versionsByName", "path": "workspaces.catalog"}),
+      )
+    };
+    leaves_the_catalog_alone(new, "bun-root").await;
+  }
+}
