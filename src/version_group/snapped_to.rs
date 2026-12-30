@@ -88,8 +88,9 @@ fn specifier_of_target(target: &Instance) -> Rc<Specifier> {
 
 /// The version this instance is judged against, when the entries which could
 /// be meant for it all ask for one. An entry of the target is judged by what it
-/// says now, not by what it will say.
-fn version_to_snap_to(instance: &Instance, entries: &[&Instance]) -> Option<Rc<Specifier>> {
+/// says now, not by what it will say. A relative path is given as this instance
+/// would write it.
+fn version_to_snap_to(instance: &Instance, entries: &[&Instance], ctx: &Context) -> Option<Rc<Specifier>> {
   let meant = entries_for(instance, entries);
   if !are_all_alike(meant.iter().map(|entry| specifier_of_target(entry))) {
     return None;
@@ -98,7 +99,9 @@ fn version_to_snap_to(instance: &Instance, entries: &[&Instance]) -> Option<Rc<S
   if is_one_of_them {
     Some(Rc::clone(&instance.descriptor.specifier))
   } else {
-    meant.first().map(|entry| specifier_of_target(entry))
+    meant
+      .first()
+      .map(|entry| instance.as_written_here(&specifier_of_target(entry), entry, &ctx.sources.all, &ctx.disk))
   }
 }
 
@@ -213,12 +216,13 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
     } else if let Some(local_specifier) = dep.get_local_specifier(arena) {
       local_package::visit(dep, ctx, &local_specifier);
     } else {
-      visit_snap_target(dep, snap_to, arena);
+      visit_snap_target(dep, snap_to, ctx);
     }
   }
 }
 
-fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Instance]) {
+fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], ctx: &Context) {
+  let arena = &ctx.instances;
   let entries = get_target_entries(snap_to, dep, arena);
   let Some(first_entry) = entries.first() else {
     debug!("{L2}no target version was found");
@@ -230,7 +234,7 @@ fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Insta
   };
   dep.set_expected_specifier(&specifier_of_target(first_entry));
   for instance in dep.visit_peers(arena, 3) {
-    match version_to_snap_to(instance, &entries) {
+    match version_to_snap_to(instance, &entries, ctx) {
       Some(snapped_to_specifier) => {
         debug!("{L2}a target version was found ({snapped_to_specifier:?})");
         visit_instance(instance, &snapped_to_specifier);

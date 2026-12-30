@@ -110,11 +110,17 @@ pub(crate) fn rebase_specifier(value: &str, from_dir: &Path, to_dir: &Path) -> O
 }
 
 /// `rebase_specifier` for an override, where pnpm also moves a `workspace:` path
-pub(crate) fn rebase_override_specifier(value: &str, from_dir: &Path, to_dir: &Path) -> Option<String> {
+pub fn rebase_override_specifier(value: &str, from_dir: &Path, to_dir: &Path) -> Option<String> {
   (!is_same_dir(from_dir, to_dir))
     .then(|| LocalSpec::of_override(value))
     .flatten()
     .and_then(|spec| spec.render(from_dir, to_dir))
+}
+
+/// Does `value`, when it is a path, name one place whether it is written in
+/// `a_dir` or in `b_dir`?
+pub fn names_one_place(value: &str, a_dir: &Path, b_dir: &Path) -> bool {
+  LocalSpec::of_override(value).is_some_and(|spec| is_same_dir(&a_dir.join(&spec.path), &b_dir.join(&spec.path)))
 }
 
 /// Do `a` and `b` name the same directory, without touching the file system?

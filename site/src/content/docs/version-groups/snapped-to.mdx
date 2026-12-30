@@ -18,6 +18,10 @@ Packages developed in your monorepo are the exception. Their own `version` outra
 
 This is useful when certain packages within your monorepo are the source of truth for dependency versions. For example, if your main application package has been carefully tested with specific versions, you want all other packages to follow those same versions to ensure consistency and reduce the variables in your system.
 
+## Relative paths
+
+A relative path, such as `link:../../vendor/foo`, is read from the folder of the file it is written in. An instance in another folder is given the path which names the same folder from there.
+
 ## When the target lists a dependency more than once
 
 A `snapTo` package can list one dependency under several dependency types, at different versions.

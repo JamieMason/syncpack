@@ -37,7 +37,11 @@ pub use {
   io::*,
   package_json::*,
   package_manager::*,
-  pnpm_workspace::{PnpmFileId, PnpmWorkspace, PnpmWorkspaceError, reads_in_root_terms, root_form_of},
+  pnpm_workspace::{
+    PnpmFileId, PnpmWorkspace, PnpmWorkspaceError, reads_in_root_terms,
+    rebase::{names_one_place, rebase_override_specifier},
+    root_form_of,
+  },
   yaml::*,
 };
 

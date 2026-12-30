@@ -1779,3 +1779,66 @@ async fn a_target_which_uses_a_catalog_leaves_the_catalog_itself_alone() {
     ]
   );
 }
+
+/// A relative path names a folder from the file it is written in, so a follower
+/// elsewhere is given the path which names the same folder from there.
+#[tokio::test]
+async fn a_relative_path_of_the_target_is_rewritten_for_the_folder_of_each_follower() {
+  for (written, in_root, deeper) in [
+    ("link:../../vendor/foo", "link:vendor/foo", "link:../../../vendor/foo"),
+    ("file:../../vendor/foo", "file:vendor/foo", "file:../../../vendor/foo"),
+    ("../../vendor/foo", "./vendor/foo", "../../../vendor/foo"),
+    (
+      "workspace:../../vendor/foo",
+      "workspace:./vendor/foo",
+      "workspace:../../../vendor/foo",
+    ),
+  ] {
+    let new = || {
+      TestBuilder::new()
+        .with_pnpm_catalogs("packages:\n  - packages/*\n  - packages/*/*\noverrides:\n  foo: 1.0.0\n")
+        .with_packages(vec![
+          json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": written}}),
+          json!({"name": "follower", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+          json!({"name": "@x/deeper", "version": "0.0.0", "dependencies": {"foo": written}}),
+        ])
+        .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
+    };
+    let [before, after] = before_and_after_fix(new).await;
+    let fix_of = |found: &[String], file: &str| found.iter().find(|line| line.starts_with(file)).cloned().unwrap_or_default();
+    for (file, expected) in [("follower", written), ("@x/deeper", deeper), ("pnpm-workspace.yaml", in_root)] {
+      let lint = fix_of(&before, file);
+      assert!(
+        lint.ends_with(&format!("DiffersToSnapTarget {expected}")),
+        "{written} {file}: {before:?}"
+      );
+      let fixed = fix_of(&after, file);
+      assert!(
+        fixed.contains(&format!("{expected} IsIdenticalToSnapTarget")),
+        "{written} {file}: {after:?}"
+      );
+    }
+  }
+}
+
+/// Bun reads `link:` as the name a package was registered under with
+/// `bun link`, which is the same from every folder.
+#[tokio::test]
+async fn a_bun_link_is_a_name_and_not_a_path() {
+  let ctx = TestBuilder::new()
+    .with_bun_catalogs(json!({"workspaces": ["packages/*", "packages/*/*"]}))
+    .with_packages(vec![
+      json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "link:foo"}}),
+      json!({"name": "@x/deeper", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+    ])
+    .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
+    .run()
+    .await;
+  let follower = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.id == "foo in /dependencies of @x/deeper")
+    .expect("the follower is read");
+  let expected = follower.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
+  assert_eq!(expected.as_deref(), Some("link:foo"));
+}
