@@ -132,6 +132,7 @@ export function linkAliases() {
     STATUS_INVALID_LOCAL_VERSION: '/status/invalid-local-version/',
     STATUS_IS_BANNED: '/status/is-banned/',
     STATUS_IS_BANNED_IN_CONFIG_DEPENDENCY: '/status/is-banned-in-config-dependency/',
+    STATUS_IS_BANNED_CATALOG_DEFINITION_IN_USE: '/status/is-banned-catalog-definition-in-use/',
     STATUS_IS_CATALOG: '/status/is-catalog/',
     STATUS_IS_CATALOG_DEFINITION: '/status/is-catalog-definition/',
     STATUS_IS_HIGHEST_OR_LOWEST_SEMVER: '/status/is-highest-or-lowest-semver/',

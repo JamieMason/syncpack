@@ -14,6 +14,8 @@ import Details from "@site/components/details.astro";
 
 Prevent dependencies from being used anywhere in your monorepo, or only in specific packages. Common cases are blocking legacy packages, conflicting libraries, or packages that violate your security or licensing policy. When syncpack finds a banned dependency, it flags it as an issue that must be removed. `fix` deletes it from package.json files (including npm `overrides`, where parent objects left empty are removed too) and from `pnpm-workspace.yaml` catalogs and `overrides`. A [scoped override](TERM_SCOPED_OVERRIDE) such as `qar@1>zoo` is banned only when `dependencies` matches its key, such as `"qar@1>zoo"` or `"**>zoo"`, so `"zoo"` alone leaves it in place.
 
+A catalog definition which a `catalog:` specifier will still refer to after `fix` is kept, and reported as [IsBannedCatalogDefinitionInUse](STATUS_IS_BANNED_CATALOG_DEFINITION_IN_USE). Otherwise the definition counts as gone from the first `lint`: it is not offered to packages, and a catalog it leaves empty is no longer counted.
+
 ## Configuration
 
 ### isBanned <Badge text="Required" variant="danger" />
@@ -82,6 +84,7 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 ### Unfixable
 
 - [IsBannedInConfigDependency](STATUS_IS_BANNED_IN_CONFIG_DEPENDENCY)
+- [IsBannedCatalogDefinitionInUse](STATUS_IS_BANNED_CATALOG_DEFINITION_IN_USE)
 
 ### Suspect
 

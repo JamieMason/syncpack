@@ -405,6 +405,7 @@ export type StatusCode =
   | 'CannotInferCatalogFile'
   | 'MissingFromConfigDependencyCatalog'
   | 'IsBannedInConfigDependency'
+  | 'IsBannedCatalogDefinitionInUse'
   | 'DiffersToPinInConfigDependency'
   | 'DiffersToSnapTargetInConfigDependency'
   | 'SemverRangeMismatchInConfigDependency'

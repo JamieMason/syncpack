@@ -1,0 +1,22 @@
+---
+title: IsBannedCatalogDefinitionInUse
+status: unfixable
+description: A catalog definition is banned, but something still refers to it
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Banned](VERSION_GROUP_BANNED) version group
+- ✓ Instance is a catalog's own definition of a dependency
+- ✘ A `catalog:` specifier refers to it, and `fix` will leave that reference in place
+- ? Removing the definition would leave the reference naming nothing, and the install would fail
+
+Either stop banning the definition, or stop referring to it: write a version in place of `catalog:`, or ban the dependency in the packages too.
+
+A definition which nothing will refer to after `fix` is [IsBanned](STATUS_IS_BANNED) and removed.
+
+## Severity
+
+<SeverityUnfixable />

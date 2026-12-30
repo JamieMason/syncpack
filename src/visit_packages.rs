@@ -1,4 +1,6 @@
+mod catalogs_after_fix;
 pub mod proposed_entries;
+mod removed_definitions;
 
 use {
   crate::{
@@ -6,7 +8,7 @@ use {
     registry::updates::RegistryUpdates,
     version_group::{Rule, VersionGroup},
   },
-  proposed_entries::judge_with_proposed_entries,
+  catalogs_after_fix::judge_catalogs_as_fix_leaves_them,
 };
 
 /// Assign an `InstanceState` to every instance via each version group's
@@ -14,10 +16,10 @@ use {
 /// assertions can read it without re-invoking the resolver. Takes ownership of
 /// `Context` and returns it.
 pub fn visit_packages(mut ctx: Context, registry_updates: &Option<RegistryUpdates>) -> Context {
-  visit_every_group(&ctx, registry_updates);
-  // `update` adds no catalog entries
-  if registry_updates.is_none() {
-    judge_with_proposed_entries(&mut ctx, |ctx| visit_every_group(ctx, registry_updates));
+  match registry_updates {
+    // `update` adds no catalog entries and removes none
+    Some(_) => visit_every_group(&ctx, registry_updates),
+    None => judge_catalogs_as_fix_leaves_them(&mut ctx, |ctx| visit_every_group(ctx, registry_updates)),
   }
   ctx
 }

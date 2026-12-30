@@ -25,8 +25,9 @@ use {
     visit_packages::proposed_entries::EntryVerdict,
   },
   std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     mem,
+    rc::Rc,
   },
   thiserror::Error,
 };
@@ -36,6 +37,7 @@ mod assemble;
 #[cfg(test)]
 #[path = "context_test.rs"]
 mod context_test;
+pub mod definitions_in_use;
 mod groups;
 mod memberships;
 mod proposed_entry;
@@ -45,6 +47,7 @@ pub use absent_catalogs::AbsentCatalog;
 use {
   absent_catalogs::AbsentCatalogs,
   assemble::assemble_instances,
+  definitions_in_use::Definition,
   groups::Groups,
   memberships::{GroupMembership, GroupedNames, find_memberships},
 };
@@ -91,6 +94,9 @@ pub struct Context {
   /// What the groups made of catalog entries `fix` is to add, where that is
   /// not the version first asked for.
   pub entry_verdicts: HashMap<(CatalogName, Name), EntryVerdict>,
+  /// The catalog definitions which `catalog:` specifiers name, as written
+  /// until `fix` is known to move one of them.
+  pub definitions_in_use: HashSet<Definition>,
 }
 
 impl Context {
@@ -125,7 +131,7 @@ impl Context {
     } = names;
     let (instances, catalogs_by_dependency) = assemble_instances(read, memberships, &labels, &label_positions, &mut groups);
 
-    Ok(Self {
+    let mut ctx = Self {
       catalog_strategy,
       absent_catalogs: absent_catalogs.named,
       catalogs_by_dependency,
@@ -140,7 +146,12 @@ impl Context {
       dependency_groups: groups.dependency,
       semver_groups: groups.semver,
       entry_verdicts: HashMap::new(),
-    })
+      definitions_in_use: HashSet::new(),
+    };
+    ctx.definitions_in_use = ctx.definitions_named_by(&ctx.catalogs_by_dependency, |instance| {
+      Some(Rc::clone(&instance.descriptor.specifier))
+    });
+    Ok(ctx)
   }
 
   /// Let go of the `Context` without freeing what it owns. For use when a

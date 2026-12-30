@@ -443,3 +443,126 @@ mod severity {
       .await;
   }
 }
+
+/// What becomes of a catalog definition which a rule bans, and of what would
+/// use it.
+mod catalog_definitions {
+  use {
+    crate::{
+      instance::Instance,
+      test::builder::{FixCycle, TestBuilder},
+    },
+    serde_json::{Value, json},
+  };
+
+  const ONE: &str = "catalog:\n  react: 17.0.0\n  vue: 3.0.0\n";
+  const TWO: &str = "catalogs:\n  legacy:\n    react: 17.0.0\n    vue: 3.0.0\n  modern:\n    react: 18.2.0\n";
+
+  fn ban(types: &[&str]) -> Value {
+    json!({"dependencies": ["react"], "dependencyTypes": types, "isBanned": true})
+  }
+
+  fn catalog_group() -> Value {
+    json!({"dependencies": ["**"], "policy": "catalog"})
+  }
+
+  /// `a` and `b` use `react` as given.
+  async fn cycle(catalogs: &str, react: &[&str], version_groups: Vec<Value>) -> FixCycle {
+    let workspace = format!("packages:\n  - packages/*\n{catalogs}");
+    let packages: Vec<Value> = ["a", "b"]
+      .iter()
+      .zip(react)
+      .map(|(name, react)| json!({"name": name, "version": "0.0.0", "dependencies": {"react": react}}))
+      .collect();
+    let cycle = TestBuilder::run_fix_cycle(|| {
+      TestBuilder::new()
+        .with_pnpm_catalogs(&workspace)
+        .with_packages(packages.clone())
+        .with_version_groups(version_groups.clone())
+    })
+    .await;
+    assert!(!cycle.second_fix_wrote, "a second fix wrote");
+    assert!(
+      !cycle
+        .after
+        .instances
+        .iter()
+        .any(|i| state(i) == "DependsOnMissingCatalogDefinition"),
+      "a catalog: reference names nothing"
+    );
+    cycle
+  }
+
+  fn state(instance: &Instance) -> String {
+    instance.state.borrow().get_name()
+  }
+
+  /// The state the first `lint` gives the instance whose id ends with `suffix`.
+  fn first(cycle: &FixCycle, suffix: &str) -> String {
+    let instance = cycle.before.instances.iter().find(|i| i.id.ends_with(suffix));
+    state(instance.expect("it is read"))
+  }
+
+  const A: &str = "react in /dependencies of a";
+  const DEFINITION: &str = "react in /catalog of pnpm-workspace.yaml";
+  const LEGACY: &str = "react in /catalogs/legacy of pnpm-workspace.yaml";
+
+  #[tokio::test]
+  async fn a_package_which_would_move_to_a_banned_definition_keeps_its_version() {
+    let cycle = cycle(ONE, &["17.0.0"], vec![ban(&["pnpmCatalog"]), catalog_group()]).await;
+    assert_eq!(first(&cycle, DEFINITION), "IsBanned");
+    assert_eq!(first(&cycle, A), "MissingFromCatalogAndBannedFromCatalog");
+  }
+
+  #[tokio::test]
+  async fn a_banned_definition_something_refers_to_is_kept() {
+    let cycle = cycle(ONE, &["catalog:", "16.0.0"], vec![ban(&["pnpmCatalog"]), catalog_group()]).await;
+    assert_eq!(first(&cycle, DEFINITION), "IsBannedCatalogDefinitionInUse");
+    assert_eq!(first(&cycle, A), "IsCatalog");
+    assert_eq!(first(&cycle, "react in /dependencies of b"), "NotUsingCatalog");
+  }
+
+  #[tokio::test]
+  async fn a_banned_definition_in_use_is_kept_in_a_highest_semver_group() {
+    let cycle = cycle(ONE, &["catalog:", "16.0.0"], vec![ban(&["pnpmCatalog"])]).await;
+    assert_eq!(first(&cycle, DEFINITION), "IsBannedCatalogDefinitionInUse");
+    assert_eq!(first(&cycle, "react in /dependencies of b"), "DiffersToCatalog");
+  }
+
+  #[tokio::test]
+  async fn a_definition_whose_users_fix_takes_away_is_removed() {
+    let everywhere = json!({"dependencies": ["react"], "isBanned": true});
+    let banned = cycle(ONE, &["catalog:"], vec![everywhere, catalog_group()]).await;
+    assert_eq!(first(&banned, DEFINITION), "IsBanned");
+
+    let pin = json!({"dependencies": ["react"], "dependencyTypes": ["prod"], "pinVersion": "16.0.0"});
+    let pinned = cycle(ONE, &["catalog:"], vec![ban(&["pnpmCatalog"]), pin]).await;
+    assert_eq!(first(&pinned, DEFINITION), "IsBanned");
+    assert_eq!(first(&pinned, A), "DiffersToPin");
+  }
+
+  #[tokio::test]
+  async fn a_banned_definition_does_not_make_the_catalog_unknown() {
+    let cycle = cycle(TWO, &["18.2.0"], vec![ban(&["pnpmCatalog:legacy"]), catalog_group()]).await;
+    assert_eq!(first(&cycle, LEGACY), "IsBanned");
+    assert_eq!(first(&cycle, A), "NotUsingCatalog");
+  }
+
+  #[tokio::test]
+  async fn a_catalog_a_ban_empties_is_not_counted() {
+    let two = "catalogs:\n  legacy:\n    vue: 3.0.0\n  modern:\n    qux: 1.0.0\n";
+    let vue = json!({"dependencies": ["vue"], "dependencyTypes": ["pnpmCatalog:legacy"], "isBanned": true});
+    let cycle = cycle(two, &["18.2.0"], vec![vue, catalog_group()]).await;
+    assert_eq!(first(&cycle, A), "MissingFromCatalog");
+  }
+
+  /// Severity says what `fix` writes, never which state an instance has.
+  #[tokio::test]
+  async fn severity_does_not_change_what_a_banned_definition_means() {
+    let mut warned = ban(&["pnpmCatalog"]);
+    warned["severity"] = json!({"IsBanned": "warn"});
+    let cycle = cycle(ONE, &["17.0.0"], vec![warned, catalog_group()]).await;
+    assert_eq!(first(&cycle, DEFINITION), "IsBanned");
+    assert_eq!(first(&cycle, A), "MissingFromCatalogAndBannedFromCatalog");
+  }
+}

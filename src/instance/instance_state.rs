@@ -452,6 +452,11 @@ pub enum UnfixableInstance {
   /// - ✓ Instance is in a config dependency, in a banned version group
   /// - ✘ syncpack cannot remove it
   IsBannedInConfigDependency,
+  /// - ✓ Instance is in a banned version group
+  /// - ✓ Instance is a catalog's own definition of a dependency
+  /// - ✘ A `catalog:` specifier names it, and `fix` will leave that in place
+  /// - ! Removing it would leave the specifier naming nothing
+  IsBannedCatalogDefinitionInUse,
   /// - ✓ Instance is in a config dependency, in a pinned version group
   /// - ✘ It is not the pinned specifier, and syncpack cannot write it
   DiffersToPinInConfigDependency,

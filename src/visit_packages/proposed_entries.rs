@@ -6,44 +6,31 @@
 use {
   crate::{
     catalog_name::CatalogName,
-    context::Context,
-    instance::{FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, Name, UnfixableInstance},
+    context::{Context, definitions_in_use::Definition as Entry},
+    instance::{FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, UnfixableInstance},
     specifier::Specifier,
   },
   std::{collections::BTreeMap, rc::Rc},
 };
 
-/// A verdict can change the version to add, which is then judged in turn. This
-/// bounds groups which never agree.
-const MAX_ROUNDS: usize = 4;
-
 /// What the group judging an entry makes of it: the specifier to write, or why
 /// the entry is not to be written.
 pub type EntryVerdict = Result<Rc<Specifier>, UnfixableInstance>;
 
-type Entry = (CatalogName, Name);
-
-/// Judge every instance again with the entries `fix` will add among them, until
-/// what is added is what their groups make of it. `ctx` must have been judged
-/// once already.
-pub fn judge_with_proposed_entries(ctx: &mut Context, judge: impl Fn(&Context)) {
-  if entries_to_add(ctx).is_empty() {
-    return;
-  }
+/// Judge every instance again with the entries `fix` will add among them. True
+/// when that changes what is to be added. `ctx` must have been judged already.
+pub fn judge_among_their_peers(ctx: &mut Context, judge: impl Fn(&Context)) -> bool {
   let real = ctx.instances.len();
-  for _ in 0..MAX_ROUNDS {
-    let proposed = add_to_groups(ctx, entries_to_add(ctx));
-    judge(ctx);
-    let changed = record_verdicts(ctx, &proposed);
-    forget_from(ctx, real);
-    if !changed {
-      break;
-    }
-  }
+  let proposed = add_to_groups(ctx, entries_to_add(ctx));
+  judge(ctx);
+  let verdicts_changed = record_verdicts(ctx, &proposed);
+  forget_from(ctx, real);
+  let judged = |entry: &Entry| proposed.iter().any(|(judged, ..)| judged == entry);
+  verdicts_changed || !entries_to_add(ctx).keys().all(judged)
 }
 
 /// The entries the instances say `fix` will add, and the specifier of each.
-fn entries_to_add(ctx: &Context) -> BTreeMap<Entry, Rc<Specifier>> {
+pub fn entries_to_add(ctx: &Context) -> BTreeMap<Entry, Rc<Specifier>> {
   let added = ctx.instances.iter().filter_map(|instance| match &*instance.state.borrow() {
     InstanceState::Invalid(InvalidInstance::Fixable(FixableInstance::MissingFromCatalog {
       catalog_name,
