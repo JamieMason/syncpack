@@ -12,4 +12,4 @@ description: Dependency keeps the winning version, so the `*` its semver group a
 - ✘ Another instance cannot take that version, so writing `*` would leave it with nothing to match
 - ! The version group wins
 
-In a highestSemver group, `*` outranks every version, so this only happens to `workspace:1.0.0`. Writing its range would give `workspace:*`, which has no version number.
+In a highestSemver group, `*` outranks every version, so this only happens where writing `*` leaves no version number, as with `workspace:1.0.0` or a git URL: `workspace:*` and `#semver:*` name none.

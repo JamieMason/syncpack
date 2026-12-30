@@ -474,7 +474,17 @@ fn would_take_the_version_away(preferred: &Rc<Specifier>, dep: &DependencyCore, 
     consumer_peers(dep, arena)
       .any(|instance| instance.descriptor.specifier.get_node_version().is_none() && follows_any_version(instance, preferred))
   };
-  names_a_version(preferred) && (others_would_be_left_to_differ || (others.is_empty() && one_stays_unnumbered()))
+  let a_definition_is_left_to_differ =
+    || others.is_empty() && consumer_peers(dep, arena).any(loses_its_version) && only_definitions_without_a_version(dep, arena);
+  names_a_version(preferred)
+    && (others_would_be_left_to_differ || (others.is_empty() && one_stays_unnumbered()) || a_definition_is_left_to_differ())
+}
+
+/// Is `dep` defined in a catalog, and by no version number in any? A definition
+/// is not rewritten to match the instances which use the dependency.
+fn only_definitions_without_a_version(dep: &DependencyCore, arena: &[Instance]) -> bool {
+  let mut definitions = dep.peers(arena).filter(|instance| instance.is_catalog_instance()).peekable();
+  definitions.peek().is_some() && definitions.all(|instance| instance.descriptor.specifier.get_node_version().is_none())
 }
 
 /// The specifier they all have, when every one is known and written alike.

@@ -2107,6 +2107,22 @@ mod highest_or_lowest {
   }
 
   #[tokio::test]
+  async fn a_star_semver_group_keeps_the_only_version_beside_a_catalog_range() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_package_manager()
+      .with_pnpm_catalogs("catalog:\n  foo: \">=1.2.0 <3.0.0\"\n")
+      .with_packages(vec![
+        json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "github:a/foo#semver:^1.0.1"}}),
+      ])
+      .with_semver_group(json!({"dependencyTypes": ["prod"], "range": "*"}))
+      .with_version_group(json!({"dependencies": ["foo"], "preferVersion": "highestSemver"}))
+      .run()
+      .await;
+    let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
+    assert_eq!(instance.state.borrow().get_name(), "IsHighestOrLowestSemverOverSemverRange");
+  }
+
+  #[tokio::test]
   async fn a_version_in_a_star_semver_group_is_ranked_by_its_own_version() {
     let found = expected_beside_a_semver_group("lowestSemver", "*", &["2.0.0", "1.0.0"]).await;
     assert_eq!(found, ["1.0.0", "*"]);
