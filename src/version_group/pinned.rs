@@ -1,7 +1,7 @@
 use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8,
-    catalog::{Missing, mark_catalog_definition, mark_to_be_added, missing_from_catalog_by_name, referenced_catalog},
+    catalog::{Missing, added_to, mark_catalog_definition, mark_to_be_added, missing_from_catalog_by_name, referenced_catalog},
   },
   crate::{
     catalog_name::CatalogName,
@@ -119,15 +119,18 @@ fn pin_to_an_undefined_catalog(
     debug!("{L4}mark as CannotInferCatalogFile");
     instance.mark_unfixable_expecting(UnfixableInstance::CannotInferCatalogFile, pinned_specifier);
   } else {
-    match catalog.missing_by_name.get(&instance.descriptor.name) {
+    let name = &instance.descriptor.name;
+    // Another group can get it added when no pinned instance has a version
+    let missing = added_to(catalog.name, name, ctx).or_else(|| catalog.missing_by_name.get(name).cloned());
+    match missing {
       Some(Ok((fixable, _))) => {
         debug!("{L4}mark as {fixable:?}");
         let when_added = UnfixableInstance::DiffersToPinInConfigDependency;
-        mark_to_be_added(instance, fixable, pinned_specifier, when_added, dep, ctx, true);
+        mark_to_be_added(instance, &fixable, pinned_specifier, when_added, dep, ctx, true);
       }
       Some(Err(unfixable)) => {
         debug!("{L4}mark as {unfixable:?}");
-        instance.mark_unfixable_expecting(unfixable.clone(), pinned_specifier);
+        instance.mark_unfixable_expecting(unfixable, pinned_specifier);
       }
       None => {
         debug!("{L4}there is no version to define it as");

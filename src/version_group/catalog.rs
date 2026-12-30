@@ -64,6 +64,31 @@ fn would_be_given_what_no_catalog_can_hold(instance: &Instance, ctx: &Context) -
       .is_some_and(|expected| !ctx.catalog_strategy.can_hold(expected))
 }
 
+/// What an instance of `name` should be, when `fix` is to add it to
+/// `catalog_name` whichever group asked for that.
+pub(super) fn added_to(catalog_name: &CatalogName, name: &Name, ctx: &Context) -> Option<Missing> {
+  let asked = ctx.entries_to_add.get(&(catalog_name.clone(), name.clone()))?;
+  Some(
+    as_judged(catalog_name, name, Rc::clone(asked), ctx).and_then(|entry| missing_from_catalog(catalog_name, entry, ctx.catalog_strategy)),
+  )
+}
+
+/// What the entry is to be when `asked` is wanted: the group which will judge
+/// it may have asked for another, or refused it.
+fn as_judged(catalog_name: &CatalogName, name: &Name, asked: Rc<Specifier>, ctx: &Context) -> Result<Rc<Specifier>, UnfixableInstance> {
+  let verdict = ctx.entry_verdicts.get(&(catalog_name.clone(), name.clone()));
+  verdict.cloned().unwrap_or(Ok(asked))
+}
+
+/// The same, when `fix` is to add `name` to exactly one catalog.
+fn added_to_one_catalog(name: &Name, ctx: &Context) -> Option<Missing> {
+  let mut getting_it = ctx.entries_to_add.keys().filter(|(_, added)| added == name);
+  match (getting_it.next(), getting_it.next()) {
+    (Some((catalog_name, _)), None) => added_to(catalog_name, name, ctx),
+    _ => None,
+  }
+}
+
 /// Will `fix` add `name` to a catalog? It can when there is one to add it to
 /// and a version to add.
 pub(super) fn will_define(name: &str, dep: &DependencyCore, ctx: &Context) -> bool {
@@ -114,6 +139,9 @@ fn visit_instance(
   }
   if let Some(missing) = missing_by_name.and_then(|by_name| by_name.get(&instance.descriptor.name)) {
     return mark_missing_from_catalog(instance, missing, dep, ctx);
+  }
+  if let Some(missing) = added_to_one_catalog(&instance.descriptor.name, ctx).filter(|_| defining_catalogs.is_empty()) {
+    return mark_missing_from_catalog(instance, &missing, dep, ctx);
   }
   if catalog_count >= 2 {
     return mark_catalog_unknown(instance, catalog_count);
@@ -211,7 +239,9 @@ pub(super) fn mark_to_be_added(
   };
   let needs = Rc::clone(winning_specifier);
   let blocked = if !instance.can_be_written() {
-    if has_a_version_to_add(&instance.descriptor.name, catalog_name, dep, ctx, prefer_highest) {
+    if added_to(catalog_name, &instance.descriptor.name, ctx).is_some()
+      || has_a_version_to_add(&instance.descriptor.name, catalog_name, dep, ctx, prefer_highest)
+    {
       when_added
     } else {
       UnfixableInstance::MissingFromCatalogInConfigDependency { needs }
@@ -327,11 +357,7 @@ pub(super) fn missing_from_catalog_by_name(
         .collect();
       let missing = pick_winning_specifier(&specifiers, prefer_highest)
         .map_err(|()| UnfixableInstance::MissingFromCatalogAndNonSemverMismatch(catalog_name.clone()))
-        // Its own group may have asked for another, or refused it
-        .and_then(|winner| {
-          let judged = ctx.entry_verdicts.get(&(catalog_name.clone(), name.clone()));
-          judged.cloned().unwrap_or(Ok(winner))
-        })
+        .and_then(|winner| as_judged(catalog_name, &name, winner, ctx))
         .and_then(|entry| missing_from_catalog(catalog_name, entry, ctx.catalog_strategy));
       (name, missing)
     })

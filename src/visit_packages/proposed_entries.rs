@@ -21,7 +21,8 @@ pub type EntryVerdict = Result<Rc<Specifier>, UnfixableInstance>;
 /// when that changes what is to be added. `ctx` must have been judged already.
 pub fn judge_among_their_peers(ctx: &mut Context, judge: impl Fn(&Context)) -> bool {
   let real = ctx.instances.len();
-  let proposed = add_to_groups(ctx, entries_to_add(ctx));
+  ctx.entries_to_add = entries_to_add(ctx);
+  let proposed = add_to_groups(ctx, ctx.entries_to_add.clone());
   judge(ctx);
   let verdicts_changed = record_verdicts(ctx, &proposed);
   forget_from(ctx, real);

@@ -21,11 +21,12 @@ use {
     rcfile::{Rcfile, from_disk::RcfileError, semver_group::SemverGroup},
     registry::config::RegistryConfig,
     sources::{InstancesRead, ShadowedCustomType, Sources},
+    specifier::Specifier,
     version_group::VersionGroup,
     visit_packages::proposed_entries::EntryVerdict,
   },
   std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     mem,
     rc::Rc,
   },
@@ -94,6 +95,9 @@ pub struct Context {
   /// What the groups made of catalog entries `fix` is to add, where that is
   /// not the version first asked for.
   pub entry_verdicts: HashMap<(CatalogName, Name), EntryVerdict>,
+  /// The entries `fix` is to write, and the specifier of each, as the
+  /// instances said when last judged
+  pub entries_to_add: BTreeMap<(CatalogName, Name), Rc<Specifier>>,
   /// The catalog definitions which `catalog:` specifiers name, as written
   /// until `fix` is known to move one of them.
   pub definitions_in_use: HashSet<Definition>,
@@ -146,6 +150,7 @@ impl Context {
       dependency_groups: groups.dependency,
       semver_groups: groups.semver,
       entry_verdicts: HashMap::new(),
+      entries_to_add: BTreeMap::new(),
       definitions_in_use: HashSet::new(),
     };
     ctx.definitions_in_use = ctx.definitions_named_by(&ctx.catalogs_by_dependency, |instance| {

@@ -210,3 +210,82 @@ async fn an_entry_which_would_mismatch_its_peers_is_not_added() {
     assert!(!cycle.second_fix_wrote, "{rule}: a second fix wrote");
   }
 }
+
+/// One group gets `react` added to a catalog. The others must say from the
+/// first `lint` what they will make of it once it is there.
+mod an_entry_another_group_adds {
+  use {
+    crate::test::builder::{FixCycle, TestBuilder},
+    serde_json::{Value, json},
+  };
+
+  async fn cycle(workspace: &str, packages: &[(&str, &str)], version_groups: Vec<Value>) -> FixCycle {
+    let workspace = format!("packages:\n  - packages/*\n{workspace}");
+    let packages: Vec<Value> = packages
+      .iter()
+      .map(|(name, react)| json!({"name": name, "version": "0.0.0", "dependencies": {"react": react}}))
+      .collect();
+    let cycle = TestBuilder::run_fix_cycle(|| {
+      TestBuilder::new()
+        .with_pnpm_catalogs(&workspace)
+        .with_packages(packages.clone())
+        .with_version_groups(version_groups.clone())
+    })
+    .await;
+    assert!(!cycle.second_fix_wrote, "a second fix wrote");
+    cycle
+  }
+
+  fn state_of(instances: &[crate::instance::Instance], package: &str) -> String {
+    let id = format!("react in /dependencies of {package}");
+    let instance = instances.iter().find(|instance| instance.id == id);
+    instance.expect("the package uses react").state.borrow().get_name()
+  }
+
+  #[tokio::test]
+  async fn a_catalog_group_knows_which_of_two_catalogs_will_define_it() {
+    let cycle = cycle(
+      "catalog:\n  vue: 3.0.0\ncatalogs:\n  modern:\n    qux: 1.0.0\n",
+      &[("a", "catalog:"), ("b", "17.0.0"), ("c", "19.0.0")],
+      vec![json!({"dependencies": ["react"], "packages": ["b"], "policy": "catalog"})],
+    )
+    .await;
+    assert_eq!(state_of(&cycle.before.instances, "c"), "MissingFromCatalog");
+    assert_eq!(state_of(&cycle.before.instances, "b"), "MissingFromCatalog");
+    assert_eq!(state_of(&cycle.after.instances, "b"), "IsCatalog");
+  }
+
+  #[tokio::test]
+  async fn a_pin_knows_the_catalog_it_names_will_define_it() {
+    let cycle = cycle(
+      "catalog:\n  vue: 3.0.0\n",
+      &[("b", "17.0.0"), ("c", "catalog:modern")],
+      vec![
+        json!({"dependencies": ["react"], "packages": ["c"], "pinVersion": "catalog:"}),
+        json!({"dependencies": ["react"], "packages": ["b"], "policy": "catalog"}),
+      ],
+    )
+    .await;
+    assert_eq!(state_of(&cycle.before.instances, "b"), "MissingFromCatalog");
+    assert_eq!(state_of(&cycle.before.instances, "c"), "MissingFromCatalog");
+    assert_eq!(state_of(&cycle.after.instances, "c"), "IsIdenticalToPin");
+  }
+
+  /// The pin learns of the entry from its own first `lint`, and must still
+  /// write what the group judging the entry asks for.
+  #[tokio::test]
+  async fn it_is_added_as_the_group_judging_the_entry_asks() {
+    let cycle = cycle(
+      "",
+      &[("a", "17.1.0")],
+      vec![
+        json!({"dependencies": ["react"], "packages": ["a"], "pinVersion": "catalog:"}),
+        json!({"dependencies": ["react"], "pinVersion": "17.0.0"}),
+      ],
+    )
+    .await;
+    assert_eq!(state_of(&cycle.after.instances, "a"), "IsIdenticalToPin");
+    let entry = cycle.after.instances.iter().find(|i| i.id.starts_with("react in /catalog of"));
+    assert_eq!(entry.expect("react is added").descriptor.specifier.get_raw(), "17.0.0");
+  }
+}
