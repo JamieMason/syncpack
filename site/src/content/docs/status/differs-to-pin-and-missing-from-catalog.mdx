@@ -1,0 +1,20 @@
+---
+title: DiffersToPinAndMissingFromCatalog
+status: unfixable
+description: Dependency is pinned to a catalog which lacks it, and there is no version to add
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Pinned](VERSION_GROUP_PINNED) version group whose `pinVersion` is a `catalog:` specifier
+- ✘ The catalog it names does not define the dependency
+- ✘ No instance of the group has a version which could be added to it
+- ? Writing `catalog:` would leave it naming nothing, and the install would fail
+
+Define the dependency in that catalog.
+
+## Severity
+
+<SeverityUnfixable />

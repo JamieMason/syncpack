@@ -125,6 +125,7 @@ export function linkAliases() {
     STATUS_DIFFERS_TO_NPM_REGISTRY_IN_CONFIG_DEPENDENCY: '/status/differs-to-npm-registry-in-config-dependency/',
     STATUS_DIFFERS_TO_PIN: '/status/differs-to-pin/',
     STATUS_DIFFERS_TO_PIN_IN_CONFIG_DEPENDENCY: '/status/differs-to-pin-in-config-dependency/',
+    STATUS_DIFFERS_TO_PIN_AND_MISSING_FROM_CATALOG: '/status/differs-to-pin-and-missing-from-catalog/',
     STATUS_DIFFERS_TO_SNAP_TARGET: '/status/differs-to-snap-target/',
     STATUS_DIFFERS_TO_SNAP_TARGET_IN_CONFIG_DEPENDENCY: '/status/differs-to-snap-target-in-config-dependency/',
     STATUS_EXPORTS_PROPERTY_IS_NOT_SORTED: '/status/exports-property-is-not-sorted/',

@@ -24,6 +24,12 @@ In a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_G
 - ✘ The package manager cannot create catalogs, as described above
 - ? Cannot infer which file to define the catalog in
 
+In a [Pinned](VERSION_GROUP_PINNED) version group whose `pinVersion` is a `catalog:` specifier:
+
+- ✘ The catalog it names does not define the dependency
+- ✘ The package manager cannot create catalogs, as described above
+- ? Cannot infer which file to define the catalog in
+
 Nothing is written.
 
 ## Severity

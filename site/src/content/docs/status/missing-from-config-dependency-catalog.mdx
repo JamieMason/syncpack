@@ -8,7 +8,7 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 
 ## When this happens
 
-- ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group, or other instances in its [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) group use `catalog:`
+- ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group, or other instances in its [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) group use `catalog:`, or its [Pinned](VERSION_GROUP_PINNED) group has a `catalog:` `pinVersion`
 - ✘ The catalog it would use does not define the dependency
 - ✘ A [config dependency](REF_DEPENDENCY_TYPES#config-dependencies) owns that catalog, and syncpack never writes to it
 

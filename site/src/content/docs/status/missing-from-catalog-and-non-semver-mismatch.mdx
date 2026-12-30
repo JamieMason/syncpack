@@ -25,6 +25,12 @@ In a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_G
 - ✘ The specifiers of the instances which would define it differ AND at least one is non-semver
 - ? Syncpack cannot pick which specifier to enshrine in the catalog
 
+In a [Pinned](VERSION_GROUP_PINNED) version group whose `pinVersion` is a `catalog:` specifier:
+
+- ✘ The catalog it names does not define the dependency
+- ✘ The specifiers of the instances which would define it differ AND at least one is non-semver
+- ? Syncpack cannot pick which specifier to enshrine in the catalog
+
 With a [`dependencyGroups`](CONFIG_DEPENDENCY_GROUPS) alias, versions are merged per package, so only the package whose specifiers cannot be merged gets this status. The others are [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG).
 
 ## Severity

@@ -875,3 +875,122 @@ mod path_pins {
     ]);
   }
 }
+
+/// A pin to a catalog which does not define the dependency must not leave a
+/// `catalog:` which names nothing.
+mod pin_to_an_undefined_catalog {
+  use {
+    crate::test::builder::{FixCycle, TestBuilder},
+    serde_json::{Value, json},
+  };
+
+  const EMPTY: &str = "catalog:\n  vue: 3.0.0\n";
+  const MODERN: &str = "catalogs:\n  modern:\n    react: 18.2.0\n";
+
+  /// `a`, `b` and so on use `react` as given, and are pinned to `pin`.
+  async fn cycle(catalogs: &str, pin: &str, react: &[&str], others: Vec<Value>) -> FixCycle {
+    let workspace = format!("packages:\n  - packages/*\n{catalogs}");
+    let packages: Vec<Value> = ["a", "b"]
+      .iter()
+      .zip(react)
+      .map(|(name, react)| json!({"name": name, "version": "0.0.0", "dependencies": {"react": react}}))
+      .collect();
+    let mut version_groups = others;
+    version_groups.push(json!({"dependencies": ["react"], "pinVersion": pin}));
+    let cycle = TestBuilder::run_fix_cycle(|| {
+      TestBuilder::new()
+        .with_pnpm_catalogs(&workspace)
+        .with_packages(packages.clone())
+        .with_version_groups(version_groups.clone())
+    })
+    .await;
+    assert!(!cycle.second_fix_wrote, "a second fix wrote");
+    cycle
+  }
+
+  /// `state raw` of the instance whose id ends with `suffix`.
+  fn found(instances: &[crate::instance::Instance], suffix: &str) -> Option<String> {
+    let instance = instances.iter().find(|i| i.id.ends_with(suffix));
+    instance.map(|i| format!("{} {}", i.state.borrow().get_name(), i.descriptor.specifier.get_raw()))
+  }
+
+  fn expected(instances: &[crate::instance::Instance], suffix: &str) -> Option<String> {
+    let instance = instances.iter().find(|i| i.id.ends_with(suffix))?;
+    instance.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string())
+  }
+
+  const A: &str = "react in /dependencies of a";
+  const B: &str = "react in /dependencies of b";
+  const DEFINITION: &str = "react in /catalog of pnpm-workspace.yaml";
+
+  #[tokio::test]
+  async fn the_entry_is_added() {
+    let cycle = cycle(EMPTY, "catalog:", &["16.0.0", "17.0.0"], vec![]).await;
+    assert_eq!(found(&cycle.before.instances, A).unwrap(), "MissingFromCatalog 16.0.0");
+    assert_eq!(found(&cycle.after.instances, A).unwrap(), "IsIdenticalToPin catalog:");
+    assert!(found(&cycle.after.instances, DEFINITION).unwrap().ends_with(" 17.0.0"));
+  }
+
+  #[tokio::test]
+  async fn the_entry_is_added_to_the_catalog_the_pin_names() {
+    let cycle = cycle(MODERN, "catalog:", &["17.0.0"], vec![]).await;
+    assert_eq!(found(&cycle.before.instances, A).unwrap(), "MissingFromCatalog 17.0.0");
+    assert!(found(&cycle.after.instances, DEFINITION).unwrap().ends_with(" 17.0.0"));
+  }
+
+  #[tokio::test]
+  async fn a_banned_entry_is_not_added() {
+    let ban = json!({"dependencies": ["react"], "dependencyTypes": ["pnpmCatalog"], "isBanned": true});
+    let cycle = cycle("catalog:\n  react: 18.0.0\n  vue: 3.0.0\n", "catalog:", &["17.0.0"], vec![ban]).await;
+    assert_eq!(found(&cycle.before.instances, DEFINITION).unwrap(), "IsBanned 18.0.0");
+    assert_eq!(
+      found(&cycle.before.instances, A).unwrap(),
+      "MissingFromCatalogAndBannedFromCatalog 17.0.0"
+    );
+    assert_eq!(expected(&cycle.before.instances, A).unwrap(), "catalog:");
+  }
+
+  #[tokio::test]
+  async fn a_reference_is_missing_its_definition_until_another_gets_it_added() {
+    let added = cycle(EMPTY, "catalog:", &["catalog:", "17.0.0"], vec![]).await;
+    assert_eq!(
+      found(&added.before.instances, A).unwrap(),
+      "DependsOnMissingCatalogDefinition catalog:"
+    );
+    assert_eq!(found(&added.before.instances, B).unwrap(), "MissingFromCatalog 17.0.0");
+    assert_eq!(found(&added.after.instances, A).unwrap(), "IsIdenticalToPin catalog:");
+
+    let alone = cycle(EMPTY, "catalog:", &["catalog:"], vec![]).await;
+    assert_eq!(
+      found(&alone.before.instances, A).unwrap(),
+      "DependsOnMissingCatalogDefinition catalog:"
+    );
+  }
+
+  #[tokio::test]
+  async fn with_no_version_to_add_it_is_reported() {
+    let cycle = cycle(
+      "catalogs:\n  react18:\n    react: 18.2.0\n",
+      "catalog:",
+      &["catalog:react18"],
+      vec![],
+    )
+    .await;
+    assert_eq!(
+      found(&cycle.before.instances, A).unwrap(),
+      "DiffersToPinAndMissingFromCatalog catalog:react18"
+    );
+    assert_eq!(found(&cycle.after.instances, A), found(&cycle.before.instances, A));
+  }
+
+  /// npm has no catalogs.
+  #[tokio::test]
+  async fn with_no_catalog_file_it_is_reported() {
+    let ctx = TestBuilder::new()
+      .with_package(json!({"name": "a", "version": "0.0.0", "dependencies": {"react": "17.0.0"}}))
+      .with_version_group(json!({"dependencies": ["react"], "pinVersion": "catalog:"}))
+      .run()
+      .await;
+    assert_eq!(found(&ctx.instances, A).unwrap(), "CannotInferCatalogFile 17.0.0");
+  }
+}

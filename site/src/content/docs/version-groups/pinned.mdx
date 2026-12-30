@@ -82,18 +82,28 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 
 - [IsIdenticalToPin](STATUS_IS_IDENTICAL_TO_PIN)
 - [IsIdenticalToPinOverSemverRange](STATUS_IS_IDENTICAL_TO_PIN_OVER_SEMVER_RANGE)
+- [IsCatalogDefinition](STATUS_IS_CATALOG_DEFINITION)
 
 ### Fixable
 
 - [DiffersToPin](STATUS_DIFFERS_TO_PIN)
 - [PinOverridesSemverRange](STATUS_PIN_OVERRIDES_SEMVER_RANGE)
 - [PinOverridesSemverRangeMismatch](STATUS_PIN_OVERRIDES_SEMVER_RANGE_MISMATCH)
+- [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG)
 
 ### Unfixable
 
 - [CatalogCannotHoldSpecifier](STATUS_CATALOG_CANNOT_HOLD_SPECIFIER)
 - [DiffersToPinInConfigDependency](STATUS_DIFFERS_TO_PIN_IN_CONFIG_DEPENDENCY)
+- [DiffersToPinAndMissingFromCatalog](STATUS_DIFFERS_TO_PIN_AND_MISSING_FROM_CATALOG)
+- [MissingFromCatalogAndBannedFromCatalog](STATUS_MISSING_FROM_CATALOG_AND_BANNED_FROM_CATALOG)
+- [MissingFromCatalogAndMismatchesInCatalog](STATUS_MISSING_FROM_CATALOG_AND_MISMATCHES_IN_CATALOG)
+- [MissingFromCatalogAndNonSemverMismatch](STATUS_MISSING_FROM_CATALOG_AND_NON_SEMVER_MISMATCH)
+- [MissingFromCatalogInConfigDependency](STATUS_MISSING_FROM_CATALOG_IN_CONFIG_DEPENDENCY)
+- [MissingFromConfigDependencyCatalog](STATUS_MISSING_FROM_CONFIG_DEPENDENCY_CATALOG)
+- [CannotInferCatalogFile](STATUS_CANNOT_INFER_CATALOG_FILE)
 
 ### Suspect
 
 - [RefuseToPinLocal](STATUS_REFUSE_TO_PIN_LOCAL)
+- [DependsOnMissingCatalogDefinition](STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION)

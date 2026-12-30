@@ -1,12 +1,17 @@
 use {
-  super::{Dependencies, L1, L2, L3, L4, L5, L6, L7, L8, catalog::mark_catalog_definition},
+  super::{
+    Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7, L8,
+    catalog::{Missing, mark_catalog_definition, mark_to_be_added, missing_from_catalog_by_name, referenced_catalog},
+  },
   crate::{
+    catalog_name::CatalogName,
     context::Context,
+    instance::Name,
     instance::{FixableInstance, Instance, SuspectInstance, UnfixableInstance, ValidInstance},
     specifier::Specifier,
   },
   log::debug,
-  std::rc::Rc,
+  std::{collections::HashMap, rc::Rc},
 };
 
 #[cfg(test)]
@@ -15,20 +20,55 @@ mod pinned_test;
 
 pub(super) fn visit(dependencies: &Dependencies, pinned_specifier: &Rc<Specifier>, ctx: &Context) {
   let arena = &ctx.instances;
+  let pinned_catalog = match &**pinned_specifier {
+    Specifier::Catalog(catalog) => Some(ctx.catalog_strategy.resolve(catalog.name.as_deref())),
+    _ => None,
+  };
   for dep in dependencies.values() {
     debug!("visit pinned version group");
     debug!("{L1}visit dependency '{}'", dep.internal_name);
     dep.set_expected_specifier(pinned_specifier);
+    let pinned_to = pinned_catalog.as_ref().map(|name| PinnedCatalog::of(name, dep, ctx));
     for &idx in &dep.instances {
-      visit_instance(&arena[idx.0], pinned_specifier);
+      visit_instance(&arena[idx.0], pinned_specifier, pinned_to.as_ref(), dep, ctx);
     }
   }
 }
 
-fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
+/// The catalog a `catalog:` pin names, and what an instance of the dependency
+/// should be where that catalog is yet to define it.
+struct PinnedCatalog<'a> {
+  name: &'a CatalogName,
+  missing_by_name: HashMap<Name, Missing>,
+}
+
+impl<'a> PinnedCatalog<'a> {
+  fn of(name: &'a CatalogName, dep: &DependencyCore, ctx: &Context) -> Self {
+    Self {
+      name,
+      missing_by_name: missing_from_catalog_by_name(name, dep, ctx, true),
+    }
+  }
+
+  /// Would writing the pin here leave a `catalog:` which names nothing?
+  fn lacks_what(&self, instance: &Instance, ctx: &Context) -> bool {
+    !instance.is_catalog_instance() && !ctx.catalogs_defining(&instance.descriptor.name).contains(self.name)
+  }
+}
+
+fn visit_instance(
+  instance: &Instance,
+  pinned_specifier: &Rc<Specifier>,
+  pinned_to: Option<&PinnedCatalog>,
+  dep: &DependencyCore,
+  ctx: &Context,
+) {
   debug!("{L2}visit instance '{}' ({:?})", instance.id, instance.descriptor.specifier);
   if instance.is_local_instance {
     return refuse_to_pin_local(instance, pinned_specifier);
+  }
+  if let Some(catalog) = pinned_to.filter(|catalog| catalog.lacks_what(instance, ctx)) {
+    return pin_to_an_undefined_catalog(instance, pinned_specifier, catalog, dep, ctx);
   }
   if instance.already_equals(pinned_specifier) {
     return accept_the_pinned_specifier(instance, pinned_specifier);
@@ -60,6 +100,41 @@ fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
     UnfixableInstance::DiffersToPinInConfigDependency,
     pinned_specifier,
   );
+}
+
+/// The pin names a catalog which does not define the dependency, so the
+/// definition has to be added before anything can refer to it.
+fn pin_to_an_undefined_catalog(
+  instance: &Instance,
+  pinned_specifier: &Rc<Specifier>,
+  catalog: &PinnedCatalog,
+  dep: &DependencyCore,
+  ctx: &Context,
+) {
+  debug!("{L3}catalog '{}' does not define it", catalog.name);
+  if referenced_catalog(instance, ctx).as_ref() == Some(catalog.name) {
+    debug!("{L4}mark as DependsOnMissingCatalogDefinition");
+    instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
+  } else if !ctx.catalog_strategy.can_create_catalogs() {
+    debug!("{L4}mark as CannotInferCatalogFile");
+    instance.mark_unfixable_expecting(UnfixableInstance::CannotInferCatalogFile, pinned_specifier);
+  } else {
+    match catalog.missing_by_name.get(&instance.descriptor.name) {
+      Some(Ok((fixable, _))) => {
+        debug!("{L4}mark as {fixable:?}");
+        let when_added = UnfixableInstance::DiffersToPinInConfigDependency;
+        mark_to_be_added(instance, fixable, pinned_specifier, when_added, dep, ctx, true);
+      }
+      Some(Err(unfixable)) => {
+        debug!("{L4}mark as {unfixable:?}");
+        instance.mark_unfixable_expecting(unfixable.clone(), pinned_specifier);
+      }
+      None => {
+        debug!("{L4}there is no version to define it as");
+        instance.mark_unfixable_expecting(UnfixableInstance::DiffersToPinAndMissingFromCatalog, pinned_specifier);
+      }
+    }
+  }
 }
 
 /// The pin wins over a semver group which asks for it to be written with

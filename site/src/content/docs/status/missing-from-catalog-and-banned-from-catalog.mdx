@@ -23,6 +23,12 @@ In a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_G
 - ✘ The version group of that catalog entry bans the dependency
 - ? Syncpack cannot add what the catalog is not to have
 
+In a [Pinned](VERSION_GROUP_PINNED) version group whose `pinVersion` is a `catalog:` specifier:
+
+- ✘ The catalog it names does not define the dependency, or its definition is to be removed
+- ✘ The version group of that catalog entry bans the dependency
+- ? Syncpack cannot add what the catalog is not to have
+
 Either stop banning the dependency in the catalog, or stop asking the packages to use it from there.
 
 ## Severity

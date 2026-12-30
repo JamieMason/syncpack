@@ -440,6 +440,11 @@ pub enum UnfixableInstance {
   /// - ✘ The package manager cannot create catalogs: npm, Yarn before 4.10, Bun without a root package.json, or unknown
   /// - ? Cannot infer which file to define the catalog in
   CannotInferCatalogFile,
+  /// - ✓ Instance is in a version group pinned to a `catalog:` specifier
+  /// - ✘ The catalog it names does not define the dependency
+  /// - ✘ No instance has a version to define it as
+  /// - ! Writing the pin would leave it naming nothing
+  DiffersToPinAndMissingFromCatalog,
   /// - ✓ Instance is in a catalog version group, or other instances in its highest or lowest semver group use `catalog:`
   /// - ✘ The catalog it would use lacks the dependency
   /// - ✘ That catalog is defined in a config dependency, so syncpack cannot add it
