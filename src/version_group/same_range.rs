@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, L1, L3, L4},
+  super::{Dependencies, DependencyCore, L1, L3, L4},
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance},
@@ -24,7 +24,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
     for instance in dep.visit_peers(arena, 2) {
       if !instance.already_satisfies_all(&written) {
         debug!("{L3}its specifier does not satisfy all other instances in the group");
-        instance.mark_unfixable(UnfixableInstance::SameRangeMismatch);
+        mark_unsatisfied(instance, dep, arena);
         continue;
       }
       debug!("{L3}its specifier satisfies all other instances in the group");
@@ -43,6 +43,19 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
         }
       }
     }
+  }
+}
+
+/// With no version among them, specifiers which are not ranges can only be
+/// told to be the same as each other or not.
+fn mark_unsatisfied(instance: &Instance, dep: &DependencyCore, arena: &[Instance]) {
+  let has_a_version_or_range = dep.any_has_semver(arena) || dep.uses_catalog_protocol(arena) || dep.any_has_complex_range(arena);
+  if has_a_version_or_range {
+    instance.mark_unfixable(UnfixableInstance::SameRangeMismatch);
+  } else if dep.every_specifier_is_already_identical(arena) {
+    instance.mark_valid(ValidInstance::IsNonSemverButIdentical, &instance.descriptor.specifier);
+  } else {
+    instance.mark_unfixable(UnfixableInstance::NonSemverMismatch);
   }
 }
 

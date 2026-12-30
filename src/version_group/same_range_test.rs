@@ -1013,3 +1013,61 @@ async fn an_instance_which_is_already_mismatched_is_not_counted_as_following_its
   let instance = ctx.instances.iter().find(|i| i.id == "foo in /dependencies of package-a").unwrap();
   assert_eq!(instance.state.borrow().get_name(), "SatisfiesSameRangeOverSemverRange");
 }
+
+/// With no version among them, instances can only be told to be the same as
+/// each other or not, as in every other kind of version group.
+mod specifiers_with_no_version {
+  use super::*;
+  use crate::test::after_fix::before_and_after_fix;
+
+  async fn found(a: &str, b: &str) -> Vec<String> {
+    let new = || {
+      TestBuilder::new()
+        .with_packages(vec![
+          json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": a}}),
+          json!({"name": "b", "version": "0.0.0", "dependencies": {"foo": b}}),
+        ])
+        .with_version_group(json!({"dependencies": ["foo"], "policy": "sameRange"}))
+    };
+    before_and_after_fix(new).await[0].clone()
+  }
+
+  #[tokio::test]
+  async fn are_valid_when_identical() {
+    for specifier in [
+      "link:../../vendor/x",
+      "file:../x.tgz",
+      "github:a/foo",
+      "https://example.com/x.tgz",
+      "next",
+      "1.x || 2.x",
+    ] {
+      assert_eq!(
+        found(specifier, specifier).await,
+        [
+          format!("a {specifier} IsNonSemverButIdentical {specifier}"),
+          format!("b {specifier} IsNonSemverButIdentical {specifier}"),
+        ]
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn are_a_non_semver_mismatch_when_they_differ() {
+    assert_eq!(
+      found("link:../../vendor/x", "link:../../vendor/y").await,
+      [
+        "a link:../../vendor/x NonSemverMismatch link:../../vendor/x",
+        "b link:../../vendor/y NonSemverMismatch link:../../vendor/y",
+      ]
+    );
+  }
+
+  #[tokio::test]
+  async fn are_a_same_range_mismatch_beside_a_range_or_when_they_are_ranges() {
+    for (a, b) in [("link:../../vendor/x", "^1.0.0"), (">=1.0.0 <2.0.0", ">=3.0.0 <4.0.0")] {
+      let found = found(a, b).await;
+      assert!(found.iter().all(|row| row.contains("SameRangeMismatch")), "{found:?}");
+    }
+  }
+}

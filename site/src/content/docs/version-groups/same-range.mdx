@@ -20,6 +20,8 @@ This is the loosest version group policy. It does **not** enforce identical vers
 `sameRange` only works with semver **ranges** like `^1.2.3`, `>=1.0.0`, or `~2.0.0`. Exact pinned versions like `1.0.0` and `1.0.1` are non-overlapping ranges. They will be flagged as mismatches because no single version satisfies both. If you want to enforce that exact versions share the same minor number, use [`sameMinor`](VERSION_GROUP_SAME_MINOR) instead.
 :::
 
+Specifiers with no version, such as `link:`, `file:`, a tag or a URL, cannot overlap. When no instance has a version, identical ones are [IsNonSemverButIdentical](STATUS_IS_NON_SEMVER_BUT_IDENTICAL) and different ones are [NonSemverMismatch](STATUS_NON_SEMVER_MISMATCH).
+
 ## When to use this
 
 - **Peer dependencies** where different packages legitimately need different ranges, as long as a compatible version can be resolved
@@ -106,6 +108,7 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 ### Valid
 
 - [SatisfiesSameRangeGroup](STATUS_SATISFIES_SAME_RANGE_GROUP)
+- [IsNonSemverButIdentical](STATUS_IS_NON_SEMVER_BUT_IDENTICAL)
 - [SatisfiesSameRangeOverSemverRange](STATUS_SATISFIES_SAME_RANGE_OVER_SEMVER_RANGE)
 - [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE)
 - [IsOverrideRemoval](STATUS_IS_OVERRIDE_REMOVAL)
@@ -122,6 +125,7 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 - [DependsOnDuplicateLocalPackage](STATUS_DEPENDS_ON_DUPLICATE_LOCAL_PACKAGE)
 - [AliasPackageMismatch](STATUS_ALIAS_PACKAGE_MISMATCH)
 - [SameRangeMismatch](STATUS_SAME_RANGE_MISMATCH)
+- [NonSemverMismatch](STATUS_NON_SEMVER_MISMATCH)
 
 ### Suspect
 

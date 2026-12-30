@@ -3673,7 +3673,7 @@ mod path_specifiers_by_owner {
       instance::{
         FixableInstance::{self, DiffersToPin, IsBanned},
         InstanceState, InvalidInstance,
-        UnfixableInstance::{NonSemverMismatch, SameRangeMismatch},
+        UnfixableInstance::NonSemverMismatch,
         ValidInstance::*,
       },
       test::builder::CommandRun,
@@ -4207,7 +4207,7 @@ mod path_specifiers_by_owner {
   #[tokio::test]
   async fn identical_paths_are_not_a_mismatch_under_other_policies_and_bans() {
     let ctx = same_folder(vec![group_for_x(json!({"policy": "sameRange"}))]).run().await;
-    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::unfixable(SameRangeMismatch));
+    assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::valid(IsNonSemverButIdentical));
     assert_nothing_is_written(same_folder(vec![group_for_x(json!({"policy": "sameRange"}))])).await;
 
     let build = || {

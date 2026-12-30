@@ -129,6 +129,13 @@ impl DependencyCore {
     self.peers(arena).any(|instance| instance.descriptor.specifier.is_catalog())
   }
 
+  /// Is any instance a range of several parts, such as `1.x || 2.x`?
+  pub fn any_has_complex_range(&self, arena: &[Instance]) -> bool {
+    self
+      .peers(arena)
+      .any(|instance| matches!(*instance.descriptor.specifier, Specifier::ComplexSemver(_)))
+  }
+
   /// Does any instance have a specifier with a semver version in it?
   pub fn any_has_semver(&self, arena: &[Instance]) -> bool {
     self.peers(arena).any(|instance| semver_of(instance).is_some())
