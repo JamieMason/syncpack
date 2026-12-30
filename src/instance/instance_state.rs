@@ -415,6 +415,16 @@ pub enum UnfixableInstance {
   ///   judges it, and `fix` could not correct that
   /// - ! Nothing is added
   MissingFromCatalogAndMismatchesInCatalog(CatalogName),
+  /// - ✓ Instance's dependency is missing from the catalog it is to use
+  /// - ✘ The snapTo group which judges that catalog entry finds it in no
+  ///   target
+  /// - ! Nothing is added
+  MissingFromCatalogAndMissingSnapTarget(CatalogName),
+  /// - ✓ Instance's dependency is missing from the catalog it is to use
+  /// - ✘ The snapTo group which judges that catalog entry has a target listing
+  ///   different versions which could each be meant
+  /// - ! Nothing is added
+  MissingFromCatalogAndAmbiguousSnapTarget(CatalogName),
   /// - ✓ Instance is in a catalog version group
   /// - ✓ Two or more catalogs exist in the project
   /// - ✓ Instance's dependency is defined in zero OR two-or-more of those catalogs

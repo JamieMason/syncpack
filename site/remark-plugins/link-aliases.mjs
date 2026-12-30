@@ -162,6 +162,8 @@ export function linkAliases() {
     STATUS_MISSING_FROM_CATALOG_AND_NON_SEMVER_MISMATCH: '/status/missing-from-catalog-and-non-semver-mismatch/',
     STATUS_MISSING_FROM_CATALOG_AND_BANNED_FROM_CATALOG: '/status/missing-from-catalog-and-banned-from-catalog/',
     STATUS_MISSING_FROM_CATALOG_AND_MISMATCHES_IN_CATALOG: '/status/missing-from-catalog-and-mismatches-in-catalog/',
+    STATUS_MISSING_FROM_CATALOG_AND_MISSING_SNAP_TARGET: '/status/missing-from-catalog-and-missing-snap-target/',
+    STATUS_MISSING_FROM_CATALOG_AND_AMBIGUOUS_SNAP_TARGET: '/status/missing-from-catalog-and-ambiguous-snap-target/',
     STATUS_MISSING_FROM_CATALOG_IN_CONFIG_DEPENDENCY: '/status/missing-from-catalog-in-config-dependency/',
     STATUS_MISSING_FROM_CONFIG_DEPENDENCY_CATALOG: '/status/missing-from-config-dependency-catalog/',
     STATUS_NON_SEMVER_MISMATCH: '/status/non-semver-mismatch/',

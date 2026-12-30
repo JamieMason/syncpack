@@ -1,0 +1,21 @@
+---
+title: MissingFromCatalogAndMissingSnapTarget
+status: unfixable
+description: Dependency is missing from a catalog whose entry would have no snap target
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance does not use the `catalog:` protocol
+- ✓ It is to use a catalog which does not define the dependency
+- ✓ A [Snapped To](VERSION_GROUP_SNAPPED_TO) version group covers that catalog entry
+- ✘ No target package of that group has the dependency
+- ? Syncpack does not add an entry it would then report
+
+Add the dependency to a target package, or leave the catalog entry out of the Snapped To group.
+
+## Severity
+
+<SeverityUnfixable />

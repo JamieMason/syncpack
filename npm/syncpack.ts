@@ -402,6 +402,8 @@ export type StatusCode =
   | 'MissingFromCatalogAndNonSemverMismatch'
   | 'MissingFromCatalogAndBannedFromCatalog'
   | 'MissingFromCatalogAndMismatchesInCatalog'
+  | 'MissingFromCatalogAndMissingSnapTarget'
+  | 'MissingFromCatalogAndAmbiguousSnapTarget'
   | 'CannotInferCatalogFile'
   | 'MissingFromConfigDependencyCatalog'
   | 'IsBannedInConfigDependency'

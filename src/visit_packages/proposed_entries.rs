@@ -7,7 +7,7 @@ use {
   crate::{
     catalog_name::CatalogName,
     context::{Context, definitions_in_use::Definition as Entry},
-    instance::{FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, UnfixableInstance},
+    instance::{FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, SuspectInstance, UnfixableInstance},
     specifier::Specifier,
   },
   std::{collections::BTreeMap, rc::Rc},
@@ -93,6 +93,12 @@ fn verdict_on(entry: &Instance, catalog_name: &CatalogName) -> EntryVerdict {
       Err(UnfixableInstance::CatalogCannotHoldSpecifier)
     }
     InstanceState::Invalid(_) => Err(UnfixableInstance::MissingFromCatalogAndMismatchesInCatalog(catalog_name.clone())),
+    InstanceState::Suspect(SuspectInstance::DependsOnMissingSnapTarget) => {
+      Err(UnfixableInstance::MissingFromCatalogAndMissingSnapTarget(catalog_name.clone()))
+    }
+    InstanceState::Suspect(SuspectInstance::DependsOnAmbiguousSnapTarget) => {
+      Err(UnfixableInstance::MissingFromCatalogAndAmbiguousSnapTarget(catalog_name.clone()))
+    }
     _ => Ok(as_proposed()),
   }
 }

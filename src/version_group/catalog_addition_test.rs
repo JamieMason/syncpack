@@ -289,3 +289,61 @@ mod an_entry_another_group_adds {
     assert_eq!(entry.expect("react is added").descriptor.specifier.get_raw(), "17.0.0");
   }
 }
+
+/// The group judging the entry snaps it to a target which gives it nothing to
+/// compare with, so it would be reported as soon as it was added.
+mod an_entry_with_no_snap_target {
+  use {
+    super::{WORKSPACE, catalog_group, on_entries},
+    crate::test::builder::{FixCycle, TestBuilder},
+    serde_json::{Value, json},
+  };
+
+  /// `b` is to use the catalog, and its entry snaps to `leader`.
+  async fn cycle(leader: Value) -> FixCycle {
+    let mut catalog = catalog_group();
+    catalog["packages"] = json!(["b"]);
+    let cycle = TestBuilder::run_fix_cycle(|| {
+      TestBuilder::new()
+        .with_pnpm_catalogs(WORKSPACE)
+        .with_packages(vec![
+          leader.clone(),
+          json!({"name": "b", "version": "0.0.0", "dependencies": {"react": "17.0.0"}}),
+        ])
+        .with_version_groups(vec![
+          on_entries(json!({"snapTo": ["leader"]})),
+          catalog.clone(),
+          json!({"dependencies": ["**"], "isIgnored": true}),
+        ])
+    })
+    .await;
+    let added = cycle.after.instances.iter().any(|i| i.id.starts_with("react in /catalog of"));
+    assert!(!added, "fix added it");
+    assert!(!cycle.second_fix_wrote, "a second fix wrote");
+    cycle
+  }
+
+  fn state_of_b(instances: &[crate::instance::Instance]) -> String {
+    let id = "react in /dependencies of b";
+    let instance = instances.iter().find(|instance| instance.id == id);
+    instance.expect("b uses react").state.borrow().get_name()
+  }
+
+  #[tokio::test]
+  async fn a_target_without_the_dependency() {
+    let cycle = cycle(json!({"name": "leader", "version": "0.0.0"})).await;
+    assert_eq!(state_of_b(&cycle.before.instances), "MissingFromCatalogAndMissingSnapTarget");
+  }
+
+  #[tokio::test]
+  async fn a_target_with_different_versions() {
+    let cycle = cycle(json!({
+      "name": "leader",
+      "version": "0.0.0",
+      "dependencies": {"react": "17.0.0"},
+      "devDependencies": {"react": "18.0.0"},
+    }))
+    .await;
+    assert_eq!(state_of_b(&cycle.before.instances), "MissingFromCatalogAndAmbiguousSnapTarget");
+  }
+}
