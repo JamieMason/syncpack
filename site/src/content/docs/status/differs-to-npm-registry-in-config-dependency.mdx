@@ -1,0 +1,29 @@
+---
+title: DiffersToNpmRegistryInConfigDependency
+status: unfixable
+description: A newer version of a config dependency's entry is on the registry, which syncpack cannot write
+---
+
+## When this happens
+
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER), [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) or [Range Only](VERSION_GROUP_RANGE_ONLY) version group, or is a [catalog definition](REF_GLOSSARY#catalog-definition)
+- ✓ Instance is in a [config dependency](REF_DEPENDENCY_TYPES#config-dependencies), which syncpack never writes
+- ✘ The registry has a newer version
+
+Only [`update`](COMMAND_UPDATE) reports this. It lists the entry and the newer version, and never offers it to pick: see [newer versions of config dependency entries](COMMAND_UPDATE#newer-versions-of-config-dependency-entries). Instances which agree with the entry are not offered the version either.
+
+## How to resolve it
+
+Publish a version of the config dependency with the right value, and update `configDependencies` to it. Then run `update` again.
+
+To leave the config dependency's entries out instead, put them in an [Ignored](VERSION_GROUP_IGNORED) group:
+
+```json title=".syncpackrc"
+{
+  "versionGroups": [{ "packages": ["node_modules/**"], "isIgnored": true }]
+}
+```
+
+## Severity
+
+Not configurable via [`severity`](REF_SEVERITY). [`update --check`](COMMAND_UPDATE#--check) exits 1 while one is listed, and [`update`](COMMAND_UPDATE) alone does not fail because of it.

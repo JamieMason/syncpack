@@ -1,0 +1,32 @@
+---
+title: DiffersToLocalInConfigDependency
+status: unfixable
+description: A config dependency's entry differs from the local package's version, and syncpack cannot write it
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER), [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) or [Snapped To](VERSION_GROUP_SNAPPED_TO) version group
+- ✓ Instance is in a [config dependency](REF_DEPENDENCY_TYPES#config-dependencies), which syncpack never writes
+- ✓ The dependency is a package developed in this monorepo, so its [Local Instance](REF_GLOSSARY#local-instance) decides the version
+- ✘ It is not written as that version needs
+
+Syncpack never writes a file in `node_modules/.pnpm-config`, so [`fix`](COMMAND_FIX) changes nothing here.
+
+## How to resolve it
+
+Publish a version of the config dependency with the right value, and update `configDependencies` to it.
+
+To leave the config dependency's entries out instead, put them in an [Ignored](VERSION_GROUP_IGNORED) group:
+
+```json title=".syncpackrc"
+{
+  "versionGroups": [{ "packages": ["node_modules/**"], "isIgnored": true }]
+}
+```
+
+## Severity
+
+<SeverityUnfixable />

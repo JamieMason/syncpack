@@ -57,19 +57,14 @@ Paths in the catalogs and overrides of an included file in another folder, such 
 
 ### Config dependencies
 
-A config dependency is an npm package which `include` delegates settings to, installed in `node_modules/.pnpm-config/<name>`. syncpack reads its plain settings, such as `minimumReleaseAge` and `registry`, and never writes to it.
+A config dependency is an npm package which `include` delegates settings to, installed in `node_modules/.pnpm-config/<name>`. syncpack reads its catalogs, overrides, plain settings and the [custom types](CONFIG_CUSTOM_TYPES) on them, and never writes to it.
 
-Catalogs and overrides which a config dependency owns are left out. Each config dependency which owns them is named in a warning:
+Its entries are checked like any other. `lint`, `list` and [`json`](COMMAND_JSON) name their file `node_modules/.pnpm-config/<name>`, and a `packages` pattern in a group can select them by that name.
 
-```text
-! pnpm-workspace.yaml: include delegates catalogs to the config dependency @acme/policy; syncpack does not check or write them, and leaves out every dependency which uses one with catalog:
-```
+An entry which `fix` would change in another file is reported with a status ending `InConfigDependency`, such as [DiffersToPinInConfigDependency](STATUS_DIFFERS_TO_PIN_IN_CONFIG_DEPENDENCY). Publish a version of the config dependency to resolve it.
 
-- A dependency which uses `catalog:` on such a catalog is [IsConfigDependencyCatalog](STATUS_IS_CONFIG_DEPENDENCY_CATALOG)
-- A [catalog](VERSION_GROUP_CATALOG) group which would add an entry to such a catalog reports [CatalogOwnedByConfigDependency](STATUS_CATALOG_OWNED_BY_CONFIG_DEPENDENCY)
-- A [snapped to](VERSION_GROUP_SNAPPED_TO) group whose target uses such a catalog reports [SnapTargetUsesConfigDependencyCatalog](STATUS_SNAP_TARGET_USES_CONFIG_DEPENDENCY_CATALOG)
-
-A custom type whose `path` is under a plain setting a config dependency owns, such as `allowedDeprecatedVersions`, also gets a warning and finds no instances.
+- A dependency which a catalog of a config dependency lacks, and which should be in it, is [MissingFromConfigDependencyCatalog](STATUS_MISSING_FROM_CONFIG_DEPENDENCY_CATALOG)
+- [`update`](COMMAND_UPDATE#newer-versions-of-config-dependency-entries) lists newer versions of their entries without offering them
 
 ### Errors
 

@@ -1,0 +1,25 @@
+---
+title: MissingFromConfigDependencyCatalog
+status: unfixable
+description: Dependency belongs in a catalog a pnpm config dependency defines, which syncpack cannot add it to
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group, or other instances in its [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) group use `catalog:`
+- ✘ The catalog it would use does not define the dependency
+- ✘ A [config dependency](REF_DEPENDENCY_TYPES#config-dependencies) owns that catalog, and syncpack never writes to it
+
+`lint` shows what the instance should become and the version the catalog needs, such as `17.0.0 → catalog: (@acme/policy needs 17.0.0)`. [`json`](COMMAND_JSON) has the version in `catalogNeeds`.
+
+## How to resolve it
+
+Publish a version of the config dependency which defines the dependency in that catalog, and update `configDependencies` to it.
+
+Or move the dependency out of the catalog group with a [`dependencies`](CONFIG_DEPENDENCY_GROUPS#dependencies) pattern.
+
+## Severity
+
+<SeverityUnfixable />

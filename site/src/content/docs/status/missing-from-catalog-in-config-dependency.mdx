@@ -1,0 +1,32 @@
+---
+title: MissingFromCatalogInConfigDependency
+status: unfixable
+description: A config dependency's entry should use catalog:, but no catalog defines the dependency
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Catalog](VERSION_GROUP_CATALOG) version group, or other instances in its [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) group use `catalog:`
+- ✓ Instance is in a [config dependency](REF_DEPENDENCY_TYPES#config-dependencies), which syncpack never writes
+- ✘ No catalog defines the dependency
+- ✘ `fix` adds nothing: no instance it can write would use the new definition
+
+`lint` shows the version the catalog needs, such as `16.0.0 → catalog: (catalog needs 17.0.0)`, and [`json`](COMMAND_JSON) has it in `catalogNeeds`. Syncpack never writes a file in `node_modules/.pnpm-config`, so [`fix`](COMMAND_FIX) changes nothing here.
+
+## How to resolve it
+
+Define the dependency in the catalog by hand. The entry is then reported until the config dependency writes `catalog:` for it.
+
+To leave the config dependency's entries out instead, put them in an [Ignored](VERSION_GROUP_IGNORED) group:
+
+```json title=".syncpackrc"
+{
+  "versionGroups": [{ "packages": ["node_modules/**"], "isIgnored": true }]
+}
+```
+
+## Severity
+
+<SeverityUnfixable />

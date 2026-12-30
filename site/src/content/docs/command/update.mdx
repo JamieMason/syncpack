@@ -380,6 +380,17 @@ Instances which are already on different versions are updated separately. So tha
 
 With [`--interactive`](#--interactive), instances written differently are on separate rows. If you pick only some of them, [`lint`](COMMAND_LINT) reports the difference.
 
+## Newer versions of config dependency entries
+
+Syncpack never writes an entry which a [config dependency](REF_DEPENDENCY_TYPES#config-dependencies) defines. When the registry has a newer version of one, `update` lists it after the updates it offers, in the format [`lint`](COMMAND_LINT) uses:
+
+- You cannot pick it, and it is not counted as an available update.
+- Its status is [DiffersToNpmRegistryInConfigDependency](STATUS_DIFFERS_TO_NPM_REGISTRY_IN_CONFIG_DEPENDENCY).
+- [`--check`](#--check) exits 1 while anything is listed.
+- Instances which agree with the entry are not offered the version, as `update` would leave them disagreeing with it.
+
+To update it, publish a version of the config dependency with the newer version.
+
 ## Scoped overrides
 
 A [scoped override](TERM_SCOPED_OVERRIDE), such as the [pnpm override](REF_DEPENDENCY_TYPES#pnpm-override-keys) `qar@1>zoo`, a nested [npm override](REF_DEPENDENCY_TYPES#npm-override-keys) or the Yarn [resolution](REF_DEPENDENCY_TYPES#resolution-keys) `qar/zoo`, is offered updates only when [`--dependencies`](#--dependencies) or an [update group](CONFIG_UPDATE_GROUPS)'s `dependencies` matches its [key](TERM_KEY). Otherwise it is reported as [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE), left unchanged, and the registry is not asked on its account. When offered, the update is looked up under the dependency name `zoo`, and written to the key as written.
