@@ -39,6 +39,7 @@ mod catalog_defs;
 #[cfg(test)]
 #[path = "version_group/catalog_defs_test.rs"]
 mod catalog_defs_test;
+mod catalog_hold;
 #[cfg(test)]
 #[path = "version_group/catalog_test.rs"]
 mod catalog_test;

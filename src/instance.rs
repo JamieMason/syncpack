@@ -170,6 +170,16 @@ impl Instance {
     }
   }
 
+  /// What `fix` or `update` will leave written here.
+  pub fn specifier_once_written(&self) -> Rc<Specifier> {
+    self
+      .expected_specifier
+      .borrow()
+      .as_ref()
+      .filter(|_| self.is_outdated() || self.will_be_fixed())
+      .map_or_else(|| Rc::clone(&self.descriptor.specifier), Rc::clone)
+  }
+
   /// Whether this instance was sourced from a catalog (pnpm or Bun) rather
   /// than a regular package.json dependency.
   pub fn is_catalog_instance(&self) -> bool {

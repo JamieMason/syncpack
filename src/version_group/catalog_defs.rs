@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, L1, L2, L3, L4, L5, highest_eligible_for, sort_updates_desc},
+  super::{Dependencies, L1, L2, L3, L4, L5, catalog_hold::CatalogHold, highest_eligible_for, sort_updates_desc},
   crate::{
     context::Context,
     instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance},
@@ -31,9 +31,11 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
         Some(UpdatePolicy::Skip) => None,
         None => Some(ctx.config.cli.target),
       };
-      let target = effective_target
-        .filter(|_| !instance.is_alias_of_another_package())
-        .and_then(|t| sorted_desc.as_deref().and_then(|s| pick_outdated_target(instance, s, t)));
+      let target = effective_target.filter(|_| !instance.is_alias_of_another_package()).and_then(|t| {
+        let updates = sorted_desc.as_deref()?;
+        let hold = CatalogHold::of(instance, ctx);
+        pick_outdated_target(instance, &updates_it_can_take(instance, updates, &hold), t)
+      });
 
       if let Some(target) = target {
         debug!("{L3}an eligible registry update applies; mark as DiffersToNpmRegistry ({target:?})");
@@ -78,12 +80,32 @@ fn pick_outdated_target(
   let actual_specifier = &instance.descriptor.specifier;
   let highest_update = highest_eligible_for(sorted_desc, actual_specifier, &target)?;
   debug!("{L4}an eligible update {highest_update:?} is available");
+  written_as(instance, highest_update)
+}
+
+/// The registry versions which the entry could be given and still leave what
+/// reads it valid.
+fn updates_it_can_take(
+  instance: &Instance,
+  updates: &[Rc<crate::specifier::Specifier>],
+  hold: &CatalogHold,
+) -> Vec<Rc<crate::specifier::Specifier>> {
+  updates
+    .iter()
+    .filter(|update| written_as(instance, update).is_some_and(|written| hold.allows(&written)))
+    .cloned()
+    .collect()
+}
+
+/// `update` as the entry would write it, with the range it has or is asked for.
+fn written_as(instance: &Instance, update: &Rc<crate::specifier::Specifier>) -> Option<Rc<crate::specifier::Specifier>> {
+  let actual_specifier = &instance.descriptor.specifier;
   let range = instance
     .preferred_semver_range
     .clone()
     .or_else(|| actual_specifier.get_semver_range())
     .unwrap_or(SemverRange::Exact);
-  let update_version = highest_update.get_node_version()?;
+  let update_version = update.get_node_version()?;
   let with_updated_version = actual_specifier.with_node_version(&update_version)?;
   let with_preferred_range = with_updated_version.with_range(&range)?;
   debug!("{L5}with semver range applied update becomes {with_preferred_range:?}");

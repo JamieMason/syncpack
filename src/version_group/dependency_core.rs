@@ -105,35 +105,12 @@ impl DependencyCore {
   }
 
   pub fn every_specifier_is_already_identical(&self, arena: &[Instance]) -> bool {
-    // Beside a path read from a pnpm file, the same text in another folder may
-    // point somewhere else.
-    if self.peers(arena).any(|instance| instance.descriptor.in_root_terms) {
-      Instance::holds_same_specifier_as_all(&self.peers(arena).collect::<Vec<_>>())
-    } else {
-      self.every_raw_specifier_is_identical(arena)
-    }
-  }
-
-  fn every_raw_specifier_is_identical(&self, arena: &[Instance]) -> bool {
-    if let Some(first_actual) = self.peers(arena).next().map(|instance| &instance.descriptor.specifier) {
-      self.peers(arena).all(|instance| {
-        Rc::ptr_eq(&instance.descriptor.specifier, first_actual) || instance.descriptor.specifier.get_raw() == first_actual.get_raw()
-      })
-    } else {
-      false
-    }
+    every_specifier_is_identical(&self.peers(arena).collect::<Vec<_>>())
   }
 
   /// Does any instance use the `catalog:` protocol?
   pub fn uses_catalog_protocol(&self, arena: &[Instance]) -> bool {
     self.peers(arena).any(|instance| instance.descriptor.specifier.is_catalog())
-  }
-
-  /// Is any instance a range of several parts, such as `1.x || 2.x`?
-  pub fn any_has_complex_range(&self, arena: &[Instance]) -> bool {
-    self
-      .peers(arena)
-      .any(|instance| matches!(*instance.descriptor.specifier, Specifier::ComplexSemver(_)))
   }
 
   /// Does any instance have a specifier with a semver version in it?
@@ -259,6 +236,20 @@ impl DependencyCore {
       .collect::<Vec<_>>()
       .into_iter()
   }
+}
+
+/// Is each of these specifiers written the same, and pointing to the same place?
+pub(super) fn every_specifier_is_identical(instances: &[&Instance]) -> bool {
+  // Beside a path read from a pnpm file, the same text in another folder may
+  // point somewhere else.
+  if instances.iter().any(|instance| instance.descriptor.in_root_terms) {
+    return Instance::holds_same_specifier_as_all(instances);
+  }
+  instances.first().is_some_and(|first| {
+    instances
+      .iter()
+      .all(|instance| instance.descriptor.specifier.get_raw() == first.descriptor.specifier.get_raw())
+  })
 }
 
 /// The semver version in the specifier of an instance, if it has one.

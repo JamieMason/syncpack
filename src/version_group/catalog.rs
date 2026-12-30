@@ -257,6 +257,56 @@ pub(super) fn referenced_catalog(instance: &Instance, ctx: &Context) -> Option<C
   }
 }
 
+/// Each catalog which an instance of `dep` uses, once.
+pub(super) fn referenced_catalogs(dep: &DependencyCore, ctx: &Context) -> Vec<CatalogName> {
+  let mut catalog_names: Vec<CatalogName> = dep
+    .peers(&ctx.instances)
+    .filter_map(|instance| referenced_catalog(instance, ctx))
+    .collect();
+  catalog_names.sort_unstable();
+  catalog_names.dedup();
+  catalog_names
+}
+
+/// The entries of `catalog_names` which another group judges.
+pub(super) fn entries_held_elsewhere<'a>(
+  catalog_names: &[CatalogName],
+  dep: &'a DependencyCore,
+  arena: &'a [Instance],
+) -> impl Iterator<Item = &'a Instance> {
+  let is_held_here = move |entry: &Instance| dep.instances.iter().any(|idx| std::ptr::eq(&arena[idx.0], entry));
+  entries_in_catalogs(catalog_names, dep, arena).filter(move |entry| !is_held_here(entry))
+}
+
+/// The entries which `catalog_names` give the dependency, whichever group
+/// judges them. One which is to be removed gives it nothing.
+pub(super) fn entries_in_catalogs<'a>(
+  catalog_names: &[CatalogName],
+  dep: &DependencyCore,
+  arena: &'a [Instance],
+) -> impl Iterator<Item = &'a Instance> {
+  arena.iter().filter(move |instance| {
+    instance.catalog_name().is_some_and(|name| catalog_names.contains(name))
+      && instance.descriptor.internal_name == dep.internal_name
+      && !instance.is_left_out_of_comparisons()
+      && !instance.will_be_removed()
+  })
+}
+
+/// Judge an instance which uses `catalog_name`, where the group leaves it to
+/// the catalog to say which version that is.
+pub(super) fn mark_reference(instance: &Instance, catalog_name: &CatalogName, ctx: &Context) {
+  if ctx.catalogs_defining(&instance.descriptor.name).contains(catalog_name) {
+    debug!("{L4}it uses the catalog: protocol and catalog '{catalog_name}' defines it");
+    debug!("{L5}mark as valid");
+    instance.mark_valid(ValidInstance::IsCatalog, &instance.descriptor.specifier);
+  } else {
+    debug!("{L4}it uses the catalog: protocol but catalog '{catalog_name}' does not define it");
+    debug!("{L5}mark as suspect");
+    instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
+  }
+}
+
 /// Per real package name, what its instances which are neither catalog
 /// definitions nor use the `catalog:` protocol should be when `catalog_name`
 /// lacks it, so an alias over several packages picks a winner for each. An

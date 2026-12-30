@@ -1,7 +1,10 @@
 use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7,
-    catalog::{Missing, has_a_version_to_add, mark_to_be_added, missing_from_catalog_by_name, referenced_catalog},
+    catalog::{
+      Missing, has_a_version_to_add, mark_reference, mark_to_be_added, missing_from_catalog_by_name, referenced_catalog,
+      referenced_catalogs,
+    },
     consumers::{consumer_peers, consumers, is_not_a_catalog_definition},
     local_package, plainest,
     preferred_range::{
@@ -17,8 +20,7 @@ use {
     cli::UpdateTarget,
     context::Context,
     instance::{
-      FixableInstance, Instance, InstanceState, InvalidInstance, Name, SemverGroupAndVersionConflict, SuspectInstance, UnfixableInstance,
-      ValidInstance,
+      FixableInstance, Instance, InstanceState, InvalidInstance, Name, SemverGroupAndVersionConflict, UnfixableInstance, ValidInstance,
     },
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
@@ -220,16 +222,7 @@ fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: b
   for instance in consumers(dep, &ctx.instances, 3) {
     let defining_catalogs = ctx.catalogs_defining(&instance.descriptor.name);
     match referenced_catalog(instance, ctx) {
-      Some(catalog_name) if defining_catalogs.contains(&catalog_name) => {
-        debug!("{L4}it uses the catalog: protocol and catalog '{catalog_name}' defines it");
-        debug!("{L5}mark as valid");
-        instance.mark_valid(ValidInstance::IsCatalog, &instance.descriptor.specifier);
-      }
-      Some(catalog_name) => {
-        debug!("{L4}it uses the catalog: protocol but catalog '{catalog_name}' does not define it");
-        debug!("{L5}mark as suspect");
-        instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
-      }
+      Some(catalog_name) => mark_reference(instance, &catalog_name, ctx),
       None => {
         debug!("{L4}it does not use the catalog: protocol");
         debug!("{L5}mark as error");
@@ -289,17 +282,6 @@ fn what_undefined_others_should_be(
     }
     _ => Err(UnfixableInstance::DiffersToCatalogAndCatalogsDisagree),
   }
-}
-
-/// The distinct catalogs the `catalog:` instances of `dep` reference.
-fn referenced_catalogs(dep: &DependencyCore, ctx: &Context) -> Vec<CatalogName> {
-  let mut catalog_names: Vec<CatalogName> = dep
-    .peers(&ctx.instances)
-    .filter_map(|instance| referenced_catalog(instance, ctx))
-    .collect();
-  catalog_names.sort_unstable();
-  catalog_names.dedup();
-  catalog_names
 }
 
 /// How to reference `catalog_name`, which every `catalog:` instance of `dep`

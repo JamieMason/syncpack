@@ -1,6 +1,8 @@
 use {
   super::{
-    Dependencies, L1, L2, L3, L4, highest_eligible_for,
+    Dependencies, L1, L2, L3, L4,
+    catalog_hold::CatalogHold,
+    highest_eligible_for,
     registry_updates::{can_all_follow, written_on},
     snapped_to, sort_updates_desc,
   },
@@ -63,12 +65,14 @@ fn marked_by_update_policy(instance: &Instance, ctx: &Context, sorted_desc: Opti
     Some(UpdatePolicy::UpTo(t)) => ctx.config.cli.target.stricter(*t),
     None => ctx.config.cli.target,
   };
+  let hold = CatalogHold::of(instance, ctx);
   let followers = snapped_to::followers_on_their_version(&[instance], ctx);
   // The highest it can take along with all which snap to it.
   let offered = sorted_desc.into_iter().flatten().find_map(|version| {
     highest_eligible_for(std::slice::from_ref(version), actual_specifier, &effective)?;
-    written_on(instance, version)
-      .filter(|moved| can_all_follow(&followers, version, &[instance], std::slice::from_ref(moved), ctx.config.cli.target))
+    written_on(instance, version).filter(|moved| {
+      hold.allows(moved) && can_all_follow(&followers, version, &[instance], std::slice::from_ref(moved), ctx.config.cli.target)
+    })
   });
   let Some(offered) = offered else {
     return false;

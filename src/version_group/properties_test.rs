@@ -258,6 +258,33 @@ async fn preferred_semver_holds_at_random_with_catalogs() {
   }
 }
 
+#[tokio::test]
+async fn same_range_holds_at_random_with_catalogs() {
+  let default = CatalogName::Default;
+  for defining in [vec![], vec![default.clone()], vec![react18()], vec![default, react18()]] {
+    let project = with_catalogs(group(json!({"policy": "sameRange"})), &defining, &[]);
+    assert_holds_at_random(&project, Checks::All, samples_with_catalogs).await;
+  }
+}
+
+/// Whether or not the group holds the entries, and whether or not anything
+/// reads them.
+#[tokio::test]
+async fn groups_which_leave_the_entries_to_another_hold_at_random() {
+  let default = CatalogName::Default;
+  let rules = [
+    json!({"preferVersion": "highestSemver", "packages": ["pkg-*"]}),
+    json!({"preferVersion": "lowestSemver", "packages": ["pkg-*"]}),
+    json!({"policy": "sameRange", "packages": ["pkg-*"]}),
+  ];
+  for defining in [vec![default.clone()], vec![default, react18()]] {
+    for rule in &rules {
+      let project = with_catalogs(group(rule.clone()), &defining, &[]);
+      assert_holds_at_random(&project, Checks::All, samples_with_catalogs).await;
+    }
+  }
+}
+
 /// The catalog definitions are judged with the rest, in one group.
 #[tokio::test]
 async fn catalog_definitions_in_a_semver_group_hold_at_random() {

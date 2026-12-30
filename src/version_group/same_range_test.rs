@@ -1071,3 +1071,141 @@ mod specifiers_with_no_version {
     }
   }
 }
+
+/// A catalog holding `react` as `18.2.0`, and a package using `react` as each
+/// of `specifiers`. Returns each instance as `specifier: status`.
+async fn beside_a_catalog(specifiers: &[&str], catalogs: &str) -> Vec<String> {
+  let packages = specifiers
+    .iter()
+    .enumerate()
+    .map(|(idx, react)| json!({"name": format!("package-{idx}"), "version": "0.0.0", "dependencies": {"react": react}}))
+    .collect();
+  let ctx = TestBuilder::new()
+    .with_pnpm_package_manager()
+    .with_pnpm_catalogs(catalogs)
+    .with_packages(packages)
+    .with_version_group(json!({"dependencies": ["react"], "policy": "sameRange"}))
+    .run()
+    .await;
+  let mut found: Vec<String> = ctx
+    .instances
+    .iter()
+    .filter(|instance| &*instance.descriptor.name == "react")
+    .map(|instance| {
+      format!(
+        "{}: {}",
+        instance.descriptor.specifier.get_raw(),
+        instance.state.borrow().get_name()
+      )
+    })
+    .collect();
+  found.sort();
+  found
+}
+
+const REACT_18: &str = "catalog:\n  react: 18.2.0\n";
+
+#[tokio::test]
+async fn an_instance_which_uses_a_catalog_is_not_compared_as_written() {
+  let found = beside_a_catalog(&["catalog:", "catalog:", "^18.0.0"], REACT_18).await;
+  assert_eq!(
+    found,
+    [
+      "18.2.0: IsCatalogDefinition",
+      "^18.0.0: SatisfiesSameRangeGroup",
+      "catalog:: IsCatalog",
+      "catalog:: IsCatalog",
+    ]
+  );
+}
+
+#[tokio::test]
+async fn the_others_are_checked_against_what_the_catalog_in_use_defines() {
+  let found = beside_a_catalog(&["catalog:", "17.0.0"], REACT_18).await;
+  assert_eq!(
+    found,
+    ["17.0.0: SameRangeMismatch", "18.2.0: IsCatalogDefinition", "catalog:: IsCatalog"]
+  );
+}
+
+#[tokio::test]
+async fn a_catalog_nobody_uses_is_not_compared_beside_one_in_use() {
+  let catalogs = "catalog:\n  react: 18.2.0\ncatalogs:\n  old:\n    react: 17.0.0\n";
+  let found = beside_a_catalog(&["catalog:", "18.2.0"], catalogs).await;
+  assert_eq!(
+    found,
+    [
+      "17.0.0: IsCatalogDefinition",
+      "18.2.0: IsCatalogDefinition",
+      "18.2.0: SatisfiesSameRangeGroup",
+      "catalog:: IsCatalog",
+    ]
+  );
+}
+
+#[tokio::test]
+async fn an_instance_which_uses_a_catalog_lacking_the_dependency_depends_on_a_missing_definition() {
+  let found = beside_a_catalog(&["catalog:old", "18.2.0"], REACT_18).await;
+  assert_eq!(
+    found,
+    [
+      "18.2.0: IsCatalogDefinition",
+      "18.2.0: SatisfiesSameRangeGroup",
+      "catalog:old: DependsOnMissingCatalogDefinition",
+    ]
+  );
+}
+
+#[tokio::test]
+async fn a_catalog_reference_is_not_counted_against_identical_specifiers_with_no_version() {
+  let found = beside_a_catalog(&["catalog:", "next"], "catalog:\n  react: next\n").await;
+  assert_eq!(
+    found,
+    ["catalog:: IsCatalog", "next: IsCatalogDefinition", "next: IsNonSemverButIdentical"]
+  );
+
+  let found = beside_a_catalog(&["catalog:old", "next", "next"], "catalog: {}\n").await;
+  assert_eq!(
+    found,
+    [
+      "catalog:old: DependsOnMissingCatalogDefinition",
+      "next: IsNonSemverButIdentical",
+      "next: IsNonSemverButIdentical",
+    ]
+  );
+}
+
+/// Each instance of `react` when a `sameRange` group of prod dependencies,
+/// which does not hold the catalog's entry, reads it.
+fn read_by_a_same_range_group(extra_groups: &[serde_json::Value]) -> TestBuilder {
+  let prod = json!({"dependencies": ["react"], "dependencyTypes": ["prod"], "policy": "sameRange"});
+  TestBuilder::new()
+    .with_pnpm_package_manager()
+    .with_pnpm_catalogs(REACT_18)
+    .with_packages(vec![
+      json!({"name": "a", "version": "0.0.0", "dependencies": {"react": "catalog:"}}),
+      json!({"name": "b", "version": "0.0.0", "dependencies": {"react": "18.4.0"}}),
+    ])
+    .with_version_groups(extra_groups.iter().cloned().chain([prod]).collect())
+}
+
+#[tokio::test]
+async fn an_entry_another_group_judges_is_still_compared() {
+  let ctx = read_by_a_same_range_group(&[]).run().await;
+  let other = ctx.instances.iter().find(|i| i.descriptor.specifier.get_raw() == "18.4.0").unwrap();
+  assert_eq!(other.state.borrow().get_name(), "SameRangeMismatch");
+}
+
+#[tokio::test]
+async fn update_keeps_an_entry_satisfying_what_is_compared_with_it() {
+  let range_only = json!({"dependencies": ["react"], "dependencyTypes": ["pnpmCatalog"], "policy": "semverRangeOnly"});
+  for extra_groups in [vec![], vec![range_only]] {
+    let ctx = read_by_a_same_range_group(&extra_groups)
+      .with_subcommand("update")
+      .with_registry_updates(json!({"react": ["18.2.0", "19.1.0"]}))
+      .run()
+      .await;
+    let entry = ctx.instances.iter().find(|i| i.is_catalog_instance()).unwrap();
+    assert_eq!(entry.expected_specifier.borrow().as_ref().unwrap().get_raw(), "18.2.0");
+  }
+}

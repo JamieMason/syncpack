@@ -22,6 +22,18 @@ This is the loosest version group policy. It does **not** enforce identical vers
 
 Specifiers with no version, such as `link:`, `file:`, a tag or a URL, cannot overlap. When no instance has a version, identical ones are [IsNonSemverButIdentical](STATUS_IS_NON_SEMVER_BUT_IDENTICAL) and different ones are [NonSemverMismatch](STATUS_NON_SEMVER_MISMATCH).
 
+## Catalogs
+
+A `catalog:` specifier has no range of its own, so it is not compared. It is [IsCatalog](STATUS_IS_CATALOG) when the catalog it names defines the dependency.
+
+While any instance uses a catalog, that catalog's definition is compared in its place: every other instance must overlap with it, even when another version group judges the definition. The definition itself is never at fault for differing. [`update`](COMMAND_UPDATE) only raises it to a version which the others still overlap with.
+
+With `react: 18.2.0` in the default catalog:
+
+- `catalog:` ✅
+- `^18.0.0` ✅ (includes 18.2.0)
+- `17.0.0` ✗
+
 ## When to use this
 
 - **Peer dependencies** where different packages legitimately need different ranges, as long as a compatible version can be resolved
@@ -108,6 +120,8 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 ### Valid
 
 - [SatisfiesSameRangeGroup](STATUS_SATISFIES_SAME_RANGE_GROUP)
+- [IsCatalog](STATUS_IS_CATALOG)
+- [IsCatalogDefinition](STATUS_IS_CATALOG_DEFINITION)
 - [IsNonSemverButIdentical](STATUS_IS_NON_SEMVER_BUT_IDENTICAL)
 - [SatisfiesSameRangeOverSemverRange](STATUS_SATISFIES_SAME_RANGE_OVER_SEMVER_RANGE)
 - [IsScopedOverride](STATUS_IS_SCOPED_OVERRIDE)
@@ -129,4 +143,5 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 
 ### Suspect
 
+- [DependsOnMissingCatalogDefinition](STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION)
 - [DuplicateLocalPackage](STATUS_DUPLICATE_LOCAL_PACKAGE)

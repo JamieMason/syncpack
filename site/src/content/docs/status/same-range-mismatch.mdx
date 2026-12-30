@@ -9,8 +9,9 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 ## When this happens
 
 - ✓ Instance is in a [Same Range](VERSION_GROUP_SAME_RANGE) version group
-- ✓ At least one instance in the group has a version, a range or `catalog:`
-- ✘ Instance's specifier does not satisfy every other specifier in the group
+- ✓ At least one compared instance has a version or a range
+- ✘ Instance's specifier does not satisfy every other compared specifier
+- ! `catalog:` specifiers are not compared, their [catalog's definition](VERSION_GROUP_SAME_RANGE#catalogs) is
 - ? We cannot know which range the user wants and have to ask them
 
 ## Severity
