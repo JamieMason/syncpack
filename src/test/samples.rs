@@ -235,6 +235,21 @@ pub fn samples_with_catalogs(random: &mut Random) -> Vec<Sample> {
   made
 }
 
+/// `samples_with_snap_targets`, where some targets use a catalog.
+pub fn samples_with_catalog_targets(random: &mut Random) -> Vec<Sample> {
+  let mut made = samples_with_snap_targets(random);
+  for sample in made.iter_mut().filter(|sample| !sample.is_local) {
+    if sample.snap_place.is_some() && random.one_in(2) {
+      sample.raw = random.pick(&["catalog:", "catalog:react18"]).to_string();
+      sample.preferred_range = None;
+    } else if random.one_in(6) {
+      sample.raw = "catalog:".to_string();
+      sample.preferred_range = None;
+    }
+  }
+  made
+}
+
 /// `samples`, where some are in an update group which skips them or limits
 /// the change they take.
 pub fn samples_with_update_groups(random: &mut Random) -> Vec<Sample> {
@@ -398,6 +413,17 @@ pub async fn faults_after_fix(samples: &[Sample], project: &Project) -> Vec<Stri
   let mut disk = new().with_subcommand("fix").run_command().await.disk;
   disk.keep_writes();
   let after = new().run_on(&disk).await;
+  let lost_to_a_catalog = after
+    .instances
+    .iter()
+    .filter(|instance| instance.is_catalog_instance() && instance.descriptor.specifier.is_catalog())
+    .map(|instance| {
+      format!(
+        "the catalog now says {} in {}",
+        instance.descriptor.specifier.get_raw(),
+        instance.id
+      )
+    });
   after
     .instances
     .iter()
@@ -411,6 +437,7 @@ pub async fn faults_after_fix(samples: &[Sample], project: &Project) -> Vec<Stri
       let status = instance.state.borrow().get_name();
       format!("{status} {} in {}", instance.descriptor.specifier.get_raw(), instance.id)
     })
+    .chain(lost_to_a_catalog)
     .collect()
 }
 

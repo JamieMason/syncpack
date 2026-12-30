@@ -17,7 +17,8 @@ use {
       random::{Random, first_to_break},
       samples::{
         Judged, Project, Sample, consumer, faults_after_fix, faults_after_update, judged, local, samples, samples_in_step,
-        samples_with_catalogs, samples_with_overrides, samples_with_snap_targets, samples_with_update_groups, small_sets, target, universe,
+        samples_with_catalog_targets, samples_with_catalogs, samples_with_overrides, samples_with_snap_targets, samples_with_update_groups,
+        small_sets, target, universe,
       },
     },
   },
@@ -232,6 +233,19 @@ fn with_catalogs(project: Project, defining: &[CatalogName], others: &[CatalogNa
     is_pnpm: true,
     ..project
   }
+}
+
+/// A catalog can't refer to a catalog, so a rule whose target does must leave
+/// its entries as they are.
+#[tokio::test]
+async fn rules_aimed_at_a_catalog_hold_at_random() {
+  let default = CatalogName::Default;
+  for pin in ["catalog:", "catalog:react18"] {
+    let project = with_catalogs(group(json!({"pinVersion": pin})), std::slice::from_ref(&default), &[]);
+    assert_holds_at_random(&project, Checks::All, samples_with_catalogs).await;
+  }
+  let snapped = with_catalogs(snapped_to(), &[default], &[]);
+  assert_holds_at_random(&snapped, Checks::All, samples_with_catalog_targets).await;
 }
 
 /// `foo` can be in neither catalog, in either, or in both.
