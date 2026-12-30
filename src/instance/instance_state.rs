@@ -400,6 +400,11 @@ pub enum UnfixableInstance {
   /// - ? Syncpack cannot pick which specifier to enshrine in the catalog
   /// - Carries the target catalog name.
   MissingFromCatalogAndNonSemverMismatch(CatalogName),
+  /// - ✓ Instance is to use a catalog which lacks its dependency
+  /// - ✘ The version group of that catalog entry bans the dependency
+  /// - ? Syncpack cannot add what the catalog is not to have
+  /// - Carries the target catalog name.
+  MissingFromCatalogAndBannedFromCatalog(CatalogName),
   /// - ✓ Instance is in a catalog version group
   /// - ✓ Two or more catalogs exist in the project
   /// - ✓ Instance's dependency is defined in zero OR two-or-more of those catalogs

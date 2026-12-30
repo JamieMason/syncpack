@@ -16,8 +16,9 @@ use {
     dependency::DependencyType,
     disk::{Disk, PackageManager},
     errors::SyncpackError,
+    group_selector::GroupSelector,
     instance::Instance,
-    rcfile::{Rcfile, from_disk::RcfileError},
+    rcfile::{Rcfile, from_disk::RcfileError, semver_group::SemverGroup},
     registry::config::RegistryConfig,
     sources::{InstancesRead, ShadowedCustomType, Sources},
     version_group::VersionGroup,
@@ -36,6 +37,7 @@ mod assemble;
 mod context_test;
 mod groups;
 mod memberships;
+mod proposed_entry;
 mod write;
 
 pub use absent_catalogs::AbsentCatalog;
@@ -82,6 +84,9 @@ pub struct Context {
   /// slot; the actual file lives on `disk.pnpm_workspace`.
   pub sources: Sources,
   pub version_groups: Vec<VersionGroup>,
+  /// Kept, with the semver groups, to place a catalog entry `fix` is to add.
+  pub dependency_groups: Vec<GroupSelector>,
+  pub semver_groups: Vec<SemverGroup>,
 }
 
 impl Context {
@@ -100,7 +105,7 @@ impl Context {
     config.rcfile.all_dependency_types.extend(dep_types);
     let catalog_strategy = CatalogStrategy::of(&disk);
     let absent_catalogs = AbsentCatalogs::of(&config, catalog_strategy, &config.rcfile.all_dependency_types);
-    let mut groups = Groups::from_config(&mut config, &sources, &absent_catalogs.every_type)?;
+    let mut groups = Groups::from_config(&mut config, &sources, &absent_catalogs.every_type, catalog_strategy)?;
 
     let mut read = if config.cli.subcommand.reads_instances() {
       sources.read_instances(&disk, &config.rcfile.all_dependency_types)
@@ -128,6 +133,8 @@ impl Context {
       shadowed_custom_types,
       sources,
       version_groups: groups.version,
+      dependency_groups: groups.dependency,
+      semver_groups: groups.semver,
     })
   }
 

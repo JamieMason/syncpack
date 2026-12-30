@@ -1,5 +1,5 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L3, L4, L5, alias_package_mismatch::odd_aliases, plainest},
+  super::{Dependencies, DependencyCore, L1, L3, L4, L5, alias_package_mismatch::odd_aliases, catalog_addition::entry_to_add, plainest},
   crate::{
     catalog_name::CatalogName,
     catalog_strategy::CatalogStrategy,
@@ -325,7 +325,10 @@ pub(super) fn missing_from_catalog_by_name(
         .iter()
         .map(|other| other.specifier_from_root(&ctx.sources.all, &ctx.disk))
         .collect();
-      let missing = missing_from_catalog(catalog_name, &specifiers, prefer_highest, ctx.catalog_strategy);
+      let missing = pick_winning_specifier(&specifiers, prefer_highest)
+        .map_err(|()| UnfixableInstance::MissingFromCatalogAndNonSemverMismatch(catalog_name.clone()))
+        .and_then(|winner| entry_to_add(catalog_name, &name, winner, dep, ctx))
+        .and_then(|entry| missing_from_catalog(catalog_name, entry, ctx.catalog_strategy));
       (name, missing)
     })
     .collect()
@@ -343,22 +346,15 @@ fn others_by_name<'a>(dep: &'a DependencyCore, ctx: &'a Context) -> HashMap<Name
 }
 
 /// What an instance of a dependency which `catalog_name` lacks should be:
-/// referencing the catalog, once it defines the winner of `specifiers`, or
-/// reported when there is no winner or the catalog cannot hold it.
-fn missing_from_catalog(
-  catalog_name: &CatalogName,
-  specifiers: &[Rc<Specifier>],
-  prefer_highest: bool,
-  strategy: CatalogStrategy,
-) -> Missing {
-  let winning_specifier = pick_winning_specifier(specifiers, prefer_highest)
-    .map_err(|()| UnfixableInstance::MissingFromCatalogAndNonSemverMismatch(catalog_name.clone()))?;
-  if !strategy.can_hold(&winning_specifier) {
+/// referencing the catalog, once it defines it as `entry`, or reported when the
+/// catalog cannot hold that.
+fn missing_from_catalog(catalog_name: &CatalogName, entry: Rc<Specifier>, strategy: CatalogStrategy) -> Missing {
+  if !strategy.can_hold(&entry) {
     return Err(UnfixableInstance::CatalogCannotHoldSpecifier);
   }
   let missing = FixableInstance::MissingFromCatalog {
     catalog_name: catalog_name.clone(),
-    winning_specifier,
+    winning_specifier: entry,
   };
   Ok((missing, catalog_name.target_specifier()))
 }

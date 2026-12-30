@@ -1,0 +1,30 @@
+---
+title: MissingFromCatalogAndBannedFromCatalog
+status: unfixable
+description: Dependency is missing from a catalog which is not allowed to have it
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+In a [Catalog](VERSION_GROUP_CATALOG) version group:
+
+- ✓ Instance does not use the `catalog:` protocol
+- ✓ It is to use a catalog which does not define the dependency
+- ✘ The version group of that catalog entry [bans](VERSION_GROUP_BANNED) the dependency
+- ? Syncpack cannot add what the catalog is not to have
+
+In a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) or [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) version group:
+
+- ✓ One or more other instances use the `catalog:` protocol, all naming one catalog
+- ✓ That catalog does not define the dependency
+- ✘ Instance does not use the `catalog:` protocol
+- ✘ The version group of that catalog entry bans the dependency
+- ? Syncpack cannot add what the catalog is not to have
+
+Either stop banning the dependency in the catalog, or stop asking the packages to use it from there.
+
+## Severity
+
+<SeverityUnfixable />

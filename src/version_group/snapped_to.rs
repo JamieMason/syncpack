@@ -221,6 +221,12 @@ pub(super) fn visit(dependencies: &Dependencies, snap_to: &[SourceIdx], ctx: &Co
   }
 }
 
+/// The version an entry `fix` adds to a catalog should be, when the target has
+/// one for it. `entry` is not one of the project's instances yet.
+pub(super) fn version_for_new_entry(entry: &Instance, snap_to: &[SourceIdx], dep: &DependencyCore, ctx: &Context) -> Option<Rc<Specifier>> {
+  version_to_snap_to(entry, &get_target_entries(snap_to, dep, &ctx.instances), ctx).filter(|target| !target.is_catalog())
+}
+
 fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], ctx: &Context) {
   let arena = &ctx.instances;
   let entries = get_target_entries(snap_to, dep, arena);

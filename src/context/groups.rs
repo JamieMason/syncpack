@@ -4,6 +4,8 @@
 use {
   super::{Config, ContextError},
   crate::{
+    catalog_name::CatalogName,
+    catalog_strategy::CatalogStrategy,
     dependency::DependencyType,
     errors::{UnsupportedConfigError, UnsupportedConfigErrors},
     group_selector::GroupSelector,
@@ -32,15 +34,26 @@ pub(super) struct Groups {
 impl Groups {
   /// Take the groups out of the config file, having checked that they and
   /// the CLI filters name only dependency types which are `known`.
-  pub(super) fn from_config(config: &mut Config, sources: &Sources, known: &[DependencyType]) -> Result<Self, ContextError> {
+  pub(super) fn from_config(
+    config: &mut Config,
+    sources: &Sources,
+    known: &[DependencyType],
+    catalog_strategy: CatalogStrategy,
+  ) -> Result<Self, ContextError> {
     // Validate every dep-type-filter selector against the post-discovery list.
     validate_post_discovery(&config.rcfile, known).map_err(unsupported)?;
     let dependency = mem::take(&mut config.rcfile.dependency_groups);
     let semver = mem::take(&mut config.rcfile.semver_groups);
     let update = mem::take(&mut config.rcfile.update_groups);
-    // Auto-injects `CatalogDefs` when catalog dep types exist.
+    let default_catalog_type = catalog_strategy
+      .dep_type_of_catalog(&CatalogName::Default)
+      .map(|dependency_type| dependency_type.name);
+    // Auto-injects `CatalogDefs` where the project has or could have catalogs.
     // @TODO: Return every error
-    let version = config.rcfile.get_version_groups(sources).map_err(unsupported)?;
+    let version = config
+      .rcfile
+      .get_version_groups(sources, default_catalog_type)
+      .map_err(unsupported)?;
     if let Some(ref filters) = config.cli.filters {
       // @TODO: Return every error
       filters.validate_dependency_types(known).map_err(unsupported)?;

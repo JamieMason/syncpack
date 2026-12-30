@@ -450,15 +450,25 @@ impl Rcfile {
   /// Create every version group defined in the rcfile.
   ///
   /// Auto-injects a `CatalogDefs` catch-all immediately before the default
-  /// `PreferredSemver` catch-all, but only when at least one catalog dep
-  /// type exists. Non-catalog projects see no injection.
-  pub fn get_version_groups(&mut self, sources: &Sources) -> Result<Vec<VersionGroup>, UnsupportedConfigError> {
+  /// `PreferredSemver` catch-all, when the project has a catalog dep type or
+  /// could be given one. `default_catalog_type` is the name of the latter,
+  /// for a package manager which keeps catalogs.
+  pub fn get_version_groups(
+    &mut self,
+    sources: &Sources,
+    default_catalog_type: Option<String>,
+  ) -> Result<Vec<VersionGroup>, UnsupportedConfigError> {
     let mut all_groups: Vec<VersionGroup> = mem::take(&mut self.version_groups)
       .into_iter()
       .enumerate()
       .map(|(index, group_config)| VersionGroup::from_config(group_config, index, sources))
       .collect::<Result<Vec<_>, _>>()?;
-    let catalog_dep_type_names = self.catalog_dep_type_names();
+    let mut catalog_dep_type_names = self.catalog_dep_type_names();
+    // `fix` may write a first catalog, whose entries are judged by this group.
+    // No instance has its type until then.
+    if catalog_dep_type_names.is_empty() {
+      catalog_dep_type_names.extend(default_catalog_type);
+    }
     if !catalog_dep_type_names.is_empty() {
       all_groups.push(VersionGroup::for_catalog_definitions(catalog_dep_type_names));
     }

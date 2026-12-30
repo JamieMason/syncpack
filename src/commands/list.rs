@@ -19,7 +19,8 @@ pub fn run(ctx: Context) -> Result<Context, SyncpackError> {
   let visible_groups = ctx
     .version_groups
     .iter()
-    .filter(|group| !group.is_ignored() || ctx.config.cli.show_ignored);
+    .filter(|group| !group.is_ignored() || ctx.config.cli.show_ignored)
+    .filter(|group| !group.is_empty_catalog_definitions());
 
   for group in visible_groups {
     ui::group::print_header(&ctx, group);

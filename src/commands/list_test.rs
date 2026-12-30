@@ -325,6 +325,19 @@ fn an_ignored_group_is_not_listed() {
   assert!(report.iter().all(|line| !line.contains("foo")), "{report:?}");
 }
 
+/// Syncpack adds that group itself, so it says nothing while it is empty.
+#[test]
+fn a_project_without_catalogs_lists_no_catalog_definitions() {
+  let ctx = TestBuilder::new()
+    .with_pnpm_catalogs("packages:\n  - packages/*\n")
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "foo": "1.0.0" } }),
+    ])
+    .build_and_visit_packages();
+  let report = report_of(ctx);
+  assert!(report.iter().all(|line| !line.contains("Catalog Definitions")), "{report:?}");
+}
+
 #[test]
 fn a_dependency_line_names_the_status_of_its_invalid_instances() {
   let mut ctx = TestBuilder::new()

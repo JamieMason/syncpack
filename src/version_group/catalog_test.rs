@@ -3998,3 +3998,29 @@ mod paths_added_to_a_catalog {
     assert!(winners.is_empty());
   }
 }
+
+/// The entry `fix` is about to write is judged by the group which will hold it,
+/// also when it opens a catalog the project lacks.
+#[tokio::test]
+async fn an_entry_which_opens_a_catalog_is_judged_as_it_will_be_once_written() {
+  let overrides = "overrides:\n  react: 'npm:preact@18.2.0'\n";
+  for yaml in [format!("catalog:\n  vue: 3.0.0\n{overrides}"), overrides.to_string()] {
+    let cycle = TestBuilder::run_fix_cycle(|| {
+      TestBuilder::new()
+        .with_pnpm_catalogs(&yaml)
+        .with_packages(vec![
+          json!({"name": "a", "version": "0.0.0", "dependencies": {"react": "catalog:next"}}),
+          json!({"name": "b", "version": "0.0.0", "dependencies": {"react": "18.3.0"}}),
+        ])
+        .with_semver_group(json!({"dependencies": ["react"], "range": "^"}))
+        .with_version_group(json!({"dependencies": ["react"], "dependencyTypes": ["prod"]}))
+    })
+    .await;
+    let override_of = |ctx: &crate::context::Context| {
+      let found = ctx.instances.iter().find(|i| i.id.contains("overrides")).unwrap();
+      found.state.borrow().get_name()
+    };
+    assert_eq!(override_of(&cycle.before), "SemverRangeMismatch", "{yaml}");
+    assert!(cycle.after.instances.iter().all(|i| i.state.borrow().is_valid()), "{yaml}");
+  }
+}

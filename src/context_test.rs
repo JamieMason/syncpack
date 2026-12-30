@@ -1,5 +1,6 @@
 use {
   crate::{
+    catalog_strategy::CatalogStrategy,
     context::{Context, GroupedNames, Groups, find_memberships},
     disk::PackageManager,
     instance::{InstanceState, SuspectInstance::InvalidLocalVersion, ValidInstance::*},
@@ -366,7 +367,7 @@ fn after_a_dependency_group_match_other_groups_match_its_label_and_not_the_raw_k
     "dependencies": { "bar": "1.0.0" }
   })]);
   let known = config.rcfile.all_dependency_types.clone();
-  let groups = Groups::from_config(&mut config, &sources, &known).unwrap();
+  let groups = Groups::from_config(&mut config, &sources, &known, CatalogStrategy::None).unwrap();
   let mut read = sources.read_instances(&disk, &config.rcfile.all_dependency_types);
   // No source spells a key differently from its name yet
   let bar = read.descriptors.iter().position(|descriptor| descriptor.name == "bar").unwrap();

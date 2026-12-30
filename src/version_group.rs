@@ -35,6 +35,10 @@ mod banned;
 #[path = "version_group/bun_catalog_test.rs"]
 mod bun_catalog_test;
 mod catalog;
+mod catalog_addition;
+#[cfg(test)]
+#[path = "version_group/catalog_addition_test.rs"]
+mod catalog_addition_test;
 mod catalog_defs;
 #[cfg(test)]
 #[path = "version_group/catalog_defs_test.rs"]
@@ -265,6 +269,12 @@ impl VersionGroup {
   pub fn for_catalog_definitions(catalog_dependency_types: Vec<String>) -> Self {
     let selector = GroupSelector::new(vec![], catalog_dependency_types, "Catalog Definitions".into(), vec![], vec![]);
     Self::new(selector, Rule::CatalogDefs)
+  }
+
+  /// Is this the group syncpack adds for catalog entries, with none to judge?
+  /// The config file never asked for it, so there is nothing to show.
+  pub fn is_empty_catalog_definitions(&self) -> bool {
+    matches!(self.rule, Rule::CatalogDefs) && self.dependencies.is_empty()
   }
 
   /// The group which the config file describes at `versionGroups[index]`.
