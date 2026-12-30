@@ -8,3 +8,5 @@ description: Instance is a catalog definition and the source of truth for siblin
 
 - ✓ Instance is a catalog definition in `pnpm-workspace.yaml` or root `package.json`
 - ✓ Zero or more siblings use the `catalog:` protocol for this dependency
+
+This includes a definition in a [Pinned](VERSION_GROUP_PINNED) group whose `pinVersion` is `catalog:`, or in a [Snapped To](VERSION_GROUP_SNAPPED_TO) group whose target uses `catalog:`. A definition is what `catalog:` points at, so those rules judge only the instances which use the dependency.

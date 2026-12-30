@@ -2,6 +2,7 @@ use {
   super::{
     Dependencies, DependencyCore, L1, L2, L5, L6, L7, Rule,
     alias_package_mismatch::package_it_installs,
+    catalog::mark_catalog_definition,
     local_package,
     preferred_range::{
       Wanted, allows_any_version_of_another_package, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_to_be_moved,
@@ -242,6 +243,9 @@ fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Insta
 }
 
 fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
+  if instance.is_a_definition_which_cannot_take(snapped_to_specifier) {
+    return mark_catalog_definition(instance);
+  }
   let is_unversioned_workspace = snapped_to_specifier.is_workspace_protocol() && snapped_to_specifier.get_node_version().is_none();
   if is_unversioned_workspace {
     return match_unversioned_workspace(instance, snapped_to_specifier);

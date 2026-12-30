@@ -1748,3 +1748,34 @@ async fn a_star_semver_group_keeps_a_git_url_on_tagged_versions() {
     );
   }
 }
+
+/// A catalog defines what `catalog:` means, so it can't say `catalog:` itself.
+#[tokio::test]
+async fn a_target_which_uses_a_catalog_leaves_the_catalog_itself_alone() {
+  let new = || {
+    TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  foo: 1.0.0\n")
+      .with_packages(vec![
+        json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+        json!({"name": "leader", "version": "0.0.0", "dependencies": {"foo": "catalog:"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["foo"], "snapTo": ["leader"]}))
+  };
+  let [before, after] = before_and_after_fix(new).await;
+  assert_eq!(
+    before,
+    [
+      "a 1.0.0 DiffersToSnapTarget catalog:",
+      "leader catalog: IsIdenticalToSnapTarget catalog:",
+      "pnpm-workspace.yaml 1.0.0 IsCatalogDefinition 1.0.0",
+    ]
+  );
+  assert_eq!(
+    after,
+    [
+      "a catalog: IsIdenticalToSnapTarget catalog:",
+      "leader catalog: IsIdenticalToSnapTarget catalog:",
+      "pnpm-workspace.yaml 1.0.0 IsCatalogDefinition 1.0.0",
+    ]
+  );
+}
