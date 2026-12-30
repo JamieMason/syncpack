@@ -12,7 +12,7 @@ use {
     instance::{Instance, InstanceState, InvalidInstance},
     rcfile::update_group::UpdatePolicy,
     specifier::semver_range::SemverRange,
-    test::{builder::TestBuilder, random::Random},
+    test::{builder::TestBuilder, mock_disk::MockDiskIo, random::Random},
   },
   serde_json::{Value, json},
 };
@@ -33,6 +33,47 @@ pub struct Sample {
   pub update_policy: Option<UpdatePolicy>,
   /// How it overrides `foo`, when it is not a plain dependency of its package.
   pub overriding: Option<Override>,
+  /// Where in a config dependency it is, when it is not in a package.
+  pub held: Option<Held>,
+}
+
+/// A place a config dependency can hold `foo`. Each holds it once.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Held {
+  Override,
+  Catalog,
+  React18Catalog,
+}
+
+const POLICY: &str = "@acme/policy";
+const POLICY_DIR: &str = "node_modules/.pnpm-config/@acme/policy";
+
+impl Held {
+  /// What `include` delegates so that a config dependency can hold it.
+  fn setting(self) -> &'static str {
+    match self {
+      Self::Override => "overrides",
+      Self::Catalog => "catalog",
+      Self::React18Catalog => "catalogs.react18",
+    }
+  }
+
+  fn dependency_type(self) -> &'static str {
+    match self {
+      Self::Override => "pnpmOverrides",
+      Self::Catalog => "pnpmCatalog",
+      Self::React18Catalog => "pnpmCatalog:react18",
+    }
+  }
+
+  /// The yaml which defines `name` there as `raw`.
+  fn yaml(self, name: &str, raw: &str) -> String {
+    match self {
+      Self::Override => format!("overrides:\n  {name}: \"{raw}\"\n"),
+      Self::Catalog => format!("catalog:\n  {name}: \"{raw}\"\n"),
+      Self::React18Catalog => format!("catalogs:\n  react18:\n    {name}: \"{raw}\"\n"),
+    }
+  }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,6 +102,7 @@ pub fn consumer(raw: &str, preferred_range: Option<SemverRange>) -> Sample {
     snap_place: None,
     update_policy: None,
     overriding: None,
+    held: None,
   }
 }
 
@@ -107,6 +149,9 @@ impl Sample {
   }
 
   fn dependency_type(&self) -> &'static str {
+    if let Some(held) = self.held {
+      return held.dependency_type();
+    }
     match (self.is_local, self.property()) {
       (true, _) => "local",
       (false, "devDependencies") => "dev",
@@ -333,6 +378,48 @@ pub fn samples_with_overrides(random: &mut Random) -> Vec<Sample> {
   made
 }
 
+/// `made`, where a config dependency now holds some of the samples.
+fn held_by_a_config_dependency(random: &mut Random, mut made: Vec<Sample>) -> Vec<Sample> {
+  // A yarn project has no config dependencies
+  if made.iter().any(|sample| sample.overriding == Some(Override::UnderAParent)) {
+    return made;
+  }
+  for held in [Held::Override, Held::Catalog, Held::React18Catalog] {
+    let can_move: Vec<usize> = (0..made.len())
+      .filter(|&idx| {
+        let sample = &made[idx];
+        let can_be_defined_there = held == Held::Override || !sample.refers_to_a_catalog();
+        !sample.is_local && sample.snap_place.is_none() && sample.held.is_none() && can_be_defined_there
+      })
+      .collect();
+    if random.one_in(2) && !can_move.is_empty() {
+      let sample = &mut made[random.pick(&can_move)];
+      sample.held = Some(held);
+      sample.overriding = None;
+    }
+  }
+  made
+}
+
+/// `samples_with_catalogs`, where a config dependency holds some of them.
+pub fn samples_held(random: &mut Random) -> Vec<Sample> {
+  let made = samples_with_catalogs(random);
+  held_by_a_config_dependency(random, made)
+}
+
+/// `samples_with_snap_targets`, where a config dependency holds some of those
+/// which are not targets.
+pub fn samples_with_snap_targets_held(random: &mut Random) -> Vec<Sample> {
+  let made = samples_with_snap_targets(random);
+  held_by_a_config_dependency(random, made)
+}
+
+/// `samples_in_step`, where a config dependency holds some of them.
+pub fn samples_in_step_held(random: &mut Random) -> Vec<Sample> {
+  let made = samples_in_step(random, false);
+  held_by_a_config_dependency(random, made)
+}
+
 /// The project the samples are put in, beside the packages which hold them.
 #[derive(Clone, Default)]
 pub struct Project {
@@ -346,6 +433,8 @@ pub struct Project {
   pub is_npm: bool,
   /// A pnpm project, even when it has no catalog and nothing refers to one.
   pub is_pnpm: bool,
+  /// A config dependency owns the default catalog, which may lack `foo`.
+  pub default_catalog_is_held: bool,
   /// Its pnpm cannot install `workspace:`, `file:` or `link:` from a catalog.
   pub has_old_pnpm: bool,
   /// Must a `workspace:` specifier have the version of the local package?
@@ -411,6 +500,7 @@ pub async fn faults_after_fix(samples: &[Sample], project: &Project) -> Vec<Stri
     .map(|instance| &instance.id)
     .collect();
   let mut disk = new().with_subcommand("fix").run_command().await.disk;
+  let written_elsewhere: Vec<String> = written_config_dependency_files(&disk).collect();
   disk.keep_writes();
   let after = new().run_on(&disk).await;
   let lost_to_a_catalog = after
@@ -438,6 +528,7 @@ pub async fn faults_after_fix(samples: &[Sample], project: &Project) -> Vec<Stri
       format!("{status} {} in {}", instance.descriptor.specifier.get_raw(), instance.id)
     })
     .chain(lost_to_a_catalog)
+    .chain(written_elsewhere)
     .collect()
 }
 
@@ -460,6 +551,7 @@ pub async fn faults_after_update(samples: &[Sample], project: &Project) -> Vec<S
     return vec![];
   }
   let mut disk = builder(samples, &in_order, project).run_command().await.disk;
+  let written_elsewhere: Vec<String> = written_config_dependency_files(&disk).collect();
   disk.keep_writes();
   let after = lint().run_on(&disk).await;
   after
@@ -470,14 +562,19 @@ pub async fn faults_after_update(samples: &[Sample], project: &Project) -> Vec<S
       let status = instance.state.borrow().get_name();
       format!("{status} {} in {}", instance.descriptor.specifier.get_raw(), instance.id)
     })
+    .chain(written_elsewhere)
     .collect()
 }
 
 fn instance_of<'a>(ctx: &'a Context, sample: &Sample, place: usize) -> &'a Instance {
   let is_this_one = |instance: &&Instance| {
+    let source = ctx.sources.all[instance.source_idx().0].name();
+    let is_where_it_was_put = match sample.held {
+      Some(_) => source == POLICY_DIR,
+      None => instance.catalog_name().is_none() && source == sample.package_name(place),
+    };
     &*instance.descriptor.internal_name == "foo"
-      && instance.catalog_name().is_none()
-      && ctx.sources.all[instance.source_idx().0].name() == sample.package_name(place)
+      && is_where_it_was_put
       && instance.descriptor.dependency_type.name == sample.dependency_type()
   };
   let ids = || ctx.instances.iter().map(|instance| &instance.id).collect::<Vec<_>>();
@@ -491,6 +588,10 @@ fn builder(samples: &[Sample], order: &[usize], project: &Project) -> TestBuilde
   let mut packages: Vec<(String, Value)> = vec![];
   for (place, sample) in order.iter().map(|idx| &samples[*idx]).enumerate() {
     let (name, package) = (sample.package_name(place), sample.package(place));
+    if sample.held.is_some() {
+      builder = in_its_groups(builder, sample, POLICY_DIR);
+      continue;
+    }
     match packages.iter_mut().find(|(existing, _)| *existing == name) {
       Some((_, existing)) => existing[sample.property()] = package[sample.property()].clone(),
       None => packages.push((name.clone(), package)),
@@ -521,20 +622,52 @@ fn builder(samples: &[Sample], order: &[usize], project: &Project) -> TestBuilde
 }
 
 fn with_package_manager(builder: TestBuilder, samples: &[Sample], project: &Project) -> TestBuilder {
-  let uses_pnpm = project.is_pnpm || !project.catalogs.is_empty() || samples.iter().any(Sample::refers_to_a_catalog);
+  let uses_pnpm = project.is_pnpm
+    || project.default_catalog_is_held
+    || !project.catalogs.is_empty()
+    || samples.iter().any(|sample| sample.refers_to_a_catalog() || sample.held.is_some());
   if samples.iter().any(|sample| sample.overriding == Some(Override::UnderAParent)) {
     builder.with_yarn_package_manager()
   } else if project.is_npm {
     builder.with_npm_package_manager()
   } else if uses_pnpm {
     let release = if project.has_old_pnpm { "pnpm@10.0.0" } else { "pnpm@12.6.0" };
-    builder
-      .with_pnpm_package_manager()
-      .with_package_manager_field(release)
-      .with_pnpm_catalogs(&catalogs_yaml(&project.catalogs))
+    let builder = builder.with_pnpm_package_manager().with_package_manager_field(release);
+    with_workspace_file(builder, samples, project)
   } else {
     builder
   }
+}
+
+/// The pnpm workspace file, and the config dependency which holds any sample.
+fn with_workspace_file(builder: TestBuilder, samples: &[Sample], project: &Project) -> TestBuilder {
+  let catalogs = catalogs_yaml(&project.catalogs);
+  let mut held: Vec<(Held, String)> = samples
+    .iter()
+    .filter_map(|sample| sample.held.map(|held| (held, held.yaml("foo", &sample.raw))))
+    .collect();
+  if project.default_catalog_is_held && !held.iter().any(|(held, _)| *held == Held::Catalog) {
+    held.push((Held::Catalog, Held::Catalog.yaml("bar", "1.0.0")));
+  }
+  if held.is_empty() {
+    return builder.with_pnpm_catalogs(&catalogs);
+  }
+  let delegated: Vec<&str> = held.iter().map(|(held, _)| held.setting()).collect();
+  let root = format!(
+    "configDependencies:\n  '{POLICY}': 3.1.0\ninclude:\n  '{POLICY}': [{}]\n{catalogs}",
+    delegated.join(", ")
+  );
+  let config: String = held.into_iter().map(|(_, yaml)| yaml).collect();
+  builder.with_pnpm_catalogs(&root).with_config_dependency(POLICY, &config)
+}
+
+/// The files of the config dependency which `disk` was written to.
+fn written_config_dependency_files(disk: &MockDiskIo) -> impl Iterator<Item = String> + '_ {
+  ["package.json", "config.yaml"]
+    .into_iter()
+    .map(|name| format!("{POLICY_DIR}/{name}"))
+    .filter(|path| disk.written_text(&disk.root().join(path)).is_some())
+    .map(|path| format!("{path} was written"))
 }
 
 /// The semver group and update group of `sample`, which is in `package`. Each

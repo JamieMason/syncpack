@@ -16,9 +16,9 @@ use {
     test::{
       random::{Random, first_to_break},
       samples::{
-        Judged, Project, Sample, consumer, faults_after_fix, faults_after_update, judged, local, samples, samples_in_step,
-        samples_with_catalog_targets, samples_with_catalogs, samples_with_overrides, samples_with_snap_targets, samples_with_update_groups,
-        small_sets, target, universe,
+        Judged, Project, Sample, consumer, faults_after_fix, faults_after_update, judged, local, samples, samples_held, samples_in_step,
+        samples_in_step_held, samples_with_catalog_targets, samples_with_catalogs, samples_with_overrides, samples_with_snap_targets,
+        samples_with_snap_targets_held, samples_with_update_groups, small_sets, target, universe,
       },
     },
   },
@@ -307,6 +307,62 @@ async fn catalog_holds_at_random() {
   assert_holds_at_random(&npm, Checks::All, samples_with_catalogs).await;
 }
 
+/// Some instances are in a config dependency, which `fix` never writes.
+#[tokio::test]
+async fn config_dependency_entries_hold_at_random_with_semver_preferences() {
+  let mut projects = preferred_semver_projects();
+  projects.extend(same_minor_projects());
+  for project in projects {
+    assert_holds_at_random(&project, Checks::All, samples_held).await;
+  }
+}
+
+#[tokio::test]
+async fn config_dependency_entries_hold_at_random_with_other_rules() {
+  let mut projects = pinned_projects();
+  projects.push(group(json!({"policy": "sameRange"})));
+  projects.push(group(json!({"isBanned": true})));
+  projects.push(group(json!({"policy": "semverRangeOnly"})));
+  for project in projects {
+    assert_holds_at_random(&project, Checks::All, samples_held).await;
+  }
+}
+
+#[tokio::test]
+async fn config_dependency_entries_hold_at_random_when_snapping() {
+  assert_holds_at_random(&snapped_to(), Checks::All, samples_with_snap_targets_held).await;
+  let followers = group(json!({"packages": ["pkg-*", "node_modules/**"], "snapTo": ["target-9", "target-8"]}));
+  assert_holds_at_random(&followers, Checks::All, samples_with_snap_targets_held).await;
+}
+
+/// With and without another catalog of the project's own to add to.
+#[tokio::test]
+async fn config_dependency_entries_hold_at_random_in_a_catalog_group() {
+  let policy = || group(json!({"policy": "catalog"}));
+  let beside_another = Project {
+    catalogs: vec![(CatalogName::Named("local".to_string()), "bar", "1.0.0")],
+    ..policy()
+  };
+  for project in [policy(), beside_another] {
+    assert_holds_at_random(&project, Checks::All, samples_held).await;
+  }
+}
+
+/// What is missing from a config dependency's catalog cannot be added to it.
+#[tokio::test]
+async fn a_catalog_a_config_dependency_owns_and_may_lack_the_dependency_holds_at_random() {
+  for project in [
+    group(json!({"policy": "catalog"})),
+    group(json!({"preferVersion": "highestSemver"})),
+  ] {
+    let project = Project {
+      default_catalog_is_held: true,
+      ..project
+    };
+    assert_holds_at_random(&project, Checks::All, samples_held).await;
+  }
+}
+
 const REGISTRY: [&str; 6] = ["1.0.0", "1.0.5", "1.1.0", "2.0.0", "2.2.2", "3.0.0"];
 
 /// `project`, looking for updates. `foo` is not developed here, as the
@@ -355,6 +411,8 @@ async fn update_keeps_a_valid_project_valid() {
   let rules = [
     (json!({"preferVersion": "highestSemver"}), in_step as fn(&mut Random) -> Vec<Sample>),
     (json!({"policy": "semverRangeOnly"}), in_step),
+    (json!({"preferVersion": "highestSemver"}), samples_in_step_held),
+    (json!({"policy": "semverRangeOnly"}), samples_in_step_held),
     // The targets are left to the group which `update` looks in.
     (json!({"packages": ["pkg-*"], "snapTo": ["target-9"]}), following),
   ];
