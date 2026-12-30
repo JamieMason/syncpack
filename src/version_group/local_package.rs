@@ -59,11 +59,11 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
     return;
   }
   debug!("{L4}it depends on the local instance");
-  if instance.descriptor.specifier.is_link() {
-    debug!("{L5}it is using the link specifier");
+  if is_a_path(&instance.descriptor.specifier) {
+    debug!("{L5}it is using a path specifier");
     let local_instance = *dep.local_instance.borrow();
     if let Some(local_idx) = local_instance {
-      match_link_to_local_package(instance, &ctx.instances[local_idx.0], ctx, local_specifier);
+      match_path_to_local_package(instance, &ctx.instances[local_idx.0], ctx, local_specifier);
       return;
     }
   }
@@ -132,21 +132,24 @@ pub(super) fn is_installed_as_written(instance: &Instance, dep: &DependencyCore,
   let is_unversioned_workspace = specifier.is_workspace_protocol() && specifier.get_node_version().is_none();
   let links_to_it = || {
     let local_instance = *dep.local_instance.borrow();
-    specifier.is_link()
-      && local_instance.is_some_and(|idx| instance.link_resolves_to_local_package(&ctx.instances[idx.0], &ctx.sources.all, &ctx.disk))
+    local_instance.is_some_and(|idx| instance.path_resolves_to_local_package(&ctx.instances[idx.0], &ctx.sources.all, &ctx.disk))
   };
   is_unversioned_workspace || links_to_it()
 }
 
-/// A `link:` to the directory of the local package is as good as its
-/// version, and a link to anywhere else is not.
-fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, ctx: &Context, local_specifier: &Rc<Specifier>) {
-  if instance.link_resolves_to_local_package(local_instance, &ctx.sources.all, &ctx.disk) {
-    debug!("{L6}link resolves to local package directory");
+fn is_a_path(specifier: &Specifier) -> bool {
+  matches!(specifier, Specifier::Link(_) | Specifier::File(_))
+}
+
+/// A path to the directory of the local package is as good as its version,
+/// and a path to anywhere else is not.
+fn match_path_to_local_package(instance: &Instance, local_instance: &Instance, ctx: &Context, local_specifier: &Rc<Specifier>) {
+  if instance.path_resolves_to_local_package(local_instance, &ctx.sources.all, &ctx.disk) {
+    debug!("{L6}path resolves to local package directory");
     debug!("{L7}mark as satisfying local");
     instance.mark_valid(ValidInstance::SatisfiesLocal, &instance.descriptor.specifier);
   } else {
-    debug!("{L6}link resolves to a different directory");
+    debug!("{L6}path resolves to somewhere else");
     debug!("{L7}mark as differs to local");
     mark_to_be_moved(
       instance,

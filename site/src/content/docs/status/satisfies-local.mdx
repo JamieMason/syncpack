@@ -9,5 +9,5 @@ description: Dependency version is valid and satisfies the version range defined
 - ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER), [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER), [Snapped To](VERSION_GROUP_SNAPPED_TO) or [Same Minor](VERSION_GROUP_SAME_MINOR) version group
 - ✓ Instance is written differently from the version of its [Local Instance](REF_GLOSSARY#local-instance)
 - ✓ It still gets that version
-- ✓ Instance is written as its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks, or with the `workspace:` or `link:` protocol. A `<` or `>` range in a group of that kind counts when it accepts the local version, such as `<2.0.0` for `1.0.0`
+- ✓ Instance is written as its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks, or with the `workspace:` protocol, or as a `link:` or `file:` path to the local package's folder. A `<` or `>` range in a group of that kind counts when it accepts the local version, such as `<2.0.0` for `1.0.0`
 - ! Considered a loose match we should highlight

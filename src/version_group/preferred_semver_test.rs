@@ -6618,3 +6618,62 @@ mod paths_shared_with_a_pnpm_file {
     assert_eq!(statuses(rows), ["IsNonSemverButIdentical", "IsNonSemverButIdentical"]);
   }
 }
+
+/// A `link:` or `file:` path to the folder of a local package installs that
+/// package, wherever it is written.
+mod paths_to_the_local_package {
+  use super::*;
+
+  async fn status_of(id_of_consumer: &str, specifier: &str, overrides: Option<&str>) -> String {
+    let mut consumer = json!({"name": "b", "version": "1.0.0"});
+    if overrides.is_none() {
+      consumer["dependencies"] = json!({"a": specifier});
+    }
+    let mut builder = TestBuilder::new().with_packages(vec![json!({"name": "a", "version": "1.0.0"}), consumer]);
+    if let Some(overrides) = overrides {
+      builder = builder.with_pnpm_catalogs(overrides);
+    }
+    let ctx = builder.run().await;
+    let instance = ctx.instances.iter().find(|instance| instance.id == id_of_consumer).unwrap();
+    instance.state.borrow().get_name()
+  }
+
+  #[tokio::test]
+  async fn in_a_package_json_satisfies_it() {
+    for specifier in ["link:../a", "file:../a"] {
+      assert_eq!(
+        status_of("a in /dependencies of b", specifier, None).await,
+        "SatisfiesLocal",
+        "{specifier}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn in_a_root_override_satisfies_it() {
+    for specifier in ["link:packages/a", "link:./packages/a", "file:packages/a"] {
+      let overrides = format!("overrides:\n  a: '{specifier}'\n");
+      assert_eq!(
+        status_of("a in /overrides of pnpm-workspace.yaml", specifier, Some(&overrides)).await,
+        "SatisfiesLocal",
+        "{specifier}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn to_somewhere_else_differs_from_it() {
+    for specifier in ["link:../elsewhere", "file:../elsewhere", "file:../a.tgz"] {
+      assert_eq!(
+        status_of("a in /dependencies of b", specifier, None).await,
+        "DiffersToLocal",
+        "{specifier}"
+      );
+    }
+    let overrides = "overrides:\n  a: 'link:packages/b'\n";
+    assert_eq!(
+      status_of("a in /overrides of pnpm-workspace.yaml", "link:packages/b", Some(overrides)).await,
+      "DiffersToLocal"
+    );
+  }
+}

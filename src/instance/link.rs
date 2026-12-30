@@ -1,4 +1,4 @@
-//! Whether a `link:` specifier points at a package of this monorepo.
+//! Whether a `link:` or `file:` specifier points at a package of this monorepo.
 
 use {
   super::Instance,
@@ -7,44 +7,35 @@ use {
 };
 
 impl Instance {
-  /// Check if a link: specifier resolves to the given local package's directory.
+  /// Is it a `link:` or `file:` path to the directory of the local package?
   ///
-  /// Examples:
-  /// - "link:../package-a" from /packages/package-b/package.json -> /packages/package-a
-  /// - "link:../../elsewhere/package-a" from /packages/package-b/package.json -> /elsewhere/package-a
-  ///
-  /// pnpm catalog instances do not live in a package.json, so a `Link`
-  /// specifier sourced from one cannot resolve to a local package — this
-  /// returns `false` in that case.
-  pub fn link_resolves_to_local_package(&self, local_instance: &Instance, sources: &[Source], disk: &Disk) -> bool {
-    if let Specifier::Link(link) = &*self.descriptor.specifier {
-      let self_idx = self.source_idx();
-      let local_idx = local_instance.source_idx();
-      let Source::Package {
-        file_idx: consuming_idx, ..
-      } = &sources[self_idx.0]
-      else {
-        return false;
-      };
-      let Source::Package { file_idx: local_idx, .. } = &sources[local_idx.0] else {
-        return false;
-      };
-      let consuming_package_path = &disk.package_json_files[*consuming_idx].filepath;
-      let consuming_package_dir = consuming_package_path.parent().unwrap_or_else(|| Path::new(""));
-      let link_path = link.raw.strip_prefix("link:").unwrap_or(&link.raw);
-      let resolved_link_path = consuming_package_dir.join(link_path);
-      let local_package_path = &disk.package_json_files[*local_idx].filepath;
-      let local_package_dir = local_package_path.parent().unwrap_or_else(|| Path::new(""));
-
-      if let (Ok(resolved_canonical), Ok(local_canonical)) = (resolved_link_path.canonicalize(), local_package_dir.canonicalize()) {
-        resolved_canonical == local_canonical
-      } else {
-        let normalized_resolved = Self::normalize_path(&resolved_link_path);
-        let normalized_local = Self::normalize_path(local_package_dir);
-        normalized_resolved == normalized_local
-      }
+  /// A path in a `package.json` is read from that file's directory, so
+  /// `link:../package-a` from `/packages/package-b/package.json` is
+  /// `/packages/package-a`. A path in a pnpm or Yarn settings file has been put
+  /// in terms of the workspace root.
+  pub fn path_resolves_to_local_package(&self, local_instance: &Instance, sources: &[Source], disk: &Disk) -> bool {
+    let path = match &*self.descriptor.specifier {
+      Specifier::Link(link) => link.raw.strip_prefix("link:").unwrap_or(&link.raw),
+      Specifier::File(file) => file.raw.strip_prefix("file:").unwrap_or(&file.raw),
+      _ => return false,
+    };
+    let Source::Package { file_idx: local_idx, .. } = &sources[local_instance.source_idx().0] else {
+      return false;
+    };
+    let dir_of = |file_idx: usize| {
+      let filepath = &disk.package_json_files[file_idx].filepath;
+      filepath.parent().unwrap_or_else(|| Path::new(""))
+    };
+    let read_from = match &sources[self.source_idx().0] {
+      Source::Package { file_idx, .. } => dir_of(*file_idx),
+      Source::PnpmYaml { .. } | Source::YarnRc => &disk.cwd,
+    };
+    let resolved = read_from.join(path);
+    let local_dir = dir_of(*local_idx);
+    if let (Ok(resolved_canonical), Ok(local_canonical)) = (resolved.canonicalize(), local_dir.canonicalize()) {
+      resolved_canonical == local_canonical
     } else {
-      false
+      Self::normalize_path(&resolved) == Self::normalize_path(local_dir)
     }
   }
 
