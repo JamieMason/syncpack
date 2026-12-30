@@ -26,6 +26,7 @@ const THE_LOCAL_VERSION: Wanted = Wanted {
   expected_when_satisfied: its_specifier_with_preferred_range,
   match_conflicts: SemverGroupAndVersionConflict::MatchConflictsWithLocal,
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithLocal,
+  is_the_local_version: true,
 };
 
 pub(super) fn visit_invalid(dep: &DependencyCore, arena: &[Instance]) {

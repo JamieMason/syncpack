@@ -58,6 +58,7 @@ const THE_PREFERRED_VERSION: Wanted = Wanted {
   expected_when_satisfied: its_own_specifier,
   match_conflicts: SemverGroupAndVersionConflict::MatchConflictsWithHighestOrLowestSemver,
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithHighestOrLowestSemver,
+  is_the_local_version: false,
 };
 
 fn get_highest_or_lowest_specifier(prefer_highest: bool, dep: &DependencyCore, arena: &[Instance]) -> Option<Rc<Specifier>> {

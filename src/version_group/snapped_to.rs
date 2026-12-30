@@ -32,6 +32,7 @@ const THE_TARGET_VERSION: Wanted = Wanted {
   expected_when_satisfied: its_own_specifier,
   match_conflicts: SemverGroupAndVersionConflict::MatchConflictsWithSnapTarget,
   mismatch_conflicts: SemverGroupAndVersionConflict::MismatchConflictsWithSnapTarget,
+  is_the_local_version: false,
 };
 
 fn is_in_snapped_to_package(instance: &Instance, snap_to: &[SourceIdx], dep: &DependencyCore) -> bool {

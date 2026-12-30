@@ -11,6 +11,8 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 - ✓ Instance is in a [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER), [Lowest Semver](VERSION_GROUP_LOWEST_SEMVER) or [Snapped To](VERSION_GROUP_SNAPPED_TO) version group
 - ✓ Instance matches its [With Range](SEMVER_GROUP_WITH_RANGE) semver group
 - ✘ The range of its [With Range](SEMVER_GROUP_WITH_RANGE) semver group, applied to the version of its [Local Instance](REF_GLOSSARY#local-instance), would not satisfy that local version, such as a `<` or `>` range
+- ✘ Its own range does not accept that local version
+- ✓ The local version is shown as the expected one
 - ? Syncpack cannot follow both the group and the local version, so it asks you to decide and writes nothing
 
 ## Severity

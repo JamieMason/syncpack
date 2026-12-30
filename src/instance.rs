@@ -271,6 +271,11 @@ impl Instance {
     self.set_state(InstanceState::Invalid(InvalidInstance::Conflict(state)), &specifier)
   }
 
+  /// As `mark_conflict`, for one expected to have a version other than its own.
+  pub fn mark_conflict_with_expected(&self, state: SemverGroupAndVersionConflict, expected: &Rc<Specifier>) -> &Self {
+    self.set_state(InstanceState::Invalid(InvalidInstance::Conflict(state)), expected)
+  }
+
   /// Mark this instance as a mismatch which can't be auto-fixed without user
   /// input
   pub fn mark_unfixable(&self, state: UnfixableInstance) -> &Self {

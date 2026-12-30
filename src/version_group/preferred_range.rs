@@ -28,6 +28,9 @@ pub(super) struct Wanted {
   /// The instance does not follow its semver group, and doing so would rule
   /// the version out.
   pub mismatch_conflicts: SemverGroupAndVersionConflict,
+  /// Is it a local package's version? A `<` or `>` range which accepts it is
+  /// then enough, and a conflicting instance is expected to have it.
+  pub is_the_local_version: bool,
 }
 
 /// The specifier the instance already has.
@@ -83,10 +86,22 @@ pub(super) fn mark_to_be_moved(instance: &Instance, fixable: FixableInstance, wa
       .is_some_and(|range| rules_out(range, &moved, wanted_specifier));
   if !would_rule_it_out {
     instance.mark_fixable(fixable, &moved);
-  } else if instance.matches_preferred_semver_range() {
-    instance.mark_conflict(wanted.match_conflicts.clone());
+  } else if !instance.matches_preferred_semver_range() {
+    mark_conflict(instance, wanted.mismatch_conflicts.clone(), wanted_specifier, wanted);
+  } else if wanted.is_the_local_version && instance.already_satisfies_all(std::slice::from_ref(wanted_specifier)) {
+    instance.mark_valid(wanted.satisfied.clone(), &instance.descriptor.specifier);
   } else {
-    instance.mark_conflict(wanted.mismatch_conflicts.clone());
+    mark_conflict(instance, wanted.match_conflicts.clone(), wanted_specifier, wanted);
+  }
+}
+
+/// Mark an instance whose semver group and version group ask for things which
+/// cannot both be had.
+fn mark_conflict(instance: &Instance, conflict: SemverGroupAndVersionConflict, wanted_specifier: &Rc<Specifier>, wanted: &Wanted) {
+  if wanted.is_the_local_version {
+    instance.mark_conflict_with_expected(conflict, wanted_specifier);
+  } else {
+    instance.mark_conflict(conflict);
   }
 }
 
@@ -149,7 +164,7 @@ pub(super) fn mark_by_preferred_range(instance: &Instance, wanted_specifier: &Rc
     } else {
       debug!("{}the preferred semver range will not satisfy {name}", indent(level + 1));
       debug!("{}mark as unfixable error", indent(level + 2));
-      instance.mark_conflict(wanted.match_conflicts.clone());
+      mark_conflict(instance, wanted.match_conflicts.clone(), wanted_specifier, wanted);
     }
   } else {
     debug!("{}its semver range does not match its semver group", indent(level));
@@ -160,7 +175,7 @@ pub(super) fn mark_by_preferred_range(instance: &Instance, wanted_specifier: &Rc
     } else {
       debug!("{}the preferred semver range will not satisfy {name}", indent(level + 1));
       debug!("{}mark as unfixable error", indent(level + 2));
-      instance.mark_conflict(wanted.mismatch_conflicts.clone());
+      mark_conflict(instance, wanted.mismatch_conflicts.clone(), wanted_specifier, wanted);
     }
   }
 }

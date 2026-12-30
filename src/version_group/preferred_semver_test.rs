@@ -545,7 +545,7 @@ mod local {
         dependency_name: "package-a",
         id: "package-a in /dependencies of package-b",
         actual: "<1.0.0",
-        expected: Some("<1.0.0"),
+        expected: Some("1.0.0"),
         overridden: None,
         severity: None,
       },
@@ -596,7 +596,7 @@ mod local {
         dependency_name: "package-a",
         id: "package-a in /dependencies of package-b",
         actual: "~1.0.0",
-        expected: Some("~1.0.0"),
+        expected: Some("1.0.0"),
         overridden: None,
         severity: None,
       },
@@ -640,7 +640,7 @@ mod local {
 
   #[tokio::test]
   async fn a_range_which_would_not_allow_the_local_version_is_not_written() {
-    assert_eq!(expected_of_a_dependant("<", "~1.0").await, "~1.0");
+    assert_eq!(expected_of_a_dependant("<", "~1.0").await, "2.2.1");
   }
 
   /// A dependency group can hold a local package and one which is not, whose
@@ -664,6 +664,39 @@ mod local {
   }
 
   mod local_target_in_a_semver_group {
+    /// `foo` 1.0.0 is developed here, and `a` is in a `<` or `>` semver group.
+    async fn found(group: &str, specifier: &str) -> Vec<String> {
+      let new = || {
+        TestBuilder::new()
+          .with_packages(vec![
+            json!({"name": "foo", "version": "1.0.0"}),
+            json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": specifier}}),
+          ])
+          .with_semver_group(json!({"range": group, "dependencies": ["foo"], "packages": ["a"]}))
+      };
+      let rows = crate::test::after_fix::before_and_after_fix(new).await[0].clone();
+      rows.into_iter().filter(|row| row.starts_with("a ")).collect()
+    }
+
+    #[tokio::test]
+    async fn a_range_of_the_groups_kind_which_accepts_the_local_version_satisfies_it() {
+      for (group, specifier) in [("<", "<2.0.0"), (">", ">0.5.0")] {
+        assert_eq!(found(group, specifier).await, [format!("a {specifier} SatisfiesLocal {specifier}")]);
+      }
+    }
+
+    #[tokio::test]
+    async fn a_conflict_with_the_local_version_shows_it_as_expected() {
+      for (group, specifier, status) in [
+        ("<", "<1.0.0", "MatchConflictsWithLocal"),
+        (">", ">1.0.0", "MatchConflictsWithLocal"),
+        ("<", ">1.0.0", "MismatchConflictsWithLocal"),
+        ("<", "<0.5.0", "MatchConflictsWithLocal"),
+      ] {
+        assert_eq!(found(group, specifier).await, [format!("a {specifier} {status} 1.0.0")]);
+      }
+    }
+
     use {
       super::*,
       crate::test::local_fixtures::{consumer, consumer_left_as_is, local, local_at, package},
@@ -764,7 +797,7 @@ mod local {
       expect(&ctx).to_have_instances(vec![
         local("app"),
         local_at("ui", "2.0.0"),
-        consumer_left_as_is(InstanceState::conflict(MatchConflictsWithLocal), "ui", "app", "<1.0.0"),
+        consumer(InstanceState::conflict(MatchConflictsWithLocal), "ui", "app", "<1.0.0", "2.0.0"),
       ]);
     }
 
@@ -774,17 +807,17 @@ mod local {
       expect(&ctx).to_have_instances(vec![
         local("app"),
         local_at("ui", "2.0.0"),
-        consumer_left_as_is(InstanceState::conflict(MismatchConflictsWithLocal), "ui", "app", "^1.0.0"),
+        consumer(InstanceState::conflict(MismatchConflictsWithLocal), "ui", "app", "^1.0.0", "2.0.0"),
       ]);
     }
 
     #[tokio::test]
     async fn a_greater_than_group_which_the_instance_matches_conflicts_with_the_local_version() {
-      let ctx = project(">1.0.0", ">").run().await;
+      let ctx = project(">2.0.0", ">").run().await;
       expect(&ctx).to_have_instances(vec![
         local("app"),
         local_at("ui", "2.0.0"),
-        consumer_left_as_is(InstanceState::conflict(MatchConflictsWithLocal), "ui", "app", ">1.0.0"),
+        consumer(InstanceState::conflict(MatchConflictsWithLocal), "ui", "app", ">2.0.0", "2.0.0"),
       ]);
     }
 
@@ -794,7 +827,7 @@ mod local {
       expect(&ctx).to_have_instances(vec![
         local("app"),
         local_at("ui", "2.0.0"),
-        consumer_left_as_is(InstanceState::conflict(MismatchConflictsWithLocal), "ui", "app", "1.0.0"),
+        consumer(InstanceState::conflict(MismatchConflictsWithLocal), "ui", "app", "1.0.0", "2.0.0"),
       ]);
     }
 
@@ -897,11 +930,12 @@ mod local {
       expect(&ctx).to_have_instances(vec![
         local("app"),
         local_at("ui", "2.0.0"),
-        consumer_left_as_is(
+        consumer(
           InstanceState::conflict(MismatchConflictsWithLocal),
           "ui",
           "app",
           "link:../../elsewhere/ui",
+          "2.0.0",
         ),
       ]);
     }
