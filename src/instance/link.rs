@@ -3,7 +3,7 @@
 use {
   super::Instance,
   crate::{
-    disk::{Disk, PackageManager, names_one_place, rebase_override_specifier},
+    disk::{Disk, PackageManager, names_one_place, path_as_written_in, rebase_override_specifier},
     source::Source,
     specifier::Specifier,
   },
@@ -36,6 +36,17 @@ impl Instance {
       return Rc::clone(specifier);
     }
     rebase_override_specifier(specifier.get_raw(), written_in, read_from)
+      .map_or_else(|| Rc::clone(specifier), |moved| Specifier::new(&moved))
+  }
+
+  /// The specifier held here as the workspace root would write it, so that
+  /// paths which name one place read the same.
+  pub fn specifier_from_root(&self, sources: &[Source], disk: &Disk) -> Rc<Specifier> {
+    let specifier = &self.descriptor.specifier;
+    if is_a_link_by_name(specifier, disk) {
+      return Rc::clone(specifier);
+    }
+    path_as_written_in(specifier.get_raw(), self.dir_paths_are_read_from(sources, disk), &disk.cwd)
       .map_or_else(|| Rc::clone(specifier), |moved| Specifier::new(&moved))
   }
 

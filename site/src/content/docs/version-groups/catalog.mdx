@@ -19,6 +19,8 @@ When no catalog yet exists and the project uses pnpm or Bun, Syncpack creates th
 
 When `pnpm-workspace.yaml` uses `include`, each catalog is read from and written to the file which owns it, and a catalog nobody owns goes in `pnpm-workspace.yaml`. A catalog which a config dependency owns is read and checked, but never written. An entry which would be added to it is [MissingFromConfigDependencyCatalog](STATUS_MISSING_FROM_CONFIG_DEPENDENCY_CATALOG). See [Included pnpm Files](REF_DEPENDENCY_TYPES#included-pnpm-files).
 
+A catalog is kept at the workspace root, so a relative path added to it is written as the root names it. `link:../../vendor/foo` in `packages/a` is added as `link:vendor/foo`.
+
 ## Configuration
 
 ### policy <Badge text="Required" variant="danger" />

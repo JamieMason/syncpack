@@ -112,9 +112,15 @@ pub(crate) fn rebase_specifier(value: &str, from_dir: &Path, to_dir: &Path) -> O
 /// `rebase_specifier` for an override, where pnpm also moves a `workspace:` path
 pub fn rebase_override_specifier(value: &str, from_dir: &Path, to_dir: &Path) -> Option<String> {
   (!is_same_dir(from_dir, to_dir))
-    .then(|| LocalSpec::of_override(value))
+    .then(|| path_as_written_in(value, from_dir, to_dir))
     .flatten()
-    .and_then(|spec| spec.render(from_dir, to_dir))
+}
+
+/// The path in `value`, written in `from_dir`, in the form pnpm writes it in
+/// `to_dir`, which may be the same directory. `None` when there is no path
+/// which moves with its file.
+pub fn path_as_written_in(value: &str, from_dir: &Path, to_dir: &Path) -> Option<String> {
+  LocalSpec::of_override(value).and_then(|spec| spec.render(from_dir, to_dir))
 }
 
 /// Does `value`, when it is a path, name one place whether it is written in

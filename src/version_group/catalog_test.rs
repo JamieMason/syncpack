@@ -3944,3 +3944,57 @@ mod catalogs_owned_by_config_dependencies {
     );
   }
 }
+
+/// A relative path names a folder from the file it is written in, and a catalog
+/// entry is read from the workspace root.
+mod paths_added_to_a_catalog {
+  use super::*;
+
+  const WORKSPACE: &str = "packages:\n  - packages/*\n  - packages/*/*\ncatalog:\n  other: 1.0.0\n";
+
+  /// The state of `foo` in `a` and in `@x/deeper`, and what a catalog is to be
+  /// given.
+  async fn added(a: &str, deeper: &str) -> (Vec<String>, Vec<String>) {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(WORKSPACE)
+      .with_package_manager_field("pnpm@12.6.0")
+      .with_packages(vec![
+        json!({"name": "a", "version": "0.0.0", "dependencies": {"foo": a}}),
+        json!({"name": "@x/deeper", "version": "0.0.0", "dependencies": {"foo": deeper}}),
+      ])
+      .with_version_group(json!({"dependencies": ["foo"], "policy": "catalog"}))
+      .run()
+      .await;
+    let consumers = ctx.instances.iter().filter(|instance| &*instance.descriptor.internal_name == "foo");
+    let states = consumers.clone().map(|instance| instance.state.borrow().get_name()).collect();
+    let winners = consumers
+      .filter_map(|instance| match &*instance.state.borrow() {
+        InstanceState::Invalid(crate::instance::InvalidInstance::Fixable(MissingFromCatalog { winning_specifier, .. })) => {
+          Some(winning_specifier.get_raw().to_string())
+        }
+        _ => None,
+      })
+      .collect();
+    (states, winners)
+  }
+
+  #[tokio::test]
+  async fn one_folder_named_from_two_is_written_as_the_root_names_it() {
+    for (a, deeper, at_root) in [
+      ("link:../../vendor/foo", "link:../../../vendor/foo", "link:vendor/foo"),
+      ("file:../../vendor/foo", "file:../../../vendor/foo", "file:vendor/foo"),
+    ] {
+      let (states, winners) = added(a, deeper).await;
+      assert_eq!(states, ["MissingFromCatalog", "MissingFromCatalog"], "{a}");
+      assert_eq!(winners, [at_root, at_root], "{a}");
+    }
+  }
+
+  #[tokio::test]
+  async fn the_same_text_which_names_two_folders_is_not_one_specifier() {
+    let (states, winners) = added("link:../shared", "link:../shared").await;
+    let cannot = "MissingFromCatalogAndNonSemverMismatch";
+    assert_eq!(states, [cannot, cannot]);
+    assert!(winners.is_empty());
+  }
+}
