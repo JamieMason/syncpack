@@ -4,8 +4,8 @@ use {
     disk::{
       DiskIo, YamlFile, json_view,
       pnpm_workspace::{
-        config_dependency::{LeftOut, read_config_dependencies},
-        index::{Delegation, Include, IncludeSource, check_package_sources, parse_index},
+        config_dependency::read_config_dependencies,
+        index::{Include, IncludeSource, check_package_sources, parse_index},
         local::{LocalFile, read_local_files},
         ownership::{Claimant, Ownership},
         rebase::{RebasedSection, is_same_dir, rebase_glob, rebase_view},
@@ -98,6 +98,7 @@ impl PnpmWorkspace {
     })
   }
 
+  #[cfg(test)]
   pub fn root(&self) -> &YamlFile {
     &self.root
   }
@@ -122,9 +123,9 @@ impl PnpmWorkspace {
     std::iter::once(&mut self.root).chain(self.local_files.iter_mut())
   }
 
-  /// The root and each local file, by the name each is shown by: the root,
-  /// then each local file by its path from the workspace root. A config
-  /// dependency has none, as none of its entries are reported.
+  /// Each file, by the name it is shown by: the root, then each local file by
+  /// its path from the workspace root, then each config dependency by the
+  /// folder pnpm installs it in
   pub fn file_names(&self) -> impl Iterator<Item = (PnpmFileId, String)> + '_ {
     let workspace_dir = dir_of(&self.root.filepath);
     let root = std::iter::once((PnpmFileId::Root, "pnpm-workspace.yaml".to_string()));
@@ -133,19 +134,36 @@ impl PnpmWorkspace {
       .iter()
       .enumerate()
       .map(move |(i, file)| (PnpmFileId::Local(i), relative_name(workspace_dir, &file.filepath)));
-    root.chain(locals)
+    let config_dependencies = self
+      .config_dependency_names()
+      .enumerate()
+      .map(|(i, name)| (PnpmFileId::ConfigDep(i), format!("node_modules/.pnpm-config/{name}")));
+    root.chain(locals).chain(config_dependencies)
+  }
+
+  /// The config dependencies `include` names, in the order it lists them
+  fn config_dependency_names(&self) -> impl Iterator<Item = &str> {
+    self.includes.iter().filter_map(|include| match &include.source {
+      IncludeSource::Package(name) => Some(name.as_str()),
+      IncludeSource::Local { .. } => None,
+    })
   }
 
   /// The files whose catalogs and overrides syncpack checks: the root, then
-  /// each local file in the order `include` lists them
+  /// each local file, then each config dependency, in the order `include`
+  /// lists them
   pub fn files(&self) -> impl Iterator<Item = (PnpmFileId, &YamlFile)> {
     let root = std::iter::once((PnpmFileId::Root, &self.root));
     let locals = self.local_files.iter().enumerate().map(|(i, file)| (PnpmFileId::Local(i), file));
-    root.chain(locals)
+    let config_dependencies = self
+      .config_dependencies
+      .iter()
+      .enumerate()
+      .map(|(i, file)| (PnpmFileId::ConfigDep(i), file));
+    root.chain(locals).chain(config_dependencies)
   }
 
-  /// The file `id` names, which for a config dependency is read only for its
-  /// plain settings
+  /// The file `id` names
   pub fn file(&self, id: PnpmFileId) -> Option<&YamlFile> {
     match id {
       PnpmFileId::Root => Some(&self.root),
@@ -186,21 +204,6 @@ impl PnpmWorkspace {
     SettingSlot::of_pointer(pointer)
       .and_then(|slot| self.owner_of_slot(&slot))
       .unwrap_or(PnpmFileId::Root)
-  }
-
-  /// The config dependency which owns the plain setting a JSON pointer is
-  /// under, one which is neither a catalog nor `overrides`
-  pub fn config_dependency_owning_plain_setting(&self, pointer: &str) -> Option<&str> {
-    SettingSlot::of_pointer(pointer)
-      .filter(SettingSlot::is_plain_setting)
-      .and_then(|slot| self.ownership.owner(&slot, &self.includes))
-      .and_then(|claimant| match claimant {
-        Claimant::Include(position) => match &self.includes[position].source {
-          IncludeSource::Package(name) => Some(name.as_str()),
-          IncludeSource::Local { .. } => None,
-        },
-        Claimant::Root => None,
-      })
   }
 
   /// The file which owns `packages`, the root when no file does
@@ -273,29 +276,12 @@ impl PnpmWorkspace {
     dir_of(&self.root.filepath)
   }
 
-  /// Whether a config dependency owns the catalog called `name`
-  pub fn owns_catalog_via_config_dependency(&self, name: &CatalogName) -> bool {
-    self
-      .owner_of_slot(&SettingSlot::catalog(name))
-      .is_some_and(PnpmFileId::is_config_dependency)
-  }
-
-  /// Whether `include` delegates any catalog to a config dependency
-  pub fn has_config_dependency_catalogs(&self) -> bool {
-    self.config_dependency_delegations().iter().any(|(_, left_out)| left_out.catalogs)
-  }
-
-  /// Each config dependency `include` names, with which of the settings it
-  /// owns syncpack leaves out
-  pub fn config_dependency_delegations(&self) -> Vec<(&str, LeftOut)> {
-    self
-      .includes
-      .iter()
-      .filter_map(|include| match (&include.source, &include.delegation) {
-        (IncludeSource::Package(name), Delegation::Listed(slots)) => Some((name.as_str(), LeftOut::of(slots))),
-        _ => None,
-      })
-      .collect()
+  /// The config dependency which owns the catalog called `name`, if one does
+  pub fn config_dependency_owning_catalog(&self, name: &CatalogName) -> Option<&str> {
+    match self.catalog_owner(name) {
+      PnpmFileId::ConfigDep(i) => self.config_dependency_names().nth(i),
+      PnpmFileId::Root | PnpmFileId::Local(_) => None,
+    }
   }
 }
 

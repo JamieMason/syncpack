@@ -981,31 +981,21 @@ mod one_source_per_pnpm_file {
         (packages, PnpmFileId::Root, "pnpm-workspace.yaml"),
         (packages + 1, PnpmFileId::Local(0), "config/catalogs.yaml"),
         (packages + 2, PnpmFileId::Local(1), "other/catalogs.yaml"),
+        (packages + 3, PnpmFileId::ConfigDep(0), "node_modules/.pnpm-config/@acme/policy"),
       ]
     );
-    assert_eq!(sources.all.len(), packages + 3);
+    assert_eq!(sources.all.len(), packages + 4);
     assert_eq!(sources.pnpm_yaml_source_idx, Some(packages), "the root keeps its slot");
   }
 
   #[test]
-  fn an_installed_config_dependency_has_no_source() {
+  fn an_installed_config_dependency_has_a_source_but_is_never_written() {
     let io = project();
     let disk = Disk::from_workspace(&io, io.root()).expect("loads");
-    assert!(
-      disk
-        .pnpm_workspace
-        .as_ref()
-        .expect("loaded")
-        .file(PnpmFileId::ConfigDep(0))
-        .is_some(),
-      "it is installed and read for its settings"
-    );
     let sources = Sources::from_disk(&disk, &[]);
-    assert!(
-      yaml_sources(&sources).iter().all(|(_, file, _)| *file != PnpmFileId::ConfigDep(0)),
-      "{:?}",
-      yaml_sources(&sources)
-    );
+    let workspace = disk.pnpm_workspace.as_ref().expect("loaded");
+    assert!(workspace.file(PnpmFileId::ConfigDep(0)).is_some(), "it is installed");
+    assert!(yaml_sources(&sources).iter().any(|(_, file, _)| *file == PnpmFileId::ConfigDep(0)));
   }
 
   #[test]
@@ -1079,7 +1069,7 @@ mod overrides_by_owner {
   }
 
   #[tokio::test]
-  async fn no_overrides_are_read_when_a_config_dependency_owns_them() {
+  async fn overrides_a_config_dependency_owns_are_read() {
     let root = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\n";
     let ctx = read_with(
       root,
@@ -1098,7 +1088,7 @@ mod overrides_by_owner {
       .map(|instance| instance.id.as_str())
       .filter(|id| id.contains("/overrides"))
       .collect();
-    assert!(ids.is_empty(), "{ids:?}");
+    assert_eq!(ids, vec!["zoo in /overrides of node_modules/.pnpm-config/@acme/policy"]);
   }
 }
 
@@ -1246,7 +1236,7 @@ mod custom_types_by_owner {
   }
 
   #[tokio::test]
-  async fn a_setting_a_config_dependency_owns_is_not_read() {
+  async fn a_setting_a_config_dependency_owns_is_read() {
     let rows = read_trusted(
       CONFIG_DEPENDENCY_ROOT,
       &[
@@ -1262,7 +1252,7 @@ mod custom_types_by_owner {
       "allowedDeprecatedVersions",
     )
     .await;
-    assert_eq!(rows, []);
+    assert_eq!(rows, [row("left-pad", "node_modules/.pnpm-config/pol")]);
   }
 }
 

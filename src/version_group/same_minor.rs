@@ -96,7 +96,12 @@ fn follow_the_local_package(versioned: Vec<&Instance>, local_specifier: &Rc<Spec
     } else if instance.descriptor.specifier.names_no_minor() {
       name_minor_of(instance, local_specifier);
     } else {
-      move_to_minor_of(instance, local_specifier, FixableInstance::DiffersToLocalMinor);
+      move_to_minor_of(
+        instance,
+        local_specifier,
+        FixableInstance::DiffersToLocalMinor,
+        UnfixableInstance::DiffersToLocalMinorInConfigDependency,
+      );
     }
   }
 }
@@ -118,7 +123,12 @@ fn agree_among_themselves(prefer_version: &Option<PreferVersion>, versioned: Vec
     MinorTarget::Found(target) => {
       debug!("{L3}every instance should have the MAJOR.MINOR of {target:?}");
       for instance in named {
-        move_to_minor_of(instance, &target, FixableInstance::DiffersToHighestOrLowestSemverMinor);
+        move_to_minor_of(
+          instance,
+          &target,
+          FixableInstance::DiffersToHighestOrLowestSemverMinor,
+          UnfixableInstance::BreaksSameMinorInConfigDependency,
+        );
       }
       for instance in unnamed {
         name_minor_of(instance, &target);
@@ -130,7 +140,7 @@ fn agree_among_themselves(prefer_version: &Option<PreferVersion>, versioned: Vec
 /// Mark an instance which names a minor, when the instances of its dependency
 /// are to have the major and minor version of `target`. One which does not is
 /// marked as `differs`.
-fn move_to_minor_of(instance: &Instance, target: &Rc<Specifier>, differs: FixableInstance) {
+fn move_to_minor_of(instance: &Instance, target: &Rc<Specifier>, differs: FixableInstance, blocked: UnfixableInstance) {
   let actual_specifier = &instance.descriptor.specifier;
   if shares_minor(actual_specifier, target) {
     debug!("{L6}instance IS at the target MAJOR.MINOR");
@@ -139,7 +149,7 @@ fn move_to_minor_of(instance: &Instance, target: &Rc<Specifier>, differs: Fixabl
     debug!("{L6}instance is NOT at the target MAJOR.MINOR");
     let fix_specifier = specifier_at_minor_of(instance, target);
     debug!("{L7}fix target with range applied: {fix_specifier:?}");
-    instance.mark_fixable(differs, &fix_specifier);
+    instance.mark_fixable_or(differs, blocked, &fix_specifier);
   }
 }
 
@@ -147,7 +157,11 @@ fn move_to_minor_of(instance: &Instance, target: &Rc<Specifier>, differs: Fixabl
 fn name_minor_of(instance: &Instance, target: &Rc<Specifier>) {
   let fix_specifier = specifier_at_minor_of(instance, target);
   debug!("{L6}instance names no MINOR, write it as {fix_specifier:?}");
-  instance.mark_fixable(FixableInstance::SameMinorMissingMinorNumber, &fix_specifier);
+  instance.mark_fixable_or(
+    FixableInstance::SameMinorMissingMinorNumber,
+    UnfixableInstance::BreaksSameMinorInConfigDependency,
+    &fix_specifier,
+  );
 }
 
 fn shares_minor(specifier: &Specifier, target: &Specifier) -> bool {
@@ -182,7 +196,11 @@ fn visit_instance_at_correct_minor(instance: &Instance, actual_specifier: &Rc<Sp
         instance.mark_valid(ValidInstance::SatisfiesSameMinorGroup, actual_specifier);
       } else if let Some(corrected) = instance.get_specifier_with_preferred_semver_range() {
         debug!("{L7}instance does not match preferred range");
-        instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
+        instance.mark_fixable_or(
+          FixableInstance::SemverRangeMismatch,
+          UnfixableInstance::SemverRangeMismatchInConfigDependency,
+          &corrected,
+        );
       } else {
         debug!("{L7}instance mismatches its semver group but cannot take the preferred range");
         instance.mark_valid(ValidInstance::SatisfiesSameMinorGroup, actual_specifier);
@@ -194,10 +212,18 @@ fn visit_instance_at_correct_minor(instance: &Instance, actual_specifier: &Rc<Sp
       debug!("{L6}preferred range is unsafe ({preferred_range:?})");
       if instance.matches_preferred_semver_range() {
         debug!("{L7}instance matches preferred (unsafe) range");
-        instance.mark_fixable(FixableInstance::SameMinorOverridesSemverRange, &patched);
+        instance.mark_fixable_or(
+          FixableInstance::SameMinorOverridesSemverRange,
+          UnfixableInstance::BreaksSameMinorInConfigDependency,
+          &patched,
+        );
       } else {
         debug!("{L7}instance does not match preferred (unsafe) range");
-        instance.mark_fixable(FixableInstance::SameMinorOverridesSemverRangeMismatch, &patched);
+        instance.mark_fixable_or(
+          FixableInstance::SameMinorOverridesSemverRangeMismatch,
+          UnfixableInstance::BreaksSameMinorInConfigDependency,
+          &patched,
+        );
       }
     } else {
       debug!("{L6}preferred range is unsafe but the specifier cannot take a patch range");
@@ -214,7 +240,11 @@ fn visit_instance_at_correct_minor(instance: &Instance, actual_specifier: &Rc<Sp
       Some(ref range) => {
         debug!("{L6}on-disk range is unsafe ({range:?})");
         if let Some(patched) = actual_specifier.with_range(&SemverRange::Patch) {
-          instance.mark_fixable(FixableInstance::SameMinorOverridesSemverRange, &patched);
+          instance.mark_fixable_or(
+            FixableInstance::SameMinorOverridesSemverRange,
+            UnfixableInstance::BreaksSameMinorInConfigDependency,
+            &patched,
+          );
         } else {
           instance.mark_valid(ValidInstance::SatisfiesSameMinorGroup, actual_specifier);
         }

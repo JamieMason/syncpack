@@ -5,14 +5,12 @@ use {
     commands::{deprecated, fix, format, json, lint, list, reporter, update},
     config_warning::ConfigWarning,
     context::{Config, Context},
-    dependency::DependencyType,
-    disk::{Disk, DiskIo, PackageManager, PnpmWorkspace},
+    disk::{Disk, DiskIo, PackageManager},
     env::Env,
     errors::SyncpackError,
-    json_pointer, logger,
-    rcfile::{Rcfile, from_disk::name_of},
+    logger,
+    rcfile::Rcfile,
     registry::{client::RegistryClient, config::RegistryConfig, release_age::ReleaseAgePolicy, updates::RegistryUpdates},
-    source::SourceKind,
     source_patterns::get_source_patterns,
     sources::Sources,
     tui::Tui,
@@ -43,15 +41,7 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   let mut disk = Disk::from_workspace(io, &cli.cwd)?;
   let rcfile = Rcfile::from_disk(&disk, io, &cli).map_err(SyncpackError::RcfileError)?;
   let (registry_config, registry_warnings) = load_registry_config(&cli, io, env, &disk)?;
-  let rcfile_name = name_of(&disk.cwd, &rcfile.filepath);
-  let config_warnings = left_out_config_dependency_warnings(&disk)
-    .chain(left_out_custom_type_warnings(
-      &disk,
-      &rcfile_name,
-      &rcfile.contents.all_dependency_types,
-    ))
-    .chain(registry_warnings)
-    .collect();
+
   let config = Config {
     cli,
     rcfile: rcfile.contents,
@@ -66,74 +56,10 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   Context::create(config, disk, sources, dep_types)
     .map(|ctx| Context {
       registry_config,
-      config_warnings,
+      config_warnings: registry_warnings,
       ..ctx
     })
     .map_err(SyncpackError::ContextError)
-}
-
-/// Each config dependency which owns catalogs or overrides, which syncpack
-/// neither checks nor writes
-fn left_out_config_dependency_warnings(disk: &Disk) -> impl Iterator<Item = ConfigWarning> + '_ {
-  disk.pnpm_workspace.iter().flat_map(|workspace| {
-    workspace
-      .config_dependency_delegations()
-      .into_iter()
-      .filter_map(|(name, left_out)| {
-        let (settings, catalog_users) = match (left_out.catalogs, left_out.overrides) {
-          (true, true) => (
-            "catalogs and overrides",
-            ", and leaves out every dependency which uses one of its catalogs with catalog:",
-          ),
-          (true, false) => ("catalogs", ", and leaves out every dependency which uses one with catalog:"),
-          (false, true) => ("overrides", ""),
-          (false, false) => return None,
-        };
-        Some(format!(
-          "delegates {settings} to the config dependency {name}; syncpack does not check or write them{catalog_users}"
-        ))
-      })
-      .map(|message| include_warning(workspace, message))
-  })
-}
-
-/// Each custom type read from pnpm-workspace.yaml whose path is under a plain
-/// setting a config dependency owns, which syncpack neither checks nor writes
-fn left_out_custom_type_warnings<'a>(
-  disk: &'a Disk,
-  rcfile_name: &'a str,
-  dep_types: &'a [DependencyType],
-) -> impl Iterator<Item = ConfigWarning> + 'a {
-  disk.pnpm_workspace.iter().flat_map(move |workspace| {
-    dep_types
-      .iter()
-      .filter(|dep_type| matches!(dep_type.source, SourceKind::PnpmWorkspace))
-      .filter_map(move |dep_type| {
-        workspace
-          .config_dependency_owning_plain_setting(&dep_type.path)
-          .map(|config_dependency| ConfigWarning {
-            source: rcfile_name.to_string(),
-            key: format!("customTypes.{}", dep_type.name),
-            message: format!(
-              "reads {setting}, which the config dependency {config_dependency} owns; syncpack does not check or write it",
-              setting = first_segment(&dep_type.path)
-            ),
-          })
-      })
-  })
-}
-
-/// The top-level setting a JSON pointer starts at, unescaped as the reader sees it
-fn first_segment(pointer: &str) -> String {
-  json_pointer::keys(pointer).next().unwrap_or_default()
-}
-
-fn include_warning(workspace: &PnpmWorkspace, message: String) -> ConfigWarning {
-  ConfigWarning {
-    source: workspace.root().filepath.display().to_string(),
-    key: "include".to_string(),
-    message,
-  }
 }
 
 /// How to reach the npm registry, which only `update` needs to know.

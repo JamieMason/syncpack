@@ -91,7 +91,13 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   if is_to_be_moved {
     debug!("{L6}differs to the local instance");
     debug!("{L7}mark as error");
-    mark_to_be_moved(instance, FixableInstance::DiffersToLocal, local_specifier, &THE_LOCAL_VERSION);
+    mark_to_be_moved(
+      instance,
+      FixableInstance::DiffersToLocal,
+      UnfixableInstance::DiffersToLocalInConfigDependency,
+      local_specifier,
+      &THE_LOCAL_VERSION,
+    );
     return;
   }
   debug!("{L6}is the same as the local instance");
@@ -111,7 +117,11 @@ fn match_to_local_package(instance: &Instance, dep: &DependencyCore, ctx: &Conte
   } else {
     debug!("{L8}its semver range differs to the local instance");
     debug!("{L9}mark as error");
-    instance.mark_fixable(FixableInstance::DiffersToLocal, local_specifier);
+    instance.mark_fixable_or(
+      FixableInstance::DiffersToLocal,
+      UnfixableInstance::DiffersToLocalInConfigDependency,
+      local_specifier,
+    );
   }
 }
 
@@ -138,6 +148,12 @@ fn match_link_to_local_package(instance: &Instance, local_instance: &Instance, c
   } else {
     debug!("{L6}link resolves to a different directory");
     debug!("{L7}mark as differs to local");
-    mark_to_be_moved(instance, FixableInstance::DiffersToLocal, local_specifier, &THE_LOCAL_VERSION);
+    mark_to_be_moved(
+      instance,
+      FixableInstance::DiffersToLocal,
+      UnfixableInstance::DiffersToLocalInConfigDependency,
+      local_specifier,
+      &THE_LOCAL_VERSION,
+    );
   }
 }

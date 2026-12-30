@@ -62,11 +62,6 @@ impl SettingSlot {
     }
   }
 
-  /// A setting which is neither a catalog nor `overrides`
-  pub fn is_plain_setting(&self) -> bool {
-    matches!(self, Self::Setting(name) if name != "overrides")
-  }
-
   /// Does a delegation of `self` permit defining `slot`?
   pub fn covers(&self, slot: &SettingSlot) -> bool {
     self == slot || matches!((self, slot), (Self::AllCatalogs, Self::Catalog(_)))

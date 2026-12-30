@@ -55,8 +55,8 @@ fn state_get_name_unchanged_for_unit_suspect_variants() {
     "RefuseToCatalogLocal"
   );
   assert_eq!(
-    name_of(InstanceState::suspect(SuspectInstance::SnapTargetUsesConfigDependencyCatalog)),
-    "SnapTargetUsesConfigDependencyCatalog"
+    name_of(InstanceState::suspect(SuspectInstance::DependsOnMissingSnapTarget)),
+    "DependsOnMissingSnapTarget"
   );
   assert_eq!(
     name_of(InstanceState::unfixable(UnfixableInstance::CannotInferCatalogFile)),

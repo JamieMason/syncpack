@@ -23,10 +23,9 @@ mod source_idx_test;
 use {
   crate::{
     catalog_name::CatalogName, dependency::DependencyType, disk::root_form_of, rcfile::update_group::UpdatePolicy,
-    semver_range::SemverRange, sources::SourceIdx, specifier::Specifier, version_group::L3,
+    semver_range::SemverRange, sources::SourceIdx, specifier::Specifier,
   },
   itertools::Itertools,
-  log::debug,
   std::{borrow::Cow, cell::RefCell, rc::Rc},
 };
 
@@ -56,7 +55,7 @@ pub struct InstanceDescriptor {
   /// IS a local package's own version declaration).
   pub is_local_dependency: bool,
   /// Set when this is an instance whose version no version group decides.
-  pub exemption: Option<Exemption>,
+  pub override_exemption: Option<OverrideExemption>,
   /// The key as written in the file; used to find the entry on disk and in ids.
   pub key: Name,
   /// The name of the dependency: the target of a pnpm or npm override key, or else
@@ -79,29 +78,29 @@ pub struct InstanceDescriptor {
   /// A package.json's path as it would be written from the workspace root,
   /// when that differs, for comparing it with one read in root terms.
   pub from_root: Option<Box<str>>,
+  /// Set when it was read from a config dependency, which pnpm installs from
+  /// a registry and syncpack never writes.
+  pub is_in_config_dependency: bool,
 }
 
 /// Why an instance is left out of the versions a version group keeps the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Exemption {
+pub enum OverrideExemption {
   /// A pnpm or npm override or a yarn resolution which applies only under a parent or to a range of the target
   Scoped,
   /// A pnpm override of `-`, which removes the dependency
   Removal,
   /// An override of `$name`, which refers to the version of a root dependency
   RootReference,
-  /// A `catalog:` reference to a catalog a pnpm config dependency owns, which syncpack does not read
-  ConfigDependencyCatalog,
 }
 
-impl Exemption {
+impl OverrideExemption {
   /// The state of an instance which is exempt for this reason.
   pub fn status(self) -> ValidInstance {
     match self {
       Self::Scoped => ValidInstance::IsScopedOverride,
       Self::Removal => ValidInstance::IsOverrideRemoval,
       Self::RootReference => ValidInstance::IsOverrideReference,
-      Self::ConfigDependencyCatalog => ValidInstance::IsConfigDependencyCatalog,
     }
   }
 }
@@ -230,19 +229,6 @@ impl Instance {
     self.set_state(InstanceState::Valid(state), expected_specifier)
   }
 
-  /// Whether no version group but an ignored one judges this instance
-  pub fn is_left_out_of_every_check(&self) -> bool {
-    matches!(self.descriptor.exemption, Some(Exemption::ConfigDependencyCatalog))
-  }
-
-  /// Mark this instance valid for the reason it is exempt
-  pub fn mark_left_out(&self) {
-    debug!("{L3}it is left out of every check");
-    if let Some(exemption) = self.descriptor.exemption {
-      self.mark_valid(exemption.status(), &self.descriptor.specifier);
-    }
-  }
-
   /// Mark this instance as having something which doesn't look quite right, but
   /// for the moment is not yet resulting in an issue
   pub fn mark_suspect(&self, state: SuspectInstance) -> &Self {
@@ -260,6 +246,7 @@ impl Instance {
 
   /// Mark this instance as having a mismatch which can be auto-fixed
   pub fn mark_fixable(&self, state: FixableInstance, expected_specifier: &Rc<Specifier>) -> &Self {
+    debug_assert!(self.can_be_written(), "fix cannot write {}, which was to be {state:?}", self.id);
     self.set_state(InstanceState::Invalid(InvalidInstance::Fixable(state)), expected_specifier)
   }
 
@@ -269,6 +256,27 @@ impl Instance {
   pub fn mark_conflict(&self, state: SemverGroupAndVersionConflict) -> &Self {
     let specifier = Rc::clone(&self.descriptor.specifier);
     self.set_state(InstanceState::Invalid(InvalidInstance::Conflict(state)), &specifier)
+  }
+
+  /// Can `fix` write this instance? It never writes a config dependency.
+  pub fn can_be_written(&self) -> bool {
+    !self.descriptor.is_in_config_dependency
+  }
+
+  /// Mark this instance to be moved to `expected_specifier`, or as `blocked`
+  /// where `fix` cannot write it. Either way it expects the same specifier.
+  pub fn mark_fixable_or(&self, state: FixableInstance, blocked: UnfixableInstance, expected_specifier: &Rc<Specifier>) -> &Self {
+    if self.can_be_written() {
+      self.mark_fixable(state, expected_specifier)
+    } else {
+      self.mark_unfixable_expecting(blocked, expected_specifier)
+    }
+  }
+
+  /// As `mark_unfixable`, for one expected to have a specifier other than its
+  /// own.
+  pub fn mark_unfixable_expecting(&self, state: UnfixableInstance, expected_specifier: &Rc<Specifier>) -> &Self {
+    self.set_state(InstanceState::Invalid(InvalidInstance::Unfixable(state)), expected_specifier)
   }
 
   /// As `mark_conflict`, for one expected to have a version other than its own.

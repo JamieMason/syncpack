@@ -1133,7 +1133,7 @@ mod disk_ops {
       dependency_type: std::rc::Rc::new(dep_type),
       internal_name: name.into(),
       is_local_dependency: false,
-      exemption: None,
+      override_exemption: None,
       key: name.into(),
       name: name.into(),
       write_pointer: None,
@@ -1141,6 +1141,7 @@ mod disk_ops {
       specifier: Specifier::new("0.0.0"), // ignored — overridden by mark_fixable below
       in_root_terms: false,
       from_root: None,
+      is_in_config_dependency: false,
     };
     let instance = Instance::new(descriptor, "test-pkg", None, None);
     instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, &specifier);

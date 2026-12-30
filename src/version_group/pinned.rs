@@ -2,7 +2,7 @@ use {
   super::{Dependencies, L1, L2, L3, L4, L5, L6, L7, L8, catalog::mark_catalog_definition},
   crate::{
     context::Context,
-    instance::{FixableInstance, Instance, SuspectInstance, ValidInstance},
+    instance::{FixableInstance, Instance, SuspectInstance, UnfixableInstance, ValidInstance},
     specifier::Specifier,
   },
   log::debug,
@@ -27,9 +27,6 @@ pub(super) fn visit(dependencies: &Dependencies, pinned_specifier: &Rc<Specifier
 
 fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
   debug!("{L2}visit instance '{}' ({:?})", instance.id, instance.descriptor.specifier);
-  if instance.is_left_out_of_every_check() {
-    return instance.mark_left_out();
-  }
   if instance.is_local_instance {
     return refuse_to_pin_local(instance, pinned_specifier);
   }
@@ -44,7 +41,11 @@ fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
   if !instance.descriptor.specifier.has_same_version_number_as(pinned_specifier) {
     debug!("{L5}differs to the pinned version");
     debug!("{L6}mark as error");
-    instance.mark_fixable(FixableInstance::DiffersToPin, pinned_specifier);
+    instance.mark_fixable_or(
+      FixableInstance::DiffersToPin,
+      UnfixableInstance::DiffersToPinInConfigDependency,
+      pinned_specifier,
+    );
     return;
   }
   debug!("{L5}is the same as the pinned version");
@@ -54,7 +55,11 @@ fn visit_instance(instance: &Instance, pinned_specifier: &Rc<Specifier>) {
   debug!("{L6}it is not in a semver group which prefers a different semver range to the pinned version");
   debug!("{L7}it differs to the pinned version");
   debug!("{L8}mark as error");
-  instance.mark_fixable(FixableInstance::DiffersToPin, pinned_specifier);
+  instance.mark_fixable_or(
+    FixableInstance::DiffersToPin,
+    UnfixableInstance::DiffersToPinInConfigDependency,
+    pinned_specifier,
+  );
 }
 
 /// The pin wins over a semver group which asks for it to be written with
@@ -86,11 +91,19 @@ fn pin_over_semver_group(instance: &Instance, pinned_specifier: &Rc<Specifier>) 
     debug!("{L7}its semver range matches its semver group");
     debug!("{L8}1. pin it and ignore the semver group");
     debug!("{L8}2. mark as suspect (the config is asking for a different range AND they want to pin it)");
-    instance.mark_fixable(FixableInstance::PinOverridesSemverRange, pinned_specifier);
+    instance.mark_fixable_or(
+      FixableInstance::PinOverridesSemverRange,
+      UnfixableInstance::DiffersToPinInConfigDependency,
+      pinned_specifier,
+    );
   } else {
     debug!("{L7}its semver range does not match its semver group or the pinned version's");
     debug!("{L8}1. pin it and ignore the semver group");
     debug!("{L8}2. mark as suspect (the config is asking for a different range AND they want to pin it)");
-    instance.mark_fixable(FixableInstance::PinOverridesSemverRangeMismatch, pinned_specifier);
+    instance.mark_fixable_or(
+      FixableInstance::PinOverridesSemverRangeMismatch,
+      UnfixableInstance::DiffersToPinInConfigDependency,
+      pinned_specifier,
+    );
   }
 }

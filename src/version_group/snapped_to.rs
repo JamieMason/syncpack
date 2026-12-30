@@ -12,8 +12,8 @@ use {
   crate::{
     context::Context,
     instance::{
-      Exemption, FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, SemverGroupAndVersionConflict, SuspectInstance,
-      ValidInstance,
+      FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, SemverGroupAndVersionConflict, SuspectInstance,
+      UnfixableInstance, ValidInstance,
     },
     sources::SourceIdx,
     specifier::Specifier,
@@ -35,27 +35,10 @@ const THE_TARGET_VERSION: Wanted = Wanted {
   is_the_local_version: false,
 };
 
-fn is_in_snapped_to_package(instance: &Instance, snap_to: &[SourceIdx], dep: &DependencyCore) -> bool {
-  *instance.descriptor.internal_name == *dep.internal_name && snap_to.contains(&instance.source_idx())
-}
-
-fn get_missing_target_status(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &[Instance]) -> SuspectInstance {
-  let target_uses_config_dependency_catalog = all_instances.iter().any(|instance| {
-    is_in_snapped_to_package(instance, snap_to, dep) && instance.descriptor.exemption == Some(Exemption::ConfigDependencyCatalog)
-  });
-  if target_uses_config_dependency_catalog {
-    SuspectInstance::SnapTargetUsesConfigDependencyCatalog
-  } else {
-    SuspectInstance::DependsOnMissingSnapTarget
-  }
-}
-
-/// The entries of the earliest package of `snap_to` which lists the
-/// dependency. Later packages are fallbacks for earlier ones.
 fn get_target_entries<'a>(snap_to: &[SourceIdx], dep: &DependencyCore, all_instances: &'a [Instance]) -> Vec<&'a Instance> {
   let is_candidate = |instance: &&Instance| {
     *instance.descriptor.internal_name == *dep.internal_name
-      && instance.descriptor.exemption.is_none()
+      && instance.descriptor.override_exemption.is_none()
       && !instance.is_missing_its_local_package()
       && !instance.will_be_removed()
   };
@@ -183,7 +166,7 @@ fn snapping_to<'a>(targets: &[&'a Instance], ctx: &'a Context) -> Vec<Follower<'
     let entries = get_target_entries(snap_to, dep, arena);
     let others = dep
       .get_instances(arena)
-      .filter(|(_, instance)| instance.descriptor.exemption.is_none());
+      .filter(|(_, instance)| instance.descriptor.override_exemption.is_none());
     for (idx, instance) in others {
       let meant = entries_for(instance, &entries);
       let is_one_of_them = meant.iter().any(|entry| std::ptr::eq(*entry, instance));
@@ -239,7 +222,7 @@ fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], arena: &[Insta
   let entries = get_target_entries(snap_to, dep, arena);
   let Some(first_entry) = entries.first() else {
     debug!("{L2}no target version was found");
-    let status = get_missing_target_status(snap_to, dep, arena);
+    let status = SuspectInstance::DependsOnMissingSnapTarget;
     for instance in dep.visit_peers(arena, 3) {
       instance.mark_suspect(status.clone());
     }
@@ -303,7 +286,11 @@ fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
 fn match_unversioned_workspace(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
   if !instance.already_equals(snapped_to_specifier) {
     debug!("{L5}it differs to the target, which has no version number");
-    instance.mark_fixable(FixableInstance::DiffersToSnapTarget, snapped_to_specifier);
+    instance.mark_fixable_or(
+      FixableInstance::DiffersToSnapTarget,
+      UnfixableInstance::DiffersToSnapTargetInConfigDependency,
+      snapped_to_specifier,
+    );
   } else if instance.goes_against_its_semver_group() {
     debug!("{L5}it is identical to the target, whatever its semver group asks");
     instance.mark_valid(ValidInstance::IsIdenticalToSnapTargetOverSemverRange, snapped_to_specifier);
@@ -321,6 +308,7 @@ fn move_to_target_version(instance: &Instance, snapped_to_specifier: &Rc<Specifi
   mark_to_be_moved(
     instance,
     FixableInstance::DiffersToSnapTarget,
+    UnfixableInstance::DiffersToSnapTargetInConfigDependency,
     snapped_to_specifier,
     &THE_TARGET_VERSION,
   );
@@ -336,6 +324,10 @@ fn match_target_version(instance: &Instance, snapped_to_specifier: &Rc<Specifier
   } else {
     debug!("{L6}it is different to the target version");
     debug!("{L7}mark as error");
-    instance.mark_fixable(FixableInstance::DiffersToSnapTarget, snapped_to_specifier);
+    instance.mark_fixable_or(
+      FixableInstance::DiffersToSnapTarget,
+      UnfixableInstance::DiffersToSnapTargetInConfigDependency,
+      snapped_to_specifier,
+    );
   }
 }

@@ -142,14 +142,14 @@ impl DependencyCore {
   }
 
   /// The instances whose versions are kept the same as each other's: all
-  /// but the exempt ones, see `Exemption`, and those which are left out of
+  /// but the exempt ones, see `OverrideExemption`, and those which are left out of
   /// comparisons.
   pub fn peers<'a>(&'a self, arena: &'a [Instance]) -> impl Iterator<Item = &'a Instance> {
     self
       .instances
       .iter()
       .map(move |idx| &arena[idx.0])
-      .filter(|instance| instance.descriptor.exemption.is_none() && !instance.is_left_out_of_comparisons())
+      .filter(|instance| instance.descriptor.override_exemption.is_none() && !instance.is_left_out_of_comparisons())
   }
 
   /// `peers`, each named in the debug log `level` steps in as it is reached.
@@ -157,11 +157,11 @@ impl DependencyCore {
   /// group decides its version.
   pub fn visit_peers<'a>(&'a self, arena: &'a [Instance], level: usize) -> impl Iterator<Item = &'a Instance> {
     self.visit_instances(arena, level).filter(move |instance| {
-      if let Some(exemption) = instance.descriptor.exemption {
+      if let Some(exemption) = instance.descriptor.override_exemption {
         debug!("{}it is exempt from version groups ({exemption:?})", indent(level + 1));
         mark_unless_its_range_mismatches(instance, exemption.status(), level + 2);
       }
-      instance.descriptor.exemption.is_none() && !instance.is_left_out_of_comparisons()
+      instance.descriptor.override_exemption.is_none() && !instance.is_left_out_of_comparisons()
     })
   }
 

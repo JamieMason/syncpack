@@ -3818,278 +3818,139 @@ mod catalogs_owned_by_included_files {
   }
 }
 
-/// Instances of a catalog a config dependency owns are left out of every check
+/// A catalog a config dependency owns is read, and never written
 mod catalogs_owned_by_config_dependencies {
   use super::*;
 
-  const SHARED_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\n";
   const ALL_CATALOGS_ROOT: &str = "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs]\n";
   const LOCAL_AND_DEFAULT_ROOT: &str =
     "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\ncatalogs:\n  local:\n    lodash: ^4.0.0\n";
-
   const SHARED_CONFIG: &str = "catalogs:\n  shared:\n    react: ^19.0.0\n";
-  const DEFAULT_CONFIG: &str = "catalog:\n  react: ^19.0.0\n";
-
-  fn row(
-    state: InstanceState,
-    dependency_name: &'static str,
-    id: &'static str,
-    actual: &'static str,
-    expected: &'static str,
-  ) -> ExpectedInstance {
-    ExpectedInstance {
-      state,
-      dependency_name,
-      id,
-      actual,
-      expected: Some(expected),
-      overridden: None,
-      severity: None,
-    }
-  }
-
-  fn local(name: &'static str, id: &'static str) -> ExpectedInstance {
-    row(InstanceState::valid(IsLocalAndValid), name, id, "0.0.0", "0.0.0")
-  }
 
   fn package(name: &str, react: &str) -> serde_json::Value {
     json!({"name": name, "version": "0.0.0", "dependencies": {"react": react}})
   }
 
-  #[tokio::test]
-  async fn a_user_of_a_config_dependency_catalog_is_left_out_in_every_kind_of_version_group() {
-    let cases = [
-      ("highest semver", json!({"dependencies": ["react"]}), IsConfigDependencyCatalog),
-      (
-        "lowest semver",
-        json!({"dependencies": ["react"], "preferVersion": "lowestSemver"}),
-        IsConfigDependencyCatalog,
-      ),
-      (
-        "same range",
-        json!({"dependencies": ["react"], "policy": "sameRange"}),
-        IsConfigDependencyCatalog,
-      ),
-      (
-        "same minor",
-        json!({"dependencies": ["react"], "policy": "sameMinor"}),
-        IsConfigDependencyCatalog,
-      ),
-      (
-        "snapped to",
-        json!({"dependencies": ["react"], "snapTo": ["pkg-a"]}),
-        IsConfigDependencyCatalog,
-      ),
-      (
-        "pinned",
-        json!({"dependencies": ["react"], "pinVersion": "1.0.0"}),
-        IsConfigDependencyCatalog,
-      ),
-      (
-        "banned",
-        json!({"dependencies": ["react"], "isBanned": true}),
-        IsConfigDependencyCatalog,
-      ),
-      (
-        "semver range only",
-        json!({"dependencies": ["react"], "policy": "semverRangeOnly"}),
-        IsConfigDependencyCatalog,
-      ),
-      (
-        "catalog policy",
-        json!({"dependencies": ["react"], "policy": "catalog"}),
-        IsConfigDependencyCatalog,
-      ),
-      ("ignored", json!({"dependencies": ["react"], "isIgnored": true}), IsIgnored),
-    ];
-    for (label, group, status) in cases {
-      let ctx = TestBuilder::new()
-        .with_pnpm_catalogs(SHARED_ROOT)
-        .with_config_dependency("@acme/policy", SHARED_CONFIG)
-        .with_packages(vec![package("pkg-a", "catalog:shared")])
-        .with_version_group(group)
-        .run()
-        .await;
-      expect(&ctx).to_have_instances(vec![
-        local("pkg-a", "pkg-a in /version of pkg-a"),
-        row(
-          InstanceState::valid(status),
-          "react",
-          "react in /dependencies of pkg-a",
-          "catalog:shared",
-          "catalog:shared",
-        ),
-      ]);
-      println!("{label}: ok");
-    }
+  fn status_of(ctx: &crate::context::Context, id: &str) -> (String, String) {
+    let instance = ctx.instances.iter().find(|instance| instance.id == id).expect(id);
+    let expected = instance.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
+    (instance.state.borrow().get_name(), expected.unwrap_or_default())
   }
 
   #[tokio::test]
-  async fn the_default_catalog_user_is_left_out_when_a_config_dependency_owns_the_default_catalog() {
+  async fn a_user_and_its_definition_are_both_judged() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(ALL_CATALOGS_ROOT)
       .with_config_dependency("@acme/policy", SHARED_CONFIG)
-      .with_packages(vec![package("pkg-a", "catalog:")])
-      .run()
-      .await;
-    expect(&ctx).to_have_instances(vec![
-      local("pkg-a", "pkg-a in /version of pkg-a"),
-      row(
-        InstanceState::valid(IsConfigDependencyCatalog),
-        "react",
-        "react in /dependencies of pkg-a",
-        "catalog:",
-        "catalog:",
-      ),
-    ]);
-  }
-
-  #[tokio::test]
-  async fn a_user_of_a_catalog_syncpack_reads_is_not_left_out() {
-    let ctx = TestBuilder::new()
-      .with_pnpm_catalogs(
-        "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalogs.shared]\ncatalog:\n  react: ^19.0.0\n",
-      )
-      .with_config_dependency("@acme/policy", SHARED_CONFIG)
-      .with_packages(vec![package("pkg-a", "catalog:")])
+      .with_packages(vec![package("pkg-a", "catalog:shared")])
       .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
       .run()
       .await;
-    expect(&ctx).to_have_instances(vec![
-      local("pkg-a", "pkg-a in /version of pkg-a"),
-      row(
-        InstanceState::valid(IsCatalog),
-        "react",
-        "react in /dependencies of pkg-a",
-        "catalog:",
-        "catalog:",
-      ),
-      row(
-        InstanceState::valid(IsCatalogDefinition),
-        "react",
-        "react in /catalog of pnpm-workspace.yaml",
-        "^19.0.0",
-        "^19.0.0",
-      ),
-    ]);
-  }
-
-  #[tokio::test]
-  async fn the_other_instances_of_the_dependency_are_judged_among_themselves() {
-    let ctx = TestBuilder::new()
-      .with_pnpm_catalogs(SHARED_ROOT)
-      .with_config_dependency("@acme/policy", SHARED_CONFIG)
-      .with_packages(vec![
-        package("pkg-a", "catalog:shared"),
-        package("pkg-b", "^18.0.0"),
-        package("pkg-c", "^19.0.0"),
-      ])
-      .run()
-      .await;
-    expect(&ctx).to_have_instances(vec![
-      local("pkg-a", "pkg-a in /version of pkg-a"),
-      local("pkg-b", "pkg-b in /version of pkg-b"),
-      local("pkg-c", "pkg-c in /version of pkg-c"),
-      row(
-        InstanceState::valid(IsConfigDependencyCatalog),
-        "react",
-        "react in /dependencies of pkg-a",
-        "catalog:shared",
-        "catalog:shared",
-      ),
-      row(
-        InstanceState::fixable(DiffersToHighestOrLowestSemver),
-        "react",
-        "react in /dependencies of pkg-b",
-        "^18.0.0",
-        "^19.0.0",
-      ),
-      row(
-        InstanceState::valid(IsHighestOrLowestSemver),
-        "react",
-        "react in /dependencies of pkg-c",
-        "^19.0.0",
-        "^19.0.0",
-      ),
-    ]);
-  }
-
-  #[tokio::test]
-  async fn a_scoped_override_of_a_config_dependency_catalog_is_left_out_by_the_group_which_selects_it() {
-    for (label, group) in [
-      ("pinned", json!({"dependencies": ["react"], "pinVersion": "1.0.0"})),
-      ("banned", json!({"dependencies": ["react"], "isBanned": true})),
-    ] {
-      let ctx = TestBuilder::new()
-        .with_pnpm_catalogs(&format!("{SHARED_ROOT}overrides:\n  \"qar@1>react\": catalog:shared\n"))
-        .with_config_dependency("@acme/policy", SHARED_CONFIG)
-        .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
-        .with_version_group(group)
-        .run()
-        .await;
-      expect(&ctx).to_have_instances(vec![
-        local("pkg-a", "pkg-a in /version of pkg-a"),
-        row(
-          InstanceState::valid(IsConfigDependencyCatalog),
-          "react",
-          "qar@1>react in /overrides of pnpm-workspace.yaml",
-          "catalog:shared",
-          "catalog:shared",
-        ),
-      ]);
-      println!("{label}: ok");
-    }
+    assert_eq!(
+      status_of(&ctx, "react in /dependencies of pkg-a"),
+      ("IsCatalog".into(), "catalog:shared".into())
+    );
+    assert_eq!(
+      status_of(&ctx, "react in /catalogs/shared of node_modules/.pnpm-config/@acme/policy"),
+      ("IsCatalogDefinition".into(), "^19.0.0".into())
+    );
   }
 
   #[tokio::test]
   async fn a_dependency_which_belongs_in_the_default_catalog_of_a_config_dependency_cannot_be_added() {
     let ctx = TestBuilder::new()
       .with_pnpm_catalogs(ALL_CATALOGS_ROOT)
-      .with_config_dependency("@acme/policy", SHARED_CONFIG)
+      .with_config_dependency("@acme/policy", "catalog:\n  lodash: ^4.0.0\n")
       .with_packages(vec![package("pkg-a", "^19.0.0")])
       .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
       .run()
       .await;
-    expect(&ctx).to_have_instances(vec![
-      local("pkg-a", "pkg-a in /version of pkg-a"),
-      row(
-        InstanceState::unfixable(CatalogOwnedByConfigDependency),
-        "react",
-        "react in /dependencies of pkg-a",
-        "^19.0.0",
-        "^19.0.0",
-      ),
-    ]);
+    let instance = ctx.instances.iter().find(|i| i.id == "react in /dependencies of pkg-a").unwrap();
+    assert_eq!(
+      *instance.state.borrow(),
+      InstanceState::unfixable(MissingFromConfigDependencyCatalog {
+        owner: "@acme/policy".to_string(),
+        needs: Specifier::new("^19.0.0"),
+      })
+    );
+    assert_eq!(
+      status_of(&ctx, "react in /dependencies of pkg-a"),
+      ("MissingFromConfigDependencyCatalog".into(), "catalog:".into())
+    );
   }
 
+  /// An override cannot be written to use the catalog, and no one else would
+  /// put the dependency there
   #[tokio::test]
-  async fn a_dependency_is_still_added_to_a_local_catalog_when_the_default_catalog_belongs_to_a_config_dependency() {
+  async fn an_override_alone_has_nothing_added_for_it() {
     let ctx = TestBuilder::new()
-      .with_pnpm_catalogs(LOCAL_AND_DEFAULT_ROOT)
-      .with_config_dependency("@acme/policy", DEFAULT_CONFIG)
-      .with_packages(vec![package("pkg-a", "^19.0.0")])
-      .with_version_group(json!({"dependencies": ["react", "lodash"], "policy": "catalog"}))
+      .with_pnpm_catalogs(
+        "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\ncatalog:\n  lodash: ^4.0.0\n",
+      )
+      .with_config_dependency("@acme/policy", "overrides:\n  react: 17.0.0\n")
+      .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
       .run()
       .await;
-    expect(&ctx).to_have_instances(vec![
-      local("pkg-a", "pkg-a in /version of pkg-a"),
-      row(
-        InstanceState::valid(IsCatalogDefinition),
-        "lodash",
-        "lodash in /catalogs/local of pnpm-workspace.yaml",
-        "^4.0.0",
-        "^4.0.0",
-      ),
-      row(
-        InstanceState::fixable(MissingFromCatalog {
-          catalog_name: CatalogName::Named("local".to_string()),
-          winning_specifier: Specifier::new("^19.0.0"),
-        }),
-        "react",
-        "react in /dependencies of pkg-a",
-        "^19.0.0",
-        "catalog:local",
-      ),
-    ]);
+    assert_eq!(
+      status_of(&ctx, "react in /overrides of node_modules/.pnpm-config/@acme/policy"),
+      ("MissingFromCatalogInConfigDependency".into(), "catalog:".into())
+    );
+  }
+
+  /// The add another instance gets is what the override cannot follow
+  #[tokio::test]
+  async fn an_override_beside_an_instance_which_gets_the_dependency_added() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(
+        "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\ncatalog:\n  lodash: ^4.0.0\n",
+      )
+      .with_config_dependency("@acme/policy", "overrides:\n  react: 17.0.0\n")
+      .with_packages(vec![package("pkg-a", "^19.0.0")])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    assert_eq!(
+      status_of(&ctx, "react in /dependencies of pkg-a"),
+      ("MissingFromCatalog".into(), "catalog:".into())
+    );
+    assert_eq!(
+      status_of(&ctx, "react in /overrides of node_modules/.pnpm-config/@acme/policy"),
+      ("NotUsingCatalogInConfigDependency".into(), "catalog:".into())
+    );
+  }
+
+  /// Severity changes what `fix` does, not what an instance is
+  #[tokio::test]
+  async fn an_override_keeps_its_status_when_the_add_is_only_a_warning() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(
+        "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [overrides]\ncatalog:\n  lodash: ^4.0.0\n",
+      )
+      .with_config_dependency("@acme/policy", "overrides:\n  react: 17.0.0\n")
+      .with_packages(vec![package("pkg-a", "^19.0.0")])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog", "severity": {"MissingFromCatalog": "warn"}}))
+      .run()
+      .await;
+    assert_eq!(
+      status_of(&ctx, "react in /overrides of node_modules/.pnpm-config/@acme/policy"),
+      ("NotUsingCatalogInConfigDependency".into(), "catalog:".into())
+    );
+  }
+
+  /// Two catalogs can take it, and syncpack does not pick between them
+  #[tokio::test]
+  async fn a_dependency_in_neither_a_local_catalog_nor_a_config_dependency_catalog_has_no_catalog_to_go_in() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs(LOCAL_AND_DEFAULT_ROOT)
+      .with_config_dependency("@acme/policy", "catalog:\n  zod: 1.0.0\n")
+      .with_packages(vec![package("pkg-a", "^19.0.0")])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    assert_eq!(
+      status_of(&ctx, "react in /dependencies of pkg-a").0,
+      "NotUsingCatalogAndCatalogUnknown"
+    );
   }
 }

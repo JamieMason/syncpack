@@ -2,7 +2,7 @@ use {
   super::{Dependencies, L1, L2, L3, L4, L5, highest_eligible_for, sort_updates_desc},
   crate::{
     context::Context,
-    instance::{FixableInstance, Instance, ValidInstance},
+    instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance},
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
     semver_range::SemverRange,
@@ -37,13 +37,21 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
 
       if let Some(target) = target {
         debug!("{L3}an eligible registry update applies; mark as DiffersToNpmRegistry ({target:?})");
-        instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &target);
+        instance.mark_fixable_or(
+          FixableInstance::DiffersToNpmRegistry,
+          UnfixableInstance::DiffersToNpmRegistryInConfigDependency,
+          &target,
+        );
         dep.set_expected_specifier(&target);
       } else if instance.must_match_preferred_semver_range() && !instance.matches_preferred_semver_range() {
         // a semver group prefers a range different to the def's actual range
         if let Some(corrected) = instance.get_specifier_with_preferred_semver_range() {
           debug!("{L3}semver group prefers a different range; mark as SemverRangeMismatch ({corrected:?})");
-          instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
+          instance.mark_fixable_or(
+            FixableInstance::SemverRangeMismatch,
+            UnfixableInstance::SemverRangeMismatchInConfigDependency,
+            &corrected,
+          );
           dep.set_expected_specifier(&corrected);
         } else {
           debug!("{L3}semver group's preferred range cannot be applied to this specifier; mark as catalog definition");

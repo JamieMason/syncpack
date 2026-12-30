@@ -96,6 +96,27 @@ impl InstanceState {
     matches!(self, InstanceState::Invalid(InvalidInstance::Fixable(FixableInstance::IsBanned)))
   }
 
+  /// Would `fix` or `update` change it, were it not in a config dependency?
+  pub fn is_blocked_by_config_dependency(&self) -> bool {
+    matches!(
+      self,
+      InstanceState::Invalid(InvalidInstance::Unfixable(
+        UnfixableInstance::IsBannedInConfigDependency
+          | UnfixableInstance::DiffersToPinInConfigDependency
+          | UnfixableInstance::DiffersToSnapTargetInConfigDependency
+          | UnfixableInstance::SemverRangeMismatchInConfigDependency
+          | UnfixableInstance::BreaksSameMinorInConfigDependency
+          | UnfixableInstance::DiffersToLocalMinorInConfigDependency
+          | UnfixableInstance::DiffersToLocalInConfigDependency
+          | UnfixableInstance::DiffersToNpmRegistryInConfigDependency
+          | UnfixableInstance::DiffersToHighestOrLowestSemverInConfigDependency
+          | UnfixableInstance::DiffersToCatalogInConfigDependency
+          | UnfixableInstance::NotUsingCatalogInConfigDependency
+          | UnfixableInstance::MissingFromCatalogInConfigDependency { .. }
+      ))
+    )
+  }
+
   pub fn is_outdated(&self) -> bool {
     matches!(
       self,
@@ -148,11 +169,6 @@ pub enum ValidInstance {
   IsOverrideRemoval,
   /// - ✓ Instance refers to a root dependency from an override (`$name`)
   IsOverrideReference,
-  /// - ✓ Instance uses the catalog: protocol
-  /// - ✓ The catalog it references is owned by a pnpm config dependency
-  /// - ! Syncpack does not read that catalog, so there is nothing to compare
-  /// - ! It decides nothing for the other instances of its dependency
-  IsConfigDependencyCatalog,
   /// - ✓ Instance is a local package and its version is valid
   IsLocalAndValid,
   /// - ✓ Instance is identical to the version of its locally-developed package
@@ -414,12 +430,55 @@ pub enum UnfixableInstance {
   /// - ✘ The package manager cannot create catalogs: npm, Yarn before 4.10, Bun without a root package.json, or unknown
   /// - ? Cannot infer which file to define the catalog in
   CannotInferCatalogFile,
-  /// - ✓ Instance is in a catalog version group
-  /// - ✘ Instance's dependency is not defined in any catalog
-  /// - ✘ Instance does not use the catalog: protocol
-  /// - ✘ The catalog it would be added to is owned by a pnpm config dependency
-  /// - ? Syncpack does not write that catalog, nor can it tell what it defines
-  CatalogOwnedByConfigDependency,
+  /// - ✓ Instance is in a catalog version group, or other instances in its highest or lowest semver group use `catalog:`
+  /// - ✘ The catalog it would use lacks the dependency
+  /// - ✘ That catalog is defined in a config dependency, so syncpack cannot add it
+  MissingFromConfigDependencyCatalog {
+    /// The config dependency which owns the catalog
+    owner: String,
+    /// The specifier the catalog needs
+    needs: Rc<Specifier>,
+  },
+  /// - ✓ Instance is in a config dependency, in a banned version group
+  /// - ✘ syncpack cannot remove it
+  IsBannedInConfigDependency,
+  /// - ✓ Instance is in a config dependency, in a pinned version group
+  /// - ✘ It is not the pinned specifier, and syncpack cannot write it
+  DiffersToPinInConfigDependency,
+  /// - ✓ Instance is in a config dependency, in a snapped to version group
+  /// - ✘ It is not the target's version, and syncpack cannot write it
+  DiffersToSnapTargetInConfigDependency,
+  /// - ✓ Instance is in a config dependency and has the version its group asks for
+  /// - ✘ Its semver group asks for another range, and syncpack cannot write it
+  SemverRangeMismatchInConfigDependency,
+  /// - ✓ Instance is in a config dependency, in a sameMinor version group
+  /// - ✘ It is not written as the group needs, and syncpack cannot write it
+  BreaksSameMinorInConfigDependency,
+  /// - ✓ Instance is in a config dependency, in a sameMinor version group
+  /// - ✘ It is not on the local package's minor, and syncpack cannot write it
+  DiffersToLocalMinorInConfigDependency,
+  /// - ✓ Instance is in a config dependency
+  /// - ✘ Its local package's version decides it, and syncpack cannot write it
+  DiffersToLocalInConfigDependency,
+  /// - ✓ Instance is in a config dependency and `update` checks it
+  /// - ✘ The registry has a newer version, and syncpack cannot write it
+  DiffersToNpmRegistryInConfigDependency,
+  /// - ✓ Instance is in a config dependency, in a highestSemver or lowestSemver group
+  /// - ✘ It is not the version the group picks, and syncpack cannot write it
+  DiffersToHighestOrLowestSemverInConfigDependency,
+  /// - ✓ Instance is in a config dependency, in a highestSemver or lowestSemver group
+  /// - ✘ Others use `catalog:`, so it must too, and syncpack cannot write it
+  DiffersToCatalogInConfigDependency,
+  /// - ✓ Instance is in a config dependency, in a catalog version group
+  /// - ✘ A catalog defines it, or will once `fix` has added it, and syncpack
+  ///   cannot write this instance to use it
+  NotUsingCatalogInConfigDependency,
+  /// - ✓ Instance is in a config dependency and must use `catalog:`
+  /// - ✘ No catalog defines it, and `fix` adds nothing
+  MissingFromCatalogInConfigDependency {
+    /// The specifier the catalog needs
+    needs: Rc<Specifier>,
+  },
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -473,10 +532,6 @@ pub enum SuspectInstance {
   ///   narrowed by name and then dependency type, have different versions
   /// - ! Syncpack cannot tell which of them is meant
   DependsOnAmbiguousSnapTarget,
-  /// - ✓ Instance is in a snapped to version group
-  /// - ✘ The package this instance snaps to gets this dependency from a catalog a config dependency owns
-  /// - ! Syncpack does not read that catalog, so there is no version to snap to
-  SnapTargetUsesConfigDependencyCatalog,
   /// - ✓ Instance uses the catalog: protocol (bare `catalog:` or `catalog:name`)
   /// - ✓ Instance is in a catalog version group, OR in a highest/lowest semver group
   /// - ✘ The referenced catalog does not exist OR the dep name is not defined in it

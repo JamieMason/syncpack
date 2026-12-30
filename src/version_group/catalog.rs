@@ -23,9 +23,9 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
     debug!("{L1}visit dependency '{}'", dep.internal_name);
     let missing_by_name = catalog_to_add_missing_to
       .as_ref()
-      .map(|catalog_name| missing_from_addable_catalog_by_name(catalog_name, dep, ctx, true));
+      .map(|catalog_name| missing_from_catalog_by_name(catalog_name, dep, ctx, true));
     for instance in dep.visit_peers(&ctx.instances, 2) {
-      visit_instance(instance, ctx, catalog_count, missing_by_name.as_ref());
+      visit_instance(instance, dep, ctx, catalog_count, missing_by_name.as_ref());
     }
   }
 }
@@ -38,30 +38,6 @@ fn catalog_to_add_missing_to(ctx: &Context, catalog_count: usize) -> Option<Cata
     0 if ctx.catalog_strategy.can_create_catalogs() => Some(CatalogName::Default),
     1 => ctx.distinct_catalog_names().first().map(|name| (*name).clone()),
     _ => None,
-  }
-}
-
-/// `missing_from_catalog_by_name`, where none can be added to a catalog a
-/// config dependency owns: syncpack neither writes it nor knows what it defines
-fn missing_from_addable_catalog_by_name(
-  catalog_name: &CatalogName,
-  dep: &DependencyCore,
-  ctx: &Context,
-  prefer_highest: bool,
-) -> HashMap<Name, Missing> {
-  let missing = missing_from_catalog_by_name(catalog_name, dep, ctx, prefer_highest);
-  let is_owned_by_config_dependency = ctx
-    .disk
-    .pnpm_workspace
-    .as_ref()
-    .is_some_and(|workspace| workspace.owns_catalog_via_config_dependency(catalog_name));
-  if is_owned_by_config_dependency {
-    missing
-      .into_keys()
-      .map(|name| (name, Err(UnfixableInstance::CatalogOwnedByConfigDependency)))
-      .collect()
-  } else {
-    missing
   }
 }
 
@@ -95,7 +71,8 @@ pub(super) fn will_define(name: &str, dep: &DependencyCore, ctx: &Context) -> bo
     .is_some_and(|catalog_name| has_a_version_to_add(name, &catalog_name, dep, ctx, true))
 }
 
-/// Is there a version of `name` for `catalog_name` to define?
+/// Is there a version of `name` for `fix` to add to `catalog_name`? It takes a
+/// catalog syncpack can write and an instance it can write to carry it.
 pub(super) fn has_a_version_to_add(
   name: &str,
   catalog_name: &CatalogName,
@@ -103,12 +80,25 @@ pub(super) fn has_a_version_to_add(
   ctx: &Context,
   prefer_highest: bool,
 ) -> bool {
-  missing_from_addable_catalog_by_name(catalog_name, dep, ctx, prefer_highest)
-    .iter()
-    .any(|(defined, missing)| **defined == *name && missing.is_ok())
+  let has_an_instance_to_carry_it = || {
+    others_by_name(dep, ctx)
+      .into_iter()
+      .any(|(its_name, others)| *its_name == *name && others.iter().any(|instance| instance.can_be_written()))
+  };
+  config_dependency_owning(catalog_name, ctx).is_none()
+    && has_an_instance_to_carry_it()
+    && missing_from_catalog_by_name(catalog_name, dep, ctx, prefer_highest)
+      .iter()
+      .any(|(defined, missing)| **defined == *name && missing.is_ok())
 }
 
-fn visit_instance(instance: &Instance, ctx: &Context, catalog_count: usize, missing_by_name: Option<&HashMap<Name, Missing>>) {
+fn visit_instance(
+  instance: &Instance,
+  dep: &DependencyCore,
+  ctx: &Context,
+  catalog_count: usize,
+  missing_by_name: Option<&HashMap<Name, Missing>>,
+) {
   let defining_catalogs = ctx.catalogs_defining(&instance.descriptor.name);
   if instance.is_catalog_instance() {
     return mark_catalog_definition(instance);
@@ -123,7 +113,7 @@ fn visit_instance(instance: &Instance, ctx: &Context, catalog_count: usize, miss
     return point_at_only_catalog(instance, only_catalog);
   }
   if let Some(missing) = missing_by_name.and_then(|by_name| by_name.get(&instance.descriptor.name)) {
-    return mark_missing_from_catalog(instance, missing);
+    return mark_missing_from_catalog(instance, missing, dep, ctx);
   }
   if catalog_count >= 2 {
     return mark_catalog_unknown(instance, catalog_count);
@@ -174,18 +164,23 @@ fn point_at_only_catalog(instance: &Instance, catalog_name: &CatalogName) {
   let target = catalog_name.target_specifier();
   debug!("{L3}dep is in exactly one catalog '{catalog_name}'");
   debug!("{L4}mark as NotUsingCatalog (target {target:?})");
-  instance.mark_fixable(FixableInstance::NotUsingCatalog(catalog_name.clone()), &target);
+  instance.mark_fixable_or(
+    FixableInstance::NotUsingCatalog(catalog_name.clone()),
+    UnfixableInstance::NotUsingCatalogInConfigDependency,
+    &target,
+  );
 }
 
 /// A dependency no catalog defines, when there is one catalog it can be
 /// added to: either there are no catalogs and the strategy can create the
 /// default one, or there is exactly one catalog and it lacks the dependency.
-fn mark_missing_from_catalog(instance: &Instance, missing: &Missing) {
+fn mark_missing_from_catalog(instance: &Instance, missing: &Missing, dep: &DependencyCore, ctx: &Context) {
   match missing {
     Ok((fixable, expected)) => {
       debug!("{L3}dep is missing from its catalog");
       debug!("{L4}mark as {fixable:?} (expected {expected:?})");
-      instance.mark_fixable(fixable.clone(), expected);
+      let when_added = UnfixableInstance::NotUsingCatalogInConfigDependency;
+      mark_to_be_added(instance, fixable, expected, when_added, dep, ctx, true);
     }
     Err(unfixable) => {
       debug!("{L3}dep is missing from its catalog and cannot be added to it");
@@ -193,6 +188,46 @@ fn mark_missing_from_catalog(instance: &Instance, missing: &Missing) {
       instance.mark_unfixable(unfixable.clone());
     }
   }
+}
+
+/// Mark an instance which is to use a catalog once `fix` has added its
+/// dependency to it. `when_added` is the state of one which `fix` cannot write,
+/// where it adds the dependency for another instance.
+pub(super) fn mark_to_be_added(
+  instance: &Instance,
+  fixable: &FixableInstance,
+  expected: &Rc<Specifier>,
+  when_added: UnfixableInstance,
+  dep: &DependencyCore,
+  ctx: &Context,
+  prefer_highest: bool,
+) {
+  let FixableInstance::MissingFromCatalog {
+    catalog_name,
+    winning_specifier,
+  } = fixable
+  else {
+    unreachable!("only a missing definition is added to a catalog, not {fixable:?}");
+  };
+  let needs = Rc::clone(winning_specifier);
+  let blocked = if !instance.can_be_written() {
+    if has_a_version_to_add(&instance.descriptor.name, catalog_name, dep, ctx, prefer_highest) {
+      when_added
+    } else {
+      UnfixableInstance::MissingFromCatalogInConfigDependency { needs }
+    }
+  } else if let Some(owner) = config_dependency_owning(catalog_name, ctx) {
+    UnfixableInstance::MissingFromConfigDependencyCatalog { owner, needs }
+  } else {
+    instance.mark_fixable(fixable.clone(), expected);
+    return;
+  };
+  instance.mark_unfixable_expecting(blocked, expected);
+}
+
+fn config_dependency_owning(catalog_name: &CatalogName, ctx: &Context) -> Option<String> {
+  let workspace = ctx.disk.pnpm_workspace.as_ref()?;
+  workspace.config_dependency_owning_catalog(catalog_name).map(str::to_string)
 }
 
 /// With 2 or more catalogs, a dependency defined in none or several of them

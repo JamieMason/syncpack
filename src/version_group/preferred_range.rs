@@ -5,7 +5,7 @@
 use {
   super::indent,
   crate::{
-    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, ValidInstance},
+    instance::{FixableInstance, Instance, SemverGroupAndVersionConflict, UnfixableInstance, ValidInstance},
     semver_range::SemverRange,
     specifier::Specifier,
   },
@@ -76,7 +76,13 @@ fn rules_out(range: &SemverRange, moved: &Specifier, wanted_specifier: &Specifie
 /// Mark an instance which is not on the wanted version: it is to be moved
 /// there, unless the range its semver group would write on the wanted version
 /// rules that version out, which `fix` cannot settle.
-pub(super) fn mark_to_be_moved(instance: &Instance, fixable: FixableInstance, wanted_specifier: &Rc<Specifier>, wanted: &Wanted) {
+pub(super) fn mark_to_be_moved(
+  instance: &Instance,
+  fixable: FixableInstance,
+  blocked: UnfixableInstance,
+  wanted_specifier: &Rc<Specifier>,
+  wanted: &Wanted,
+) {
   let moved = moved_to(instance, wanted_specifier);
   let takes_a_new_range = moved.get_raw() != wanted_specifier.get_raw();
   let would_rule_it_out = takes_a_new_range
@@ -85,7 +91,7 @@ pub(super) fn mark_to_be_moved(instance: &Instance, fixable: FixableInstance, wa
       .as_ref()
       .is_some_and(|range| rules_out(range, &moved, wanted_specifier));
   if !would_rule_it_out {
-    instance.mark_fixable(fixable, &moved);
+    instance.mark_fixable_or(fixable, blocked, &moved);
   } else if !instance.matches_preferred_semver_range() {
     mark_conflict(instance, wanted.mismatch_conflicts.clone(), wanted_specifier, wanted);
   } else if wanted.is_the_local_version && instance.already_satisfies_all(std::slice::from_ref(wanted_specifier)) {
@@ -141,7 +147,11 @@ pub(super) fn mark_unless_its_range_mismatches(instance: &Instance, state: Valid
       "{}semver group prefers a different range; mark as SemverRangeMismatch ({corrected:?})",
       indent(level)
     );
-    instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
+    instance.mark_fixable_or(
+      FixableInstance::SemverRangeMismatch,
+      UnfixableInstance::SemverRangeMismatchInConfigDependency,
+      &corrected,
+    );
   } else {
     debug!("{}mark as {state:?}", indent(level));
     instance.mark_valid(state, &instance.descriptor.specifier);
@@ -171,7 +181,11 @@ pub(super) fn mark_by_preferred_range(instance: &Instance, wanted_specifier: &Rc
     if instance.specifier_with_preferred_semver_range_will_satisfy(wanted_specifier) {
       debug!("{}the preferred semver range will satisfy {name}", indent(level + 1));
       debug!("{}mark as fixable error", indent(level + 2));
-      instance.mark_fixable(FixableInstance::SemverRangeMismatch, &its_specifier_with_preferred_range(instance));
+      instance.mark_fixable_or(
+        FixableInstance::SemverRangeMismatch,
+        UnfixableInstance::SemverRangeMismatchInConfigDependency,
+        &its_specifier_with_preferred_range(instance),
+      );
     } else {
       debug!("{}the preferred semver range will not satisfy {name}", indent(level + 1));
       debug!("{}mark as unfixable error", indent(level + 2));

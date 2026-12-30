@@ -1,7 +1,7 @@
 use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7,
-    catalog::{Missing, has_a_version_to_add, missing_from_catalog_by_name, referenced_catalog},
+    catalog::{Missing, has_a_version_to_add, mark_to_be_added, missing_from_catalog_by_name, referenced_catalog},
     consumers::{consumer_peers, consumers, is_not_a_catalog_definition},
     local_package, plainest,
     preferred_range::{
@@ -235,9 +235,13 @@ fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: b
         debug!("{L5}mark as error");
         match &single_reference {
           Some((catalog_name, reference)) if defining_catalogs.contains(catalog_name) => {
-            instance.mark_fixable(FixableInstance::DiffersToCatalog, reference);
+            instance.mark_fixable_or(
+              FixableInstance::DiffersToCatalog,
+              UnfixableInstance::DiffersToCatalogInConfigDependency,
+              reference,
+            );
           }
-          _ => mark_as_the_others_without_a_catalog(instance, &undefined_others_should_be),
+          _ => mark_as_the_others_without_a_catalog(instance, &undefined_others_should_be, dep, ctx, prefer_highest),
         }
       }
     }
@@ -245,11 +249,22 @@ fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: b
 }
 
 /// Mark an instance whose dependency the referenced catalog does not define.
-fn mark_as_the_others_without_a_catalog(instance: &Instance, others: &Result<HashMap<Name, Missing>, UnfixableInstance>) {
+fn mark_as_the_others_without_a_catalog(
+  instance: &Instance,
+  others: &Result<HashMap<Name, Missing>, UnfixableInstance>,
+  dep: &DependencyCore,
+  ctx: &Context,
+  prefer_highest: bool,
+) {
   match others.as_ref().map(|by_name| &by_name[&instance.descriptor.name]) {
-    Ok(Ok((fixable, expected))) => instance.mark_fixable(fixable.clone(), expected),
-    Ok(Err(unfixable)) | Err(unfixable) => instance.mark_unfixable(unfixable.clone()),
-  };
+    Ok(Ok((fixable, expected))) => {
+      let when_added = UnfixableInstance::DiffersToCatalogInConfigDependency;
+      mark_to_be_added(instance, fixable, expected, when_added, dep, ctx, prefer_highest);
+    }
+    Ok(Err(unfixable)) | Err(unfixable) => {
+      instance.mark_unfixable(unfixable.clone());
+    }
+  }
 }
 
 /// What each instance which does not use the `catalog:` protocol should be,
@@ -329,7 +344,7 @@ fn visit_registry_updates(dep: &DependencyCore, ctx: &Context, highest_first: &[
 /// itself.
 fn by_current_version(instances: Vec<&Instance>) -> Vec<Vec<&Instance>> {
   let mut gathered: Vec<Vec<&Instance>> = vec![];
-  let is_exempt = |instance: &Instance| instance.descriptor.exemption.is_some();
+  let is_exempt = |instance: &Instance| instance.descriptor.override_exemption.is_some();
   for instance in instances {
     let version = &instance.descriptor.specifier;
     let agrees_with =
@@ -359,7 +374,11 @@ fn offer_what_all_can_take(instances: &[&Instance], ctx: &Context, highest_first
       && outcomes[idx].get_raw() != instance.descriptor.specifier.get_raw()
     {
       debug!("{L4}an eligible update {:?} is available", outcomes[idx]);
-      instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &outcomes[idx]);
+      instance.mark_fixable_or(
+        FixableInstance::DiffersToNpmRegistry,
+        UnfixableInstance::DiffersToNpmRegistryInConfigDependency,
+        &outcomes[idx],
+      );
     }
   }
 }
@@ -426,19 +445,17 @@ fn is_in_a_star_group(instance: &Instance) -> bool {
 
 /// Would writing `*` on every instance in a `*` semver group leave the others
 /// to be judged against something else on the next run? They are not when one
-/// of them will be written as the preferred version is, or all of them alike.
-/// With no others, the group's own instances may still be left to differ.
+/// of them will be written as the preferred version is, or all of them alike
+/// with its version number. With no others, the group's own instances may still
+/// be left to differ.
 fn would_take_the_version_away(preferred: &Rc<Specifier>, dep: &DependencyCore, arena: &[Instance]) -> bool {
   let others: Vec<&Instance> = consumer_peers(dep, arena)
     .filter(|instance| !is_in_a_star_group(instance))
     .collect();
-  let outcomes: Vec<Option<String>> = others
-    .iter()
-    .map(|instance| what_it_will_be(instance).map(|specifier| specifier.get_raw().to_string()))
-    .collect();
-  let one_has_it = outcomes.iter().any(|outcome| outcome.as_deref() == Some(preferred.get_raw()));
-  let all_alike = outcomes.windows(2).all(|pair| pair[0] == pair[1]) && outcomes.first().is_some_and(Option::is_some);
-  let others_would_be_left_to_differ = !others.is_empty() && !one_has_it && !all_alike;
+  let outcomes: Vec<Option<Rc<Specifier>>> = others.iter().map(|instance| what_it_will_be(instance)).collect();
+  let one_has_it = outcomes.iter().flatten().any(|outcome| outcome.get_raw() == preferred.get_raw());
+  let all_alike_on_its_version = written_alike(&outcomes).is_some_and(|outcome| outcome.has_same_version_number_as(preferred));
+  let others_would_be_left_to_differ = !others.is_empty() && !one_has_it && !all_alike_on_its_version;
   // One which allows any version without naming one, such as `#semver:*`, is
   // left as it is, and so differs from whatever the rest are rewritten to.
   let one_stays_unnumbered = || {
@@ -448,11 +465,21 @@ fn would_take_the_version_away(preferred: &Rc<Specifier>, dep: &DependencyCore, 
   names_a_version(preferred) && (others_would_be_left_to_differ || (others.is_empty() && one_stays_unnumbered()))
 }
 
+/// The specifier they all have, when every one is known and written alike.
+fn written_alike(outcomes: &[Option<Rc<Specifier>>]) -> Option<&Rc<Specifier>> {
+  let first = outcomes.first()?.as_ref()?;
+  let is_like_it = |outcome: &Option<Rc<Specifier>>| outcome.as_ref().is_some_and(|other| other.get_raw() == first.get_raw());
+  outcomes.iter().all(is_like_it).then_some(first)
+}
+
 /// The specifier `fix` leaves a marked instance with, unless it is in a
 /// conflict which `fix` cannot settle.
 fn what_it_will_be(instance: &Instance) -> Option<Rc<Specifier>> {
-  let is_settled = !matches!(*instance.state.borrow(), InstanceState::Invalid(InvalidInstance::Conflict(_)));
-  instance.expected_specifier.borrow().clone().filter(|_| is_settled)
+  match *instance.state.borrow() {
+    InstanceState::Invalid(InvalidInstance::Conflict(_)) => None,
+    InstanceState::Invalid(InvalidInstance::Unfixable(_)) => Some(Rc::clone(&instance.descriptor.specifier)),
+    _ => instance.expected_specifier.borrow().clone(),
+  }
 }
 
 /// The version group wins over a `*` semver group whose instances alone have
@@ -465,7 +492,11 @@ fn keep_it_in_star_groups(preferred: &Rc<Specifier>, dep: &DependencyCore, arena
     if instance.already_equals(preferred) {
       instance.mark_valid(ValidInstance::IsHighestOrLowestSemverOverSemverRange, preferred);
     } else {
-      instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, preferred);
+      instance.mark_fixable_or(
+        FixableInstance::DiffersToHighestOrLowestSemver,
+        UnfixableInstance::DiffersToHighestOrLowestSemverInConfigDependency,
+        preferred,
+      );
     }
   }
 }
@@ -496,6 +527,7 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
     mark_to_be_moved(
       instance,
       FixableInstance::DiffersToHighestOrLowestSemver,
+      UnfixableInstance::DiffersToHighestOrLowestSemverInConfigDependency,
       preferred_specifier,
       &THE_PREFERRED_VERSION,
     );
@@ -531,7 +563,11 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
   } else {
     debug!("{L5}it is different to the highest semver version");
     debug!("{L6}mark as error");
-    instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, preferred_specifier);
+    instance.mark_fixable_or(
+      FixableInstance::DiffersToHighestOrLowestSemver,
+      UnfixableInstance::DiffersToHighestOrLowestSemverInConfigDependency,
+      preferred_specifier,
+    );
   }
 }
 
@@ -540,9 +576,17 @@ fn match_to_preferred_semver(instance: &Instance, preferred_specifier: &Rc<Speci
 fn mark_range_or_version_mismatch(instance: &Instance, preferred_specifier: &Rc<Specifier>) {
   let with_its_range = its_specifier_with_preferred_range(instance);
   if with_its_range.get_raw() == preferred_specifier.get_raw() {
-    instance.mark_fixable(FixableInstance::SemverRangeMismatch, &with_its_range);
+    instance.mark_fixable_or(
+      FixableInstance::SemverRangeMismatch,
+      UnfixableInstance::SemverRangeMismatchInConfigDependency,
+      &with_its_range,
+    );
   } else {
-    instance.mark_fixable(FixableInstance::DiffersToHighestOrLowestSemver, preferred_specifier);
+    instance.mark_fixable_or(
+      FixableInstance::DiffersToHighestOrLowestSemver,
+      UnfixableInstance::DiffersToHighestOrLowestSemverInConfigDependency,
+      preferred_specifier,
+    );
   }
 }
 

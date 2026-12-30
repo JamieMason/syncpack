@@ -3146,38 +3146,20 @@ mod catalogs_by_owner {
   }
 
   #[tokio::test]
-  async fn a_dependency_is_added_to_a_local_catalog_beside_a_default_catalog_a_config_dependency_owns() {
+  async fn a_config_dependency_catalog_counts_among_those_a_dependency_could_be_added_to() {
     let root =
       "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\ncatalogs:\n  local:\n    lodash: ^4.0.0\n";
-    let policy_config = "catalog:\n  react: ^19.0.0\n";
     let run = fix_with(root, &[], json!({"left-pad": "^1.3.0"}))
-      .with_config_dependency("@acme/policy", policy_config)
+      .with_config_dependency("@acme/policy", "catalog:\n  react: ^19.0.0\n")
       .run_command()
       .await;
-    assert_ok(&run);
-    assert_eq!(
-      written(&run, "pnpm-workspace.yaml").as_deref(),
-      Some(
-        "configDependencies:\n  '@acme/policy': 3.1.0\ninclude:\n  '@acme/policy': [catalog]\ncatalogs:\n  local:\n    lodash: ^4.0.0\n    left-pad: ^1.3.0\n"
-      )
-    );
-    assert_eq!(written_dependency(&run, "left-pad").as_deref(), Some("catalog:local"));
-    assert_second_run_is_clean(
-      &run,
-      &written(&run, "pnpm-workspace.yaml").unwrap(),
-      &[
-        (
-          "node_modules/.pnpm-config/@acme/policy/package.json",
-          r#"{"name":"@acme/policy","pnpm":{"config":"./config.yaml"}}"#,
-        ),
-        (POLICY_CONFIG, policy_config),
-      ],
-    )
-    .await;
+    for file in ["pnpm-workspace.yaml", "packages/pkg-a/package.json", POLICY_CONFIG] {
+      assert_eq!(written(&run, file), None, "{file} is not written");
+    }
   }
 
   #[tokio::test]
-  async fn nothing_is_written_for_dependents_of_a_snap_target_which_uses_a_config_dependency_catalog() {
+  async fn a_follower_of_a_target_which_uses_a_config_dependency_catalog_uses_it_too() {
     let run = TestBuilder::new()
       .with_subcommand("fix")
       .with_pnpm_catalogs(POLICY_ROOT)
@@ -3190,14 +3172,11 @@ mod catalogs_by_owner {
       .run_command()
       .await;
     assert_ok(&run);
-    for file in [
-      "packages/leader/package.json",
-      "packages/follower/package.json",
-      "pnpm-workspace.yaml",
-      POLICY_CONFIG,
-    ] {
+    for file in ["packages/leader/package.json", "pnpm-workspace.yaml", POLICY_CONFIG] {
       assert_eq!(written(&run, file), None, "{file} is not written");
     }
+    let follower = written(&run, "packages/follower/package.json").expect("follower is written");
+    assert!(follower.contains("catalog:shared"), "{follower}");
   }
 
   #[tokio::test]
@@ -3322,7 +3301,7 @@ mod overrides_by_owner {
       .with_config_dependency("@acme/policy", "overrides:\n  react: ^18.0.0\n")
       .run_command()
       .await;
-    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    assert!(run.result.is_err(), "the override breaks the pin and cannot be fixed");
     for file in [POLICY_CONFIG, "pnpm-workspace.yaml"] {
       assert_eq!(written(&run, file), None, "{file} is not written");
     }
@@ -3657,7 +3636,7 @@ mod custom_types_by_owner {
     .with_config_dependency("pol", "allowedDeprecatedVersions:\n  request: '*'\n")
     .run_command()
     .await;
-    assert!(run.result.is_ok(), "{:?}", run.result.as_ref().err());
+    assert!(run.result.is_err(), "the setting differs and cannot be written");
     for file in [POLICY_CONFIG, "pnpm-workspace.yaml"] {
       assert_eq!(written(&run, file), None, "{file} is not written");
     }

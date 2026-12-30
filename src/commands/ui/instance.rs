@@ -3,7 +3,7 @@ use {
     commands::ui,
     context::Context,
     disk::Disk,
-    instance::{Instance, InstanceState, InvalidInstance, Severity, ValidInstance},
+    instance::{Instance, InstanceState, InvalidInstance, Severity, UnfixableInstance, ValidInstance},
     json_pointer,
     logger::{self, info_line},
     source::Source,
@@ -100,11 +100,11 @@ impl<'a> InstanceLine<'a> {
   }
 
   fn of_kind(ctx: &'a Context, instance: &'a Instance, kind: Kind) -> Self {
-    let shows_expected = matches!(kind, Kind::Fixable | Kind::Fixed);
+    let expected = shown_expected(&kind, instance);
     Self {
       kind,
       actual: instance.descriptor.specifier.get_raw(),
-      expected: shows_expected.then(|| instance.expected_specifier.borrow().as_ref().unwrap().get_raw().to_string()),
+      expected,
       name: &instance.descriptor.name,
       key: &instance.descriptor.key,
       internal_name: &instance.descriptor.internal_name,
@@ -148,7 +148,13 @@ impl<'a> InstanceLine<'a> {
     let (icon, specifier) = match self.kind {
       Kind::Ignored => ("-".dimmed().to_string(), self.actual().dimmed().to_string()),
       Kind::Valid => ("-".dimmed().to_string(), self.actual()),
-      Kind::Unfixable => (ui::icon::err(), self.actual().red().to_string()),
+      Kind::Unfixable => match &self.expected {
+        None => (ui::icon::err(), self.actual().red().to_string()),
+        Some(expected) => {
+          let arrow = ui::icon::dim_right_arrow();
+          (ui::icon::err(), format!("{} {arrow} {}", self.actual().red(), expected.dimmed()))
+        }
+      },
       Kind::Suspect => (ui::icon::warn(), self.actual().yellow().to_string()),
       Kind::Fixable => {
         let actual = self.actual().red();
@@ -213,5 +219,25 @@ impl<'a> InstanceLine<'a> {
       }
       None => "".to_string(),
     }
+  }
+}
+
+/// What a line says the instance should have: what `fix` writes, or what has
+/// to be changed in a config dependency, which `fix` cannot write.
+fn shown_expected(kind: &Kind, instance: &Instance) -> Option<String> {
+  let state = instance.state.borrow();
+  let expected = || instance.expected_specifier.borrow().as_ref().unwrap().get_raw().to_string();
+  match (kind, &*state) {
+    (Kind::Fixable | Kind::Fixed, _) => Some(expected()),
+    (_, InstanceState::Invalid(InvalidInstance::Unfixable(UnfixableInstance::MissingFromConfigDependencyCatalog { owner, needs }))) => {
+      Some(format!("{} ({owner} needs {})", expected(), needs.get_raw()))
+    }
+    (_, InstanceState::Invalid(InvalidInstance::Unfixable(UnfixableInstance::MissingFromCatalogInConfigDependency { needs }))) => {
+      Some(format!("{} (catalog needs {})", expected(), needs.get_raw()))
+    }
+    _ if state.is_blocked_by_config_dependency() => {
+      Some(expected()).filter(|expected| !expected.is_empty() && expected != instance.descriptor.specifier.get_raw())
+    }
+    _ => None,
   }
 }

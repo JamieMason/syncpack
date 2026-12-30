@@ -127,6 +127,10 @@ pub(crate) fn indent(level: usize) -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "version_group/config_dependency_test.rs"]
+mod config_dependency_test;
+
+#[cfg(test)]
 #[path = "version_group/dependencies_by_position_test.rs"]
 mod dependencies_by_position_test;
 

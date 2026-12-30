@@ -11,10 +11,9 @@
 use {
   super::{SourceIdx, Sources},
   crate::{
-    catalog_strategy::CatalogStrategy,
     dependency::{DependencyType, Strategy},
     disk::{Disk, PnpmFileId, PnpmWorkspace, YarnFlavour, package_map_pointer, reads_in_root_terms, yarn_catalogs_view},
-    instance::{Exemption, InstanceDescriptor, Name},
+    instance::{InstanceDescriptor, Name, OverrideExemption},
     npm_override_key::{NpmOverride, visit_overrides},
     parallel::{chunk_size, par_map},
     pnpm_override_key::{OverrideKey, parse_override_key},
@@ -40,9 +39,6 @@ pub struct InstancesRead {
   pub names: Vec<Name>,
   /// For each of `descriptors`, where its name is in `names`
   pub name_positions: Vec<usize>,
-  /// Positions in `descriptors` of the instances which use, with `catalog:`,
-  /// a catalog a pnpm config dependency owns
-  pub config_dependency_catalog_users: HashSet<usize>,
 }
 
 impl Sources {
@@ -65,11 +61,8 @@ impl Sources {
     let reads = self.dependency_reads(disk, &dep_types, &yaml_json);
     let found = find_on_threads(&reads, disk.yarn_flavour);
     let mut read = share_names_and_specifiers(&found, &dep_types, &self.local_package_names());
-    self.mark_those_read_in_root_terms(disk, &mut read.descriptors);
-    InstancesRead {
-      config_dependency_catalog_users: config_dependency_catalog_users(disk, &read.descriptors),
-      ..read
-    }
+    self.mark_where_they_were_read(disk, &mut read.descriptors);
+    read
   }
 
   /// The descriptors of `read_instances` alone.
@@ -195,13 +188,17 @@ impl Sources {
     })
   }
 
-  /// Flag each of `descriptors` whose paths were read from the workspace root
-  fn mark_those_read_in_root_terms(&self, disk: &Disk, descriptors: &mut [InstanceDescriptor]) {
+  /// Flag each of `descriptors` whose paths were read from the workspace root,
+  /// or which syncpack cannot write
+  fn mark_where_they_were_read(&self, disk: &Disk, descriptors: &mut [InstanceDescriptor]) {
     if let Some(workspace) = &disk.pnpm_workspace {
       for descriptor in descriptors.iter_mut() {
         let section = descriptor.dependency_type.section();
         match &self.all[descriptor.source_idx.0] {
-          Source::PnpmYaml { .. } => descriptor.in_root_terms = reads_in_root_terms(&section),
+          Source::PnpmYaml { file, .. } => {
+            descriptor.in_root_terms = reads_in_root_terms(&section);
+            descriptor.is_in_config_dependency = file.is_config_dependency();
+          }
           Source::Package { file_idx, .. } => {
             descriptor.from_root = disk.package_json_files[*file_idx]
               .filepath
@@ -223,28 +220,6 @@ impl Sources {
       .position(|source| matches!(source, Source::PnpmYaml { file: id, .. } if *id == file))
       .map(|offset| first + offset)
   }
-}
-
-/// Positions of the `descriptors` which use a catalog a config dependency
-/// owns, which syncpack does not read
-fn config_dependency_catalog_users(disk: &Disk, descriptors: &[InstanceDescriptor]) -> HashSet<usize> {
-  let Some(workspace) = disk
-    .pnpm_workspace
-    .as_ref()
-    .filter(|workspace| workspace.has_config_dependency_catalogs())
-  else {
-    return HashSet::new();
-  };
-  let catalog_strategy = CatalogStrategy::of(disk);
-  descriptors
-    .iter()
-    .enumerate()
-    .filter(|(_, descriptor)| match &*descriptor.specifier {
-      Specifier::Catalog(catalog) => workspace.owns_catalog_via_config_dependency(&catalog_strategy.resolve(catalog.name.as_deref())),
-      _ => false,
-    })
-    .map(|(position, _)| position)
-    .collect()
 }
 
 /// The pnpm file a dependency type is read from: the file which owns the
@@ -325,7 +300,7 @@ struct FoundDependency<'a> {
   key: Option<Cow<'a, str>>,
   /// `None` when the key is a property of the dependency type's path
   write_pointer: Option<String>,
-  exemption: Option<Exemption>,
+  override_exemption: Option<OverrideExemption>,
   specifier: u32,
   read: u32,
 }
@@ -335,7 +310,7 @@ struct DependencyKey<'a> {
   key: Cow<'a, str>,
   name: &'a str,
   write_pointer: Option<String>,
-  exemption: Option<Exemption>,
+  override_exemption: Option<OverrideExemption>,
 }
 
 impl<'a> DependencyKey<'a> {
@@ -345,7 +320,7 @@ impl<'a> DependencyKey<'a> {
       key: Cow::Borrowed(name),
       name,
       write_pointer: None,
-      exemption: None,
+      override_exemption: None,
     }
   }
 
@@ -370,7 +345,7 @@ impl<'a> DependencyKey<'a> {
         key: Cow::Borrowed(key),
         name: parsed.target.name,
         write_pointer: None,
-        exemption: parsed.is_scoped().then_some(Exemption::Scoped),
+        override_exemption: parsed.is_scoped().then_some(OverrideExemption::Scoped),
       }
     }
   }
@@ -398,7 +373,7 @@ impl<'a> DependencyKey<'a> {
         key: Cow::Borrowed(key),
         name: parsed.name,
         write_pointer: None,
-        exemption: parsed.is_scoped.then_some(Exemption::Scoped),
+        override_exemption: parsed.is_scoped.then_some(OverrideExemption::Scoped),
       },
       None => {
         debug!("yarn resolution '{key}' is not read by {flavour:?} yarn, keeping the key as its name");
@@ -413,7 +388,7 @@ impl<'a> DependencyKey<'a> {
       key: npm_override.key,
       name: npm_override.name,
       write_pointer: npm_override.write_pointer,
-      exemption: npm_override.is_scoped.then_some(Exemption::Scoped),
+      override_exemption: npm_override.is_scoped.then_some(OverrideExemption::Scoped),
     }
   }
 
@@ -421,7 +396,7 @@ impl<'a> DependencyKey<'a> {
   /// version. A scoped key stays scoped whatever its value.
   fn with_override_value(self, raw_specifier: &str, key_rules: KeyRules) -> Self {
     Self {
-      exemption: self.exemption.or_else(|| key_rules.exemption_of_value(raw_specifier)),
+      override_exemption: self.override_exemption.or_else(|| key_rules.exemption_of_value(raw_specifier)),
       ..self
     }
   }
@@ -463,12 +438,12 @@ impl KeyRules {
   }
 
   /// The exemption of an override whose value is an instruction rather than a version.
-  fn exemption_of_value(self, raw: &str) -> Option<Exemption> {
+  fn exemption_of_value(self, raw: &str) -> Option<OverrideExemption> {
     let is_pnpm = matches!(self, Self::PnpmOverride);
     let is_root_reference = raw.len() > 1 && raw.starts_with('$') && !raw.contains(char::is_whitespace);
     match raw {
-      "-" if is_pnpm => Some(Exemption::Removal),
-      _ if (is_pnpm || matches!(self, Self::NpmOverride)) && is_root_reference => Some(Exemption::RootReference),
+      "-" if is_pnpm => Some(OverrideExemption::Removal),
+      _ if (is_pnpm || matches!(self, Self::NpmOverride)) && is_root_reference => Some(OverrideExemption::RootReference),
       _ => None,
     }
   }
@@ -496,7 +471,7 @@ fn find_on_threads<'a>(reads: &'a [DependencyRead<'a>], yarn_flavour: Option<Yar
           name: number_of(&mut name_numbers, &mut found.names, dependency.name),
           key: (dependency.key != dependency.name).then_some(dependency.key),
           write_pointer: dependency.write_pointer,
-          exemption: dependency.exemption,
+          override_exemption: dependency.override_exemption,
           specifier: number_of(&mut specifier_numbers, &mut found.specifiers, raw_specifier),
           read: read_idx as u32,
         });
@@ -534,7 +509,6 @@ fn share_names_and_specifiers(
     descriptors: Vec::with_capacity(total),
     names: vec![],
     name_positions: Vec::with_capacity(total),
-    config_dependency_catalog_users: HashSet::new(),
   };
   let mut name_is_local: Vec<bool> = vec![];
   let mut position_of_name: HashMap<&str, usize> = HashMap::new();
@@ -570,7 +544,7 @@ fn share_names_and_specifiers(
         dependency_type: Rc::clone(&dep_types[read.dep_type_idx]),
         internal_name: name.clone(),
         is_local_dependency: name_is_local[name_position],
-        exemption: dependency.exemption,
+        override_exemption: dependency.override_exemption,
         key: dependency.key.as_deref().map_or_else(|| name.clone(), Name::from),
         write_pointer: dependency.write_pointer.as_deref().map(Name::from),
         name: name.clone(),
@@ -578,6 +552,7 @@ fn share_names_and_specifiers(
         specifier: Rc::clone(&specifiers[specifier_positions[dependency.specifier as usize]]),
         in_root_terms: false,
         from_root: None,
+        is_in_config_dependency: false,
       });
       out.name_positions.push(name_position);
     }

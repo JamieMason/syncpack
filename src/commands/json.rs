@@ -3,7 +3,7 @@ use {
     context::Context,
     dependency::Strategy,
     errors::SyncpackError,
-    instance::{Instance, Severity},
+    instance::{Instance, InstanceState, InvalidInstance, Severity, UnfixableInstance},
     json_pointer,
     source::Source,
     version_group::InstanceAction,
@@ -38,6 +38,10 @@ pub struct JsonInstance<'a> {
   severity: Severity,
   actual: JsonSpecifier<'a>,
   expected: Option<JsonSpecifier<'static>>,
+  /// What a config dependency's catalog needs to define before this instance
+  /// can use it
+  #[serde(skip_serializing_if = "Option::is_none")]
+  catalog_needs: Option<JsonSpecifier<'static>>,
 }
 
 #[derive(Serialize)]
@@ -71,7 +75,21 @@ impl<'a> JsonInstance<'a> {
         raw: Cow::Owned(expected.get_raw().to_string()),
         r#type: expected.get_config_identifier(),
       }),
+      catalog_needs: catalog_needs(instance),
     }
+  }
+}
+
+fn catalog_needs(instance: &Instance) -> Option<JsonSpecifier<'static>> {
+  match &*instance.state.borrow() {
+    InstanceState::Invalid(InvalidInstance::Unfixable(
+      UnfixableInstance::MissingFromConfigDependencyCatalog { needs, .. }
+      | UnfixableInstance::MissingFromCatalogInConfigDependency { needs },
+    )) => Some(JsonSpecifier {
+      raw: Cow::Owned(needs.get_raw().to_string()),
+      r#type: needs.get_config_identifier(),
+    }),
+    _ => None,
   }
 }
 

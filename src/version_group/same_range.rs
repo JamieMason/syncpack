@@ -29,9 +29,13 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context) {
       }
       debug!("{L3}its specifier satisfies all other instances in the group");
       match with_the_range_asked_of(instance) {
-        Some(corrected) if followers.contains(&&instance.id) => {
+        Some(corrected) if can_take(instance, &corrected, &peers, &followers) => {
           debug!("{L4}its specifier mismatches its semver group");
-          instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
+          instance.mark_fixable_or(
+            FixableInstance::SemverRangeMismatch,
+            UnfixableInstance::SemverRangeMismatchInConfigDependency,
+            &corrected,
+          );
         }
         Some(_) => {
           debug!("{L4}following its semver group would stop it satisfying the others");
@@ -66,14 +70,34 @@ fn with_the_range_asked_of(instance: &Instance) -> Option<Rc<Specifier>> {
   mismatches.then(|| instance.get_specifier_with_preferred_semver_range()).flatten()
 }
 
+/// Would the group still be satisfied with `instance` written as `corrected`?
+/// One which cannot be written follows nothing, but is told apart from one
+/// whose range would be wrong for the others.
+fn can_take(instance: &Instance, corrected: &Rc<Specifier>, peers: &[&Instance], followers: &[&String]) -> bool {
+  if instance.can_be_written() {
+    return followers.contains(&&instance.id);
+  }
+  let others_afterwards: Vec<Rc<Specifier>> = peers
+    .iter()
+    .filter(|other| other.id != instance.id)
+    .map(|other| {
+      with_the_range_asked_of(other)
+        .filter(|_| followers.contains(&&other.id))
+        .unwrap_or_else(|| Rc::clone(&other.descriptor.specifier))
+    })
+    .collect();
+  corrected.satisfies_all(&others_afterwards)
+}
+
 /// The ids of the instances which can all take the range their semver groups
 /// ask for, and leave every specifier in the group satisfying every other.
 /// Which they are does not depend on the order they are read in.
 fn able_to_follow_their_semver_group<'a>(peers: &[&'a Instance], written: &[Rc<Specifier>]) -> Vec<&'a String> {
-  // An instance which does not satisfy the rest is left as it is.
+  // An instance which does not satisfy the rest, or which cannot be written,
+  // is left as it is.
   let asked: Vec<Option<Rc<Specifier>>> = peers
     .iter()
-    .map(|instance| with_the_range_asked_of(instance).filter(|_| instance.already_satisfies_all(written)))
+    .map(|instance| with_the_range_asked_of(instance).filter(|_| instance.can_be_written() && instance.already_satisfies_all(written)))
     .collect();
   let mut following: Vec<bool> = asked.iter().map(Option::is_some).collect();
   loop {

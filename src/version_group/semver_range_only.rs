@@ -6,7 +6,7 @@ use {
   },
   crate::{
     context::Context,
-    instance::{FixableInstance, Instance, ValidInstance},
+    instance::{FixableInstance, Instance, UnfixableInstance, ValidInstance},
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
     specifier::Specifier,
@@ -37,9 +37,6 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
 
 fn visit_instance(instance: &Instance, ctx: &Context, is_updating: bool, sorted_desc: Option<&[Rc<Specifier>]>) {
   debug!("{L2}visit instance '{}' ({:?})", instance.id, instance.descriptor.specifier);
-  if instance.is_left_out_of_every_check() {
-    return instance.mark_left_out();
-  }
   let can_update = is_updating
     && !instance.is_local_instance
     && !instance.is_alias_of_another_package()
@@ -77,7 +74,11 @@ fn marked_by_update_policy(instance: &Instance, ctx: &Context, sorted_desc: Opti
     return false;
   };
   debug!("{L4}with semver group applied update becomes {offered:?}");
-  instance.mark_fixable(FixableInstance::DiffersToNpmRegistry, &offered);
+  instance.mark_fixable_or(
+    FixableInstance::DiffersToNpmRegistry,
+    UnfixableInstance::DiffersToNpmRegistryInConfigDependency,
+    &offered,
+  );
   true
 }
 
@@ -90,7 +91,11 @@ fn marked_with_preferred_range(instance: &Instance) -> bool {
     && let Some(corrected) = instance.get_specifier_with_preferred_semver_range()
   {
     debug!("{L3}semver group prefers a different range; mark as SemverRangeMismatch ({corrected:?})");
-    instance.mark_fixable(FixableInstance::SemverRangeMismatch, &corrected);
+    instance.mark_fixable_or(
+      FixableInstance::SemverRangeMismatch,
+      UnfixableInstance::SemverRangeMismatchInConfigDependency,
+      &corrected,
+    );
     return true;
   }
   false
