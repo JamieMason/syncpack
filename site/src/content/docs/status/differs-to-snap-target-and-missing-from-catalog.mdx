@@ -1,0 +1,20 @@
+---
+title: DiffersToSnapTargetAndMissingFromCatalog
+status: unfixable
+description: Snap target uses a catalog which lacks the dependency
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Snapped To](VERSION_GROUP_SNAPPED_TO) version group
+- ✓ The target uses a `catalog:` specifier
+- ✘ The catalog it names does not define the dependency, and no other version group adds it
+- ? Writing `catalog:` would leave it naming nothing, and the install would fail
+
+Define the dependency in that catalog.
+
+## Severity
+
+<SeverityUnfixable />

@@ -1842,3 +1842,62 @@ async fn a_bun_link_is_a_name_and_not_a_path() {
   let expected = follower.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
   assert_eq!(expected.as_deref(), Some("link:foo"));
 }
+
+/// The target refers to a catalog, so a follower can only do the same where
+/// that catalog defines the dependency.
+mod a_target_which_uses_a_catalog_lacking_the_dependency {
+  use {
+    crate::test::builder::{FixCycle, TestBuilder},
+    serde_json::{Value, json},
+  };
+
+  /// `follower` uses `react` as given and snaps to `leader`, which writes
+  /// `catalog:`. The catalog lacks `react`.
+  async fn cycle(follower: &str, others: Vec<Value>) -> FixCycle {
+    let workspace = "packages:\n  - packages/*\ncatalog:\n  vue: 3.0.0\n";
+    let packages: Vec<Value> = [("follower", follower), ("leader", "catalog:"), ("other", "17.0.0")]
+      .iter()
+      .map(|(name, react)| json!({"name": name, "version": "0.0.0", "dependencies": {"react": react}}))
+      .collect();
+    let mut version_groups = others;
+    version_groups.push(json!({"dependencies": ["react"], "packages": ["follower", "leader"], "snapTo": ["leader"]}));
+    version_groups.push(json!({"dependencies": ["react"], "packages": ["other"], "isIgnored": true}));
+    let cycle = TestBuilder::run_fix_cycle(|| {
+      TestBuilder::new()
+        .with_pnpm_catalogs(workspace)
+        .with_packages(packages.clone())
+        .with_version_groups(version_groups.clone())
+    })
+    .await;
+    assert!(!cycle.second_fix_wrote, "a second fix wrote");
+    cycle
+  }
+
+  /// `state raw` of the follower's `react`.
+  fn follower(instances: &[crate::instance::Instance]) -> String {
+    let id = "react in /dependencies of follower";
+    let instance = instances.iter().find(|instance| instance.id == id).expect("follower uses react");
+    format!("{} {}", instance.state.borrow().get_name(), instance.descriptor.specifier.get_raw())
+  }
+
+  #[tokio::test]
+  async fn a_follower_with_a_version_is_not_given_the_reference() {
+    let cycle = cycle("18.0.0", vec![]).await;
+    assert_eq!(follower(&cycle.before.instances), "DiffersToSnapTargetAndMissingFromCatalog 18.0.0");
+    assert_eq!(follower(&cycle.after.instances), "DiffersToSnapTargetAndMissingFromCatalog 18.0.0");
+  }
+
+  #[tokio::test]
+  async fn a_follower_which_writes_it_already_is_missing_its_definition() {
+    let cycle = cycle("catalog:", vec![]).await;
+    assert_eq!(follower(&cycle.before.instances), "DependsOnMissingCatalogDefinition catalog:");
+  }
+
+  #[tokio::test]
+  async fn a_follower_takes_the_reference_once_another_group_gets_it_added() {
+    let catalog = json!({"dependencies": ["react"], "packages": ["other"], "policy": "catalog"});
+    let cycle = cycle("18.0.0", vec![catalog]).await;
+    assert_eq!(follower(&cycle.before.instances), "DiffersToSnapTarget 18.0.0");
+    assert_eq!(follower(&cycle.after.instances), "IsIdenticalToSnapTarget catalog:");
+  }
+}

@@ -408,6 +408,7 @@ export type StatusCode =
   | 'IsBannedCatalogDefinitionInUse'
   | 'DiffersToPinInConfigDependency'
   | 'DiffersToPinAndMissingFromCatalog'
+  | 'DiffersToSnapTargetAndMissingFromCatalog'
   | 'DiffersToSnapTargetInConfigDependency'
   | 'SemverRangeMismatchInConfigDependency'
   | 'BreaksSameMinorInConfigDependency'

@@ -2,7 +2,7 @@ use {
   super::{
     Dependencies, DependencyCore, L1, L2, L5, L6, L7, Rule,
     alias_package_mismatch::package_it_installs,
-    catalog::mark_catalog_definition,
+    catalog::{mark_catalog_definition, referenced_catalog},
     local_package,
     preferred_range::{
       Wanted, allows_any_version_of_another_package, follows_any_version, its_own_specifier, mark_by_preferred_range, mark_to_be_moved,
@@ -10,6 +10,7 @@ use {
     },
   },
   crate::{
+    catalog_name::CatalogName,
     context::Context,
     instance::{
       FixableInstance, Instance, InstanceIdx, InstanceState, InvalidInstance, SemverGroupAndVersionConflict, SuspectInstance,
@@ -237,7 +238,7 @@ fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], ctx: &Context)
     match version_to_snap_to(instance, &entries, ctx) {
       Some(snapped_to_specifier) => {
         debug!("{L2}a target version was found ({snapped_to_specifier:?})");
-        visit_instance(instance, &snapped_to_specifier);
+        visit_instance(instance, &snapped_to_specifier, ctx);
       }
       None => {
         debug!("{L5}the target lists different versions which could each be meant");
@@ -247,9 +248,12 @@ fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], ctx: &Context)
   }
 }
 
-fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
+fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>, ctx: &Context) {
   if instance.is_a_definition_which_cannot_take(snapped_to_specifier) {
     return mark_catalog_definition(instance);
+  }
+  if let Some(catalog_name) = undefined_catalog_of(snapped_to_specifier, instance, ctx) {
+    return target_an_undefined_catalog(instance, snapped_to_specifier, &catalog_name, ctx);
   }
   let is_unversioned_workspace = snapped_to_specifier.is_workspace_protocol() && snapped_to_specifier.get_node_version().is_none();
   if is_unversioned_workspace {
@@ -282,6 +286,31 @@ fn visit_instance(instance: &Instance, snapped_to_specifier: &Rc<Specifier>) {
     mark_by_preferred_range(instance, snapped_to_specifier, &THE_TARGET_VERSION, 8);
   } else {
     match_target_version(instance, snapped_to_specifier);
+  }
+}
+
+/// The catalog `specifier` names, when it lacks the instance's dependency and
+/// `fix` is not going to add it.
+fn undefined_catalog_of(specifier: &Specifier, instance: &Instance, ctx: &Context) -> Option<CatalogName> {
+  let Specifier::Catalog(catalog) = specifier else {
+    return None;
+  };
+  let catalog_name = ctx.catalog_strategy.resolve(catalog.name.as_deref());
+  let name = &instance.descriptor.name;
+  let is_defined = instance.is_catalog_instance()
+    || ctx.catalogs_defining(name).contains(&catalog_name)
+    || ctx.entries_to_add.contains_key(&(catalog_name.clone(), name.clone()));
+  (!is_defined).then_some(catalog_name)
+}
+
+/// Writing the target's `catalog:` would leave it naming nothing.
+fn target_an_undefined_catalog(instance: &Instance, snapped_to_specifier: &Rc<Specifier>, catalog_name: &CatalogName, ctx: &Context) {
+  if referenced_catalog(instance, ctx).as_ref() == Some(catalog_name) {
+    debug!("{L5}it names catalog '{catalog_name}', which lacks it");
+    instance.mark_suspect(SuspectInstance::DependsOnMissingCatalogDefinition);
+  } else {
+    debug!("{L5}the target names catalog '{catalog_name}', which lacks it");
+    instance.mark_unfixable_expecting(UnfixableInstance::DiffersToSnapTargetAndMissingFromCatalog, snapped_to_specifier);
   }
 }
 
