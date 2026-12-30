@@ -1390,12 +1390,12 @@ fn pnpm_fix_pinned_anchored_catalog_entry_and_its_alias_keep_the_anchor() {
     .with_version_group(json!({"dependencies": ["zoo", "other"], "pinVersion": "3.0.0"}))
     .build_and_visit_packages();
   let ctx = run_fix_ok(ctx);
-  assert_eq!(rendered_yaml(&ctx), "catalog:\n  zoo: &v 3.0.0\n  other: 3.0.0\n");
+  assert_eq!(rendered_yaml(&ctx), "catalog:\n  zoo: &v 3.0.0\n  other: *v\n");
 }
 
-/// Keeping the anchor would also change `other`, which syncpack did not mean to change.
+/// Keeping the alias would also change `other`, which syncpack did not mean to change.
 #[test]
-fn pnpm_fix_refuses_to_write_an_anchored_catalog_entry_whose_alias_keeps_its_value() {
+fn pnpm_fix_gives_an_alias_its_own_value_when_only_its_anchored_entry_changes() {
   let ctx = TestBuilder::new()
     .with_pnpm_catalogs("catalog:\n  zoo: &v 1.0.0\n  other: *v\n")
     .with_packages(vec![
@@ -1404,8 +1404,7 @@ fn pnpm_fix_refuses_to_write_an_anchored_catalog_entry_whose_alias_keeps_its_val
     .with_version_group(json!({"dependencies": ["zoo"], "pinVersion": "3.0.0"}))
     .build_and_visit_packages();
   let ctx = run_fix_ok(ctx);
-  let result = crate::disk::render_yaml_bytes(pnpm_yaml(&ctx).expect("yaml loaded"));
-  assert!(matches!(result, Err(crate::disk::DiskIoError::YamlNotReadBack)), "{result:?}");
+  assert_eq!(rendered_yaml(&ctx), "catalog:\n  zoo: &v 3.0.0\n  other: 1.0.0\n");
 }
 
 mod override_directives {

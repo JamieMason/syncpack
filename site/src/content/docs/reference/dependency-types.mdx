@@ -47,6 +47,16 @@ syncpack list --dependency-types 'pnpmCatalog:react18'
 syncpack list --dependency-types yarnCatalog
 ```
 
+## Anchors, Aliases and Merge Keys
+
+syncpack reads YAML aliases (`*name`) in `pnpm-workspace.yaml` and `.yarnrc.yml`, and merge keys (`<<:`) in `pnpm-workspace.yaml`, as your package manager does. Yarn does not support merge keys.
+
+`fix` and `update` keep entries shared while every copy is to have the same value. When your rules need them to differ, each gets its own:
+
+- An alias is replaced by a copy of what it named.
+- An entry which a merge key brings in is written beside the `<<:` line, which overrides it.
+- A `<<:` line is replaced by its entries when one of them must go.
+
 ## Included pnpm Files
 
 pnpm 12.15 and later let `include` in `pnpm-workspace.yaml` delegate settings to other YAML files and to [config dependencies](https://pnpm.io/config-dependencies). syncpack always follows `include`, whatever the pnpm version. It reads each setting from the file which owns it and writes changes back to that file. A setting no file owns belongs to `pnpm-workspace.yaml`. A file delegated `'*'` owns every setting it defines. syncpack never edits `include`.

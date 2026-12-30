@@ -3,7 +3,11 @@
 //! indentation survive.
 
 use {
-  super::{parse_as_pnpm, placeholders::edit_with_placeholders_set_aside},
+  super::{
+    parse_as_pnpm,
+    placeholders::edit_with_placeholders_set_aside,
+    shared::{Sharing, add_entry},
+  },
   crate::disk::{DetectedFormatting, DiskIo, DiskIoError, PendingYamlOp, YamlFile, normalise_newlines, without_byte_order_mark},
   yaml_serde::Value as YamlValue,
 };
@@ -42,19 +46,32 @@ fn apply_patches(file: &YamlFile, body: &str) -> Result<String, DiskIoError> {
 }
 
 fn patch(body: &str, contents: &YamlValue, patches: &[PendingYamlOp]) -> Result<String, DiskIoError> {
-  yamlpath::Document::new(body)
-    .map_err(DiskIoError::YamlPatchParse)
-    .and_then(|document| apply_to_document(contents, patches, document))
+  let document = yamlpath::Document::new(body).map_err(DiskIoError::YamlPatchParse)?;
+  let mut sharing = Sharing::of(&document)?;
+  let document = sharing.give_own_copies(document, contents, patches)?;
+  apply_to_document(contents, patches, &sharing, document)
 }
 
-fn apply_to_document(contents: &YamlValue, patches: &[PendingYamlOp], mut document: yamlpath::Document) -> Result<String, DiskIoError> {
+fn apply_to_document(
+  contents: &YamlValue,
+  patches: &[PendingYamlOp],
+  sharing: &Sharing,
+  mut document: yamlpath::Document,
+) -> Result<String, DiskIoError> {
   for op in patches {
     // yamlpatch cannot add to a document with no node.
     if matches!(op, PendingYamlOp::Add { .. }) && has_no_content(document.source()) {
       return append_fresh(document.source(), contents);
     }
-    document = apply_pending_op(document, op).map_err(DiskIoError::YamlPatchApply)?;
+    if sharing.covers(&document, op) {
+      continue;
+    }
+    document = match op {
+      PendingYamlOp::Add { segments, key, value } if !sharing.is_none() => add_entry(&document, segments, key, value)?,
+      _ => apply_pending_op(document, op).map_err(DiskIoError::YamlPatchApply)?,
+    };
   }
+  let document = sharing.restate_merged(document, contents)?;
   Ok(document.source().to_string())
 }
 
@@ -167,7 +184,7 @@ fn span_to_overwrite(
 }
 
 /// The span from the `{` of a flow mapping feature, keeping any tag or anchor written before it.
-fn flow_mapping_span(document: &yamlpath::Document, feature: &yamlpath::Feature) -> Option<std::ops::Range<usize>> {
+pub(super) fn flow_mapping_span(document: &yamlpath::Document, feature: &yamlpath::Feature) -> Option<std::ops::Range<usize>> {
   // Read from the source text because yamlpath's `Feature::kind` panics on a tagged node.
   let (start, end) = feature.location.byte_span;
   let text = &document.source()[start..end];
@@ -182,7 +199,7 @@ fn flow_mapping_span(document: &yamlpath::Document, feature: &yamlpath::Feature)
 }
 
 /// The span of the `*alias` token written as the value at `route`, which `query_exact` would follow to its anchor.
-fn alias_span_at(document: &yamlpath::Document, route: &yamlpath::Route<'static>) -> Option<std::ops::Range<usize>> {
+pub(super) fn alias_span_at(document: &yamlpath::Document, route: &yamlpath::Route<'static>) -> Option<std::ops::Range<usize>> {
   document.query_key_only(route).ok().and_then(|key| {
     let source = document.source();
     source[key.location.byte_span.1..]
@@ -201,7 +218,7 @@ fn alias_span_at(document: &yamlpath::Document, route: &yamlpath::Route<'static>
 }
 
 /// Build the route to `segments` as the keys are written in `document`.
-fn route_in(document: &yamlpath::Document, segments: &[String]) -> yamlpath::Route<'static> {
+pub(super) fn route_in(document: &yamlpath::Document, segments: &[String]) -> yamlpath::Route<'static> {
   segments.iter().fold(yamlpath::Route::default(), |route, segment| {
     // yamlpath compares a quoted key by the raw text between its quotes, escapes included.
     let written = [

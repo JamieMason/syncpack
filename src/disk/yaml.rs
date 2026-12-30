@@ -16,7 +16,12 @@ use {
 mod edit;
 mod map_section;
 mod placeholders;
+mod shared;
 mod write;
+
+#[cfg(test)]
+#[path = "yaml/shared_test.rs"]
+mod shared_test;
 
 pub use {edit::*, map_section::*, write::*};
 
@@ -117,8 +122,32 @@ fn loaded_yaml_file(raw: String, filepath: PathBuf, contents: YamlValue, placeho
 }
 
 /// Parse yaml text as syncpack reads it, ignoring a leading byte order mark.
+/// Merge keys are applied, as the package managers apply them.
 pub(in crate::disk) fn parse_contents(raw: &str) -> Result<YamlValue, yaml_serde::Error> {
+  parse_as_written(raw).map(with_merge_keys_applied)
+}
+
+/// Parse yaml text with its merge keys left as entries.
+fn parse_as_written(raw: &str) -> Result<YamlValue, yaml_serde::Error> {
   yaml_serde::from_str::<YamlValue>(without_byte_order_mark(raw).1)
+}
+
+/// A merge key which does not refer to a mapping is left as it is written, for
+/// whoever reads the settings to report.
+fn with_merge_keys_applied(written: YamlValue) -> YamlValue {
+  let mut merged = written.clone();
+  // One pass leaves the merge key of a merged mapping behind, so a chain of
+  // them takes a pass for each link.
+  loop {
+    let before = merged.clone();
+    if let Err(error) = merged.apply_merge() {
+      log::debug!("merge keys were not applied: {error}");
+      return written;
+    }
+    if merged == before {
+      return merged;
+    }
+  }
 }
 
 /// Parse yaml text as pnpm reads it, and say whether its placeholders had to
@@ -126,7 +155,7 @@ pub(in crate::disk) fn parse_contents(raw: &str) -> Result<YamlValue, yaml_serde
 fn parse_as_pnpm(raw: &str) -> Result<(YamlValue, bool), yaml_serde::Error> {
   parse_contents(raw).map(|contents| (contents, false)).or_else(|error| {
     parse_with_placeholders_set_aside(without_byte_order_mark(raw).1)
-      .map(|contents| (contents, true))
+      .map(|contents| (with_merge_keys_applied(contents), true))
       .ok_or(error)
   })
 }
