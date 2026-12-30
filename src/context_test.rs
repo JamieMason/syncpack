@@ -365,7 +365,8 @@ fn after_a_dependency_group_match_other_groups_match_its_label_and_not_the_raw_k
     "version": "0.0.0",
     "dependencies": { "bar": "1.0.0" }
   })]);
-  let groups = Groups::from_config(&mut config, &sources).unwrap();
+  let known = config.rcfile.all_dependency_types.clone();
+  let groups = Groups::from_config(&mut config, &sources, &known).unwrap();
   let mut read = sources.read_instances(&disk, &config.rcfile.all_dependency_types);
   // No source spells a key differently from its name yet
   let bar = read.descriptors.iter().position(|descriptor| descriptor.name == "bar").unwrap();
@@ -796,4 +797,62 @@ async fn a_custom_type_does_not_read_what_a_built_in_type_reads() {
 async fn one_fix_settles_an_entry_which_a_custom_type_also_names() {
   let [_, after] = crate::test::after_fix::before_and_after_fix(overrides_read_twice).await;
   assert_eq!(after, ["root 2.0.0 IsIdenticalToPin 2.0.0"]);
+}
+
+/// A config may name a catalog the project does not have, as after `fix`
+/// removes the last entry of a banned one.
+mod dependency_types_of_absent_catalogs {
+  use super::*;
+
+  async fn named(dependency_type: &str) -> Result<Vec<String>, String> {
+    TestBuilder::new()
+      .with_pnpm_catalogs("packages:\n  - packages/*\n")
+      .with_packages(vec![json!({"name": "a", "version": "0.0.0"})])
+      .with_version_group(json!({"dependencies": ["react"], "dependencyTypes": [dependency_type], "isBanned": true}))
+      .try_run_with_updates()
+      .await
+      .map(|(ctx, _)| ctx.absent_catalogs.iter().map(|absent| absent.name.clone()).collect())
+      .map_err(|error| format!("{error:?}"))
+  }
+
+  #[tokio::test]
+  async fn the_default_one_is_accepted() {
+    assert_eq!(named("pnpmCatalog").await, Ok(vec![]));
+    assert_eq!(named("!pnpmCatalog").await, Ok(vec![]));
+  }
+
+  #[tokio::test]
+  async fn a_named_one_is_accepted_and_reported() {
+    assert_eq!(named("pnpmCatalog:react18").await, Ok(vec!["pnpmCatalog:react18".to_string()]));
+    assert_eq!(named("!pnpmCatalog:react18").await, Ok(vec!["pnpmCatalog:react18".to_string()]));
+  }
+
+  #[tokio::test]
+  async fn a_name_which_is_no_catalog_of_this_package_manager_is_rejected() {
+    for name in ["pnpmCatlog", "pnpmCatalog:default", "bunCatalog", "nonsense"] {
+      assert!(
+        named(name).await.is_err_and(|error| error.contains("InvalidDependencyType")),
+        "{name}"
+      );
+    }
+  }
+
+  #[tokio::test]
+  async fn the_project_still_loads_after_fix_removes_the_last_entry() {
+    for (yaml, dependency_type) in [
+      ("catalog:\n  react: 18.2.0\n", "pnpmCatalog"),
+      ("catalogs:\n  react18:\n    react: 18.2.0\n", "pnpmCatalog:react18"),
+    ] {
+      let new = || {
+        TestBuilder::new()
+          .with_pnpm_catalogs(yaml)
+          .with_packages(vec![json!({"name": "a", "version": "0.0.0"})])
+          .with_version_group(json!({"dependencies": ["react"], "dependencyTypes": [dependency_type], "isBanned": true}))
+      };
+      let mut disk = new().with_subcommand("fix").run_command().await.disk;
+      disk.keep_writes();
+      let run = new().with_subcommand("lint").run_command_on(disk).await;
+      assert!(run.result.is_ok(), "{dependency_type}: {:?}", run.result.as_ref().err());
+    }
+  }
 }

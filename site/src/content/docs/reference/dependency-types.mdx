@@ -31,6 +31,8 @@ The `pnpmCatalog` types are read from the file which owns each catalog, which is
 
 Bun also recognises `workspaces.catalog` and `workspaces.catalogs.<name>`. These names work everywhere a dependency type is accepted.
 
+Your config can name a catalog which the project does not have, such as after `fix` removes the last entry of a banned one. It matches nothing. syncpack prints a warning for a missing named catalog, so a misspelt name still shows. The default catalog, such as `pnpmCatalog`, is accepted silently.
+
 In a Yarn project (detected from `yarn.lock`), syncpack reads the root `.yarnrc.yml` only, not parent or home rc files or `YARN_RC_FILENAME`. Versions are read as written, so `react: 18` is `18`. YAML aliases are resolved, as Yarn resolves them.
 
 In Yarn, `catalog:` means the top-level `catalog` and `catalog:<name>` means `catalogs.<name>`. That includes `catalog:default`, which means `catalogs.default`. In pnpm and Bun, `catalog:` and `catalog:default` both mean the default catalog, whether it is written as `catalog` or `catalogs.default`.

@@ -60,6 +60,26 @@ impl CatalogStrategy {
     .inspect(|_| debug!("Catalog discovery completed in {:?}", start.elapsed()))
   }
 
+  /// The dependency type which the catalog named by `name` would have if the
+  /// project had it, such as `pnpmCatalog:react18`, and whether that catalog
+  /// is a named one. `None` when `name` is no catalog of this package manager.
+  pub fn dep_type_of_absent_catalog(self, name: &str) -> Option<(DependencyType, bool)> {
+    let (prefix, source) = match self {
+      Self::None => return None,
+      Self::Pnpm { .. } => ("pnpmCatalog", SourceKind::PnpmWorkspace),
+      Self::Bun => ("bunCatalog", SourceKind::PackageJson),
+      Self::Yarn { .. } => ("yarnCatalog", SourceKind::YarnRc),
+    };
+    let reference = match name.strip_prefix(prefix)? {
+      "" => None,
+      rest => Some(rest.strip_prefix(':')?),
+    };
+    let catalog_name = self.resolve(reference);
+    // Nothing is read at this path: the catalog is not there.
+    let dependency_type = catalog_dep_type(catalog_name, prefix, source, String::new());
+    (dependency_type.name == name).then_some((dependency_type, reference.is_some()))
+  }
+
   /// The catalog a `catalog:` / `catalog:{name}` reference points at.
   pub fn resolve(self, reference: Option<&str>) -> CatalogName {
     match self {

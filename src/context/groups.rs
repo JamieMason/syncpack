@@ -4,6 +4,7 @@
 use {
   super::{Config, ContextError},
   crate::{
+    dependency::DependencyType,
     errors::{UnsupportedConfigError, UnsupportedConfigErrors},
     group_selector::GroupSelector,
     rcfile::{Rcfile, from_disk::RcfileError, semver_group::SemverGroup, update_group::UpdateGroup, validate_raw_dep_types},
@@ -30,10 +31,10 @@ pub(super) struct Groups {
 
 impl Groups {
   /// Take the groups out of the config file, having checked that they and
-  /// the CLI filters name only dependency types which exist.
-  pub(super) fn from_config(config: &mut Config, sources: &Sources) -> Result<Self, ContextError> {
+  /// the CLI filters name only dependency types which are `known`.
+  pub(super) fn from_config(config: &mut Config, sources: &Sources, known: &[DependencyType]) -> Result<Self, ContextError> {
     // Validate every dep-type-filter selector against the post-discovery list.
-    validate_post_discovery(&config.rcfile).map_err(unsupported)?;
+    validate_post_discovery(&config.rcfile, known).map_err(unsupported)?;
     let dependency = mem::take(&mut config.rcfile.dependency_groups);
     let semver = mem::take(&mut config.rcfile.semver_groups);
     let update = mem::take(&mut config.rcfile.update_groups);
@@ -42,9 +43,7 @@ impl Groups {
     let version = config.rcfile.get_version_groups(sources).map_err(unsupported)?;
     if let Some(ref filters) = config.cli.filters {
       // @TODO: Return every error
-      filters
-        .validate_dependency_types(&config.rcfile.all_dependency_types)
-        .map_err(unsupported)?;
+      filters.validate_dependency_types(known).map_err(unsupported)?;
     }
     Ok(Self {
       dependency,
@@ -58,18 +57,18 @@ impl Groups {
 /// Validate every dep-type-filter selector (`dependency_groups`,
 /// `semver_groups`, raw `version_groups`) against the post-discovery list of
 /// dependency types.
-pub(super) fn validate_post_discovery(rcfile: &Rcfile) -> Result<(), UnsupportedConfigError> {
+pub(super) fn validate_post_discovery(rcfile: &Rcfile, known: &[DependencyType]) -> Result<(), UnsupportedConfigError> {
   for selector in &rcfile.dependency_groups {
-    selector.validate_dependency_types(&rcfile.all_dependency_types)?;
+    selector.validate_dependency_types(known)?;
   }
   for group in &rcfile.semver_groups {
-    group.selector.validate_dependency_types(&rcfile.all_dependency_types)?;
+    group.selector.validate_dependency_types(known)?;
   }
   for group in &rcfile.update_groups {
-    group.selector.validate_dependency_types(&rcfile.all_dependency_types)?;
+    group.selector.validate_dependency_types(known)?;
   }
   for group in &rcfile.version_groups {
-    validate_raw_dep_types(&group.dependency_types, &rcfile.all_dependency_types)?;
+    validate_raw_dep_types(&group.dependency_types, known)?;
   }
   Ok(())
 }

@@ -4,7 +4,7 @@ use {
     cli::{Cli, Inspection, Subcommand},
     commands::{deprecated, fix, format, json, lint, list, reporter, update},
     config_warning::ConfigWarning,
-    context::{Config, Context},
+    context::{AbsentCatalog, Config, Context},
     disk::{Disk, DiskIo, PackageManager},
     env::Env,
     errors::SyncpackError,
@@ -57,9 +57,15 @@ fn analyse<D: DiskIo>(cli: Cli, io: &D, env: &Env) -> Result<Context, SyncpackEr
   Context::create(config, disk, sources, dep_types)
     .map(|ctx| {
       let custom_type_warnings = warn_of_shadowed_custom_types(&ctx.shadowed_custom_types, &rcfile_name);
+      let catalog_warnings = warn_of_absent_catalogs(&ctx.absent_catalogs, &rcfile_name);
+      let config_warnings = registry_warnings
+        .into_iter()
+        .chain(custom_type_warnings)
+        .chain(catalog_warnings)
+        .collect();
       Context {
         registry_config,
-        config_warnings: registry_warnings.into_iter().chain(custom_type_warnings).collect(),
+        config_warnings,
         ..ctx
       }
     })
@@ -77,6 +83,18 @@ fn warn_of_shadowed_custom_types<'a>(
       "reads entries which the {} dependency type reads; syncpack ignores the custom type there",
       shadowed.built_in_type
     ),
+  })
+}
+
+fn warn_of_absent_catalogs<'a>(absent: &'a BTreeSet<AbsentCatalog>, rcfile_name: &'a str) -> impl Iterator<Item = ConfigWarning> + 'a {
+  absent.iter().map(|catalog| ConfigWarning {
+    source: if catalog.named_on_cli {
+      "--dependency-types".to_string()
+    } else {
+      rcfile_name.to_string()
+    },
+    key: catalog.name.clone(),
+    message: "is a catalog which this project does not have".to_string(),
   })
 }
 

@@ -29,6 +29,7 @@ use {
   thiserror::Error,
 };
 
+mod absent_catalogs;
 mod assemble;
 #[cfg(test)]
 #[path = "context_test.rs"]
@@ -37,7 +38,9 @@ mod groups;
 mod memberships;
 mod write;
 
+pub use absent_catalogs::AbsentCatalog;
 use {
+  absent_catalogs::AbsentCatalogs,
   assemble::assemble_instances,
   groups::Groups,
   memberships::{GroupMembership, GroupedNames, find_memberships},
@@ -73,6 +76,8 @@ pub struct Context {
   pub config_warnings: Vec<ConfigWarning>,
   /// Custom types which read entries that built-in types read already.
   pub shadowed_custom_types: BTreeSet<ShadowedCustomType>,
+  /// Named catalogs the config names which the project does not have.
+  pub absent_catalogs: BTreeSet<AbsentCatalog>,
   /// Sole owner of every `Source` reference. Pnpm yaml is a unit-variant
   /// slot; the actual file lives on `disk.pnpm_workspace`.
   pub sources: Sources,
@@ -93,7 +98,9 @@ impl Context {
     // resolve here.
     DependencyType::mark_those_which_read_a_catalog(&mut config.rcfile.all_dependency_types, &dep_types);
     config.rcfile.all_dependency_types.extend(dep_types);
-    let mut groups = Groups::from_config(&mut config, &sources)?;
+    let catalog_strategy = CatalogStrategy::of(&disk);
+    let absent_catalogs = AbsentCatalogs::of(&config, catalog_strategy, &config.rcfile.all_dependency_types);
+    let mut groups = Groups::from_config(&mut config, &sources, &absent_catalogs.every_type)?;
 
     let mut read = if config.cli.subcommand.reads_instances() {
       sources.read_instances(&disk, &config.rcfile.all_dependency_types)
@@ -110,7 +117,8 @@ impl Context {
     let (instances, catalogs_by_dependency) = assemble_instances(read, memberships, &labels, &label_positions, &mut groups);
 
     Ok(Self {
-      catalog_strategy: CatalogStrategy::of(&disk),
+      catalog_strategy,
+      absent_catalogs: absent_catalogs.named,
       catalogs_by_dependency,
       config,
       disk,
