@@ -31,7 +31,12 @@ fn visit_every_group(ctx: &Context, registry_updates: &Option<RegistryUpdates>) 
     .version_groups
     .iter()
     .partition(|group| matches!(group.rule(), Rule::SnappedTo { .. }));
-  visit_and_resolve(ctx, &others, registry_updates);
+  // Catalog entries go before the rest, which can be judged by what an entry
+  // in another group will say.
+  let (with_entries, without_entries): (Vec<_>, Vec<_>) =
+    others.into_iter().partition(|group| group.judges_a_catalog_entry(&ctx.instances));
+  visit_and_resolve(ctx, &with_entries, registry_updates);
+  visit_and_resolve(ctx, &without_entries, registry_updates);
   // One of them can snap to an instance of another, or of its own. The first
   // pass settles the targets they judge themselves, and each one after it
   // settles one more link of a chain.

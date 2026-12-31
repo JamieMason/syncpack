@@ -5055,7 +5055,7 @@ mod catalog_protocol_decides {
           "catalog:y",
           "catalog:y",
         ),
-        foo(2, disagree(), "^18.0.0", "^18.0.0"),
+        foo(2, disagree(), "^18.0.0", "^1.0.0"),
       ]);
     }
 
@@ -5094,8 +5094,41 @@ mod catalog_protocol_decides {
         },
         foo(0, InstanceState::valid(IsCatalog), "catalog:", "catalog:"),
         foo(1, InstanceState::valid(IsCatalog), "catalog:default", "catalog:default"),
-        foo(2, disagree(), "^3.0.0", "^3.0.0"),
+        foo(2, disagree(), "^3.0.0", "^2.0.0"),
       ]);
+    }
+
+    /// The catalog entries decide, so theirs is the version expected, the
+    /// highest of them under highestSemver and the lowest under lowestSemver.
+    #[tokio::test]
+    async fn the_expected_version_is_the_preferred_one_among_the_catalogs() {
+      let yaml = "catalogs:\n  x:\n    foo: 2.0.0\n  y:\n    foo: 3.0.0\n";
+      for (group, expected) in [(None, "3.0.0"), (Some(lowest_group()), "2.0.0")] {
+        let ctx = run_pnpm(Some(yaml), &["catalog:x", "catalog:y", "18.0.0"], group).await;
+        assert_eq!(expected_of_disagreeing(&ctx), expected);
+      }
+    }
+
+    /// Another group's pin moves a catalog entry, so what it will say counts.
+    #[tokio::test]
+    async fn the_expected_version_is_the_one_an_entry_will_be_given() {
+      let yaml = "catalogs:\n  x:\n    foo: 2.0.0\n  y:\n    foo: 3.0.0\n";
+      let ctx = TestBuilder::new()
+        .with_pnpm_package_manager()
+        .with_pnpm_catalogs(yaml)
+        .with_packages(packages(&["catalog:x", "catalog:y", "18.0.0"]))
+        .with_version_groups(vec![
+          json!({"dependencies": ["foo"], "dependencyTypes": ["pnpmCatalog:x"], "pinVersion": "4.0.0"}),
+        ])
+        .run()
+        .await;
+      assert_eq!(expected_of_disagreeing(&ctx), "4.0.0");
+    }
+
+    fn expected_of_disagreeing(ctx: &crate::context::Context) -> String {
+      let found = ctx.instances.iter().find(|instance| *instance.state.borrow() == disagree());
+      let expected = found.and_then(|instance| instance.expected_specifier.borrow().clone());
+      expected.expect("an instance which the catalogs disagree on").get_raw().to_string()
     }
   }
 }

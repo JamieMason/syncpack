@@ -15,6 +15,8 @@ import SeverityUnfixable from "@partials/severity/unfixable.mdx";
 
 Each `catalog:` instance is reported as [IsCatalog](STATUS_IS_CATALOG) or [DependsOnMissingCatalogDefinition](STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION) on its own merits. In pnpm and Bun `catalog:` and `catalog:default` are the same catalog; in Yarn they are different catalogs.
 
+The expected version is the highest which those catalogs give the dependency, or the lowest in a Lowest Semver group. It shows which version wins, but `fix` changes nothing, as you must choose the catalog.
+
 ## Severity
 
 <SeverityUnfixable />

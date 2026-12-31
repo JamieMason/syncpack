@@ -76,24 +76,13 @@ fn are_all_alike(specifiers: impl Iterator<Item = Rc<Specifier>>) -> bool {
   written.all(|other| Some(other) == first)
 }
 
-/// What the target is to be snapped to: its specifier, or the one `fix` or
-/// `update` will give it, so that those which snap to it move along with it.
-fn specifier_of_target(target: &Instance) -> Rc<Specifier> {
-  target
-    .expected_specifier
-    .borrow()
-    .as_ref()
-    .filter(|_| target.is_outdated() || target.will_be_fixed())
-    .map_or_else(|| Rc::clone(&target.descriptor.specifier), Rc::clone)
-}
-
 /// The version this instance is judged against, when the entries which could
 /// be meant for it all ask for one. An entry of the target is judged by what it
 /// says now, not by what it will say. A relative path is given as this instance
 /// would write it.
 fn version_to_snap_to(instance: &Instance, entries: &[&Instance], ctx: &Context) -> Option<Rc<Specifier>> {
   let meant = entries_for(instance, entries);
-  if !are_all_alike(meant.iter().map(|entry| specifier_of_target(entry))) {
+  if !are_all_alike(meant.iter().map(|entry| entry.specifier_once_written())) {
     return None;
   }
   let is_one_of_them = meant.iter().any(|entry| std::ptr::eq(*entry, instance));
@@ -102,7 +91,7 @@ fn version_to_snap_to(instance: &Instance, entries: &[&Instance], ctx: &Context)
   } else {
     meant
       .first()
-      .map(|entry| instance.as_written_here(&specifier_of_target(entry), entry, &ctx.sources.all, &ctx.disk))
+      .map(|entry| instance.as_written_here(&entry.specifier_once_written(), entry, &ctx.sources.all, &ctx.disk))
   }
 }
 
@@ -233,7 +222,7 @@ fn visit_snap_target(dep: &DependencyCore, snap_to: &[SourceIdx], ctx: &Context)
     }
     return;
   };
-  dep.set_expected_specifier(&specifier_of_target(first_entry));
+  dep.set_expected_specifier(&first_entry.specifier_once_written());
   for instance in dep.visit_peers(arena, 3) {
     match version_to_snap_to(instance, &entries, ctx) {
       Some(snapped_to_specifier) => {

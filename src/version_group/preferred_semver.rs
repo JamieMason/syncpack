@@ -2,8 +2,8 @@ use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7,
     catalog::{
-      Missing, has_a_version_to_add, mark_reference, mark_to_be_added, missing_from_catalog_by_name, referenced_catalog,
-      referenced_catalogs,
+      Missing, entries_in_catalogs, has_a_version_to_add, mark_reference, mark_to_be_added, missing_from_catalog_by_name,
+      referenced_catalog, referenced_catalogs,
     },
     consumers::{consumer_peers, consumers, is_not_a_catalog_definition},
     local_package, plainest,
@@ -234,7 +234,14 @@ fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: b
               reference,
             );
           }
-          _ => mark_as_the_others_without_a_catalog(instance, &undefined_others_should_be, dep, ctx, prefer_highest),
+          _ => mark_as_the_others_without_a_catalog(
+            instance,
+            &undefined_others_should_be,
+            &referenced_catalogs,
+            dep,
+            ctx,
+            prefer_highest,
+          ),
         }
       }
     }
@@ -245,6 +252,7 @@ fn visit_catalog_protocol(dep: &DependencyCore, ctx: &Context, prefer_highest: b
 fn mark_as_the_others_without_a_catalog(
   instance: &Instance,
   others: &Result<HashMap<Name, Missing>, UnfixableInstance>,
+  referenced_catalogs: &[CatalogName],
   dep: &DependencyCore,
   ctx: &Context,
   prefer_highest: bool,
@@ -255,8 +263,31 @@ fn mark_as_the_others_without_a_catalog(
       mark_to_be_added(instance, fixable, expected, when_added, dep, ctx, prefer_highest);
     }
     Ok(Err(unfixable)) | Err(unfixable) => {
-      instance.mark_unfixable(unfixable.clone());
+      let catalogs_version = matches!(unfixable, UnfixableInstance::DiffersToCatalogAndCatalogsDisagree)
+        .then(|| preferred_version_in_catalogs(referenced_catalogs, dep, &ctx.instances, prefer_highest))
+        .flatten();
+      match catalogs_version {
+        Some(expected) => instance.mark_unfixable_expecting(unfixable.clone(), &expected),
+        None => instance.mark_unfixable(unfixable.clone()),
+      };
     }
+  }
+}
+
+/// The highest, or lowest, version which `catalog_names` give the dependency.
+fn preferred_version_in_catalogs(
+  catalog_names: &[CatalogName],
+  dep: &DependencyCore,
+  arena: &[Instance],
+  prefer_highest: bool,
+) -> Option<Rc<Specifier>> {
+  let versions = entries_in_catalogs(catalog_names, dep, arena)
+    .map(Instance::specifier_once_written)
+    .filter(|specifier| specifier.get_node_version().is_some())
+    .collect::<Vec<_>>();
+  match prefer_highest {
+    true => plainest::highest(versions),
+    false => plainest::lowest(versions),
   }
 }
 

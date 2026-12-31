@@ -207,6 +207,14 @@ impl VersionGroup {
     &self.rule
   }
 
+  pub fn judges_a_catalog_entry(&self, arena: &[Instance]) -> bool {
+    self
+      .dependencies
+      .values()
+      .flat_map(|dep| &dep.instances)
+      .any(|idx| arena[idx.0].is_catalog_instance())
+  }
+
   /// Give a group which has no dependencies yet all of its dependencies at
   /// once, each holding its instances: the result of calling `add_instance`
   /// for every one of those instances in the same order.
