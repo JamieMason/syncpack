@@ -6,6 +6,7 @@ use {
   super::{
     parse_as_pnpm,
     placeholders::edit_with_placeholders_set_aside,
+    plain_keys::edit_with_keys_written_plainly,
     shared::{Sharing, add_entry},
   },
   crate::disk::{DetectedFormatting, DiskIo, DiskIoError, PendingYamlOp, YamlFile, normalise_newlines, without_byte_order_mark},
@@ -46,6 +47,10 @@ fn apply_patches(file: &YamlFile, body: &str) -> Result<String, DiskIoError> {
 }
 
 fn patch(body: &str, contents: &YamlValue, patches: &[PendingYamlOp]) -> Result<String, DiskIoError> {
+  edit_with_keys_written_plainly(body, |body| patch_plain_keys(body, contents, patches))
+}
+
+fn patch_plain_keys(body: &str, contents: &YamlValue, patches: &[PendingYamlOp]) -> Result<String, DiskIoError> {
   let document = yamlpath::Document::new(body).map_err(DiskIoError::YamlPatchParse)?;
   let mut sharing = Sharing::of(&document)?;
   let document = sharing.give_own_copies(document, contents, patches)?;

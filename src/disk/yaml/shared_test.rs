@@ -7,12 +7,12 @@ use {
   std::path::Path,
 };
 
-const HEAD: &str = "packages:\n  - packages/*\n";
+pub(super) const HEAD: &str = "packages:\n  - packages/*\n";
 
 /// `pnpm-workspace.yaml` after `fix` under `version_groups`, without the
 /// `packages` it starts with. `lint` must then pass, unless `fix` wrote
 /// nothing because it failed.
-async fn fixed(yaml: &str, version_groups: Vec<Value>) -> String {
+pub(super) async fn fixed(yaml: &str, version_groups: Vec<Value>) -> String {
   let new = || {
     version_groups.iter().fold(
       TestBuilder::new()
@@ -43,7 +43,7 @@ fn pin_only(dependency_type: &str) -> Vec<Value> {
   ]
 }
 
-fn pin_all() -> Vec<Value> {
+pub(super) fn pin_all() -> Vec<Value> {
   vec![json!({"dependencies": ["react"], "pinVersion": "18.2.0"})]
 }
 

@@ -16,9 +16,13 @@ use {
 mod edit;
 mod map_section;
 mod placeholders;
+mod plain_keys;
 mod shared;
 mod write;
 
+#[cfg(test)]
+#[path = "yaml/plain_keys_test.rs"]
+mod plain_keys_test;
 #[cfg(test)]
 #[path = "yaml/shared_test.rs"]
 mod shared_test;
