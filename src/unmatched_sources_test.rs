@@ -1,7 +1,7 @@
 use {
   super::{Unmatched, check_sources},
   crate::test::mock_disk::MockDiskIo,
-  std::path::PathBuf,
+  std::path::{Path, PathBuf},
 };
 
 /// Relative to the mock's root, which has a drive on Windows
@@ -53,9 +53,11 @@ fn reports_when_no_pattern_matches() {
 
 #[test]
 fn reports_folders_without_a_package_json() {
+  // The folder is named with the platform's separator
+  let notes = Path::new("packages").join("notes");
   assert_eq!(
     check(&["./packages/*", "!packages/skipped"]),
-    some(&["No package.json in 'packages/notes'"])
+    some(&[&format!("No package.json in '{}'", notes.display())])
   );
 }
 
