@@ -1760,7 +1760,7 @@ mod walk {
   use {
     crate::disk::{
       DiskIo, LiveDiskIo, PackageJsonRead, read_package_jsons,
-      walk::{WalkedEntry, sort_into_walk_order, walk_builder, walk_in_parallel, walk_sequentially},
+      walk::{sort_into_walk_order, walk_builder, walk_in_parallel, walk_sequentially},
       walk_scope::WalkScope,
     },
     std::{
@@ -1785,16 +1785,6 @@ mod walk {
     (builder(root, patterns).0, Arc::new(WalkScope::everything(root, &owned)))
   }
 
-  fn seen(root: &Path, entries: &[(&str, bool)]) -> Vec<WalkedEntry> {
-    entries
-      .iter()
-      .map(|(path, is_json_file)| WalkedEntry {
-        path: root.join(path),
-        is_json_file: *is_json_file,
-      })
-      .collect()
-  }
-
   #[test]
   fn parallel_walk_yields_the_same_paths_in_the_same_order_as_the_sequential_walk() {
     let cases: [(&str, &[&str]); 5] = [
@@ -1814,7 +1804,7 @@ mod walk {
       assert!(!expected.is_empty(), "{name} {patterns:?} should match files");
       // Thread scheduling differs from run to run, the result must not
       for attempt in 0..20 {
-        let actual = walk_in_parallel(&builder, &scope, &root, None).expect("walk without errors");
+        let actual = walk_in_parallel(&builder, &scope, None).expect("walk without errors");
         assert_eq!(actual, expected, "{name} {patterns:?} attempt {attempt}");
       }
     }
@@ -1865,45 +1855,36 @@ mod walk {
   fn parallel_walk_declines_when_the_root_cannot_be_read() {
     let root = fixture("does-not-exist");
     let (builder, scope) = builder(&root, &["**/package.json"]);
-    assert_eq!(walk_in_parallel(&builder, &scope, &root, None), None);
+    assert_eq!(walk_in_parallel(&builder, &scope, None), None);
   }
 
   #[test]
-  fn files_are_ordered_depth_first_by_the_position_of_each_ancestor_among_its_siblings() {
+  fn files_are_ordered_depth_first_by_name_whatever_order_they_were_seen_in() {
     let root = Path::new("/root");
-    // Entries of one directory are in listed order, but directories are
-    // interleaved as if read by different threads
-    let seen = seen(
-      root,
-      &[
-        ("zebra", false),
-        ("package.json", true),
-        ("apple", false),
-        ("apple/package.json", true),
-        ("zebra/nested", false),
-        ("zebra/package.json", true),
-        ("apple/README.md", false),
-        ("zebra/nested/package.json", true),
-      ],
-    );
-    let actual = sort_into_walk_order(root, &seen).expect("every ancestor was seen");
-    let expected: Vec<PathBuf> = [
-      "zebra/nested/package.json",
-      "zebra/package.json",
+    // Not in name order, and directories are interleaved as if read by
+    // different threads
+    let found: Vec<PathBuf> = [
       "package.json",
       "apple/package.json",
+      "zebra/package.json",
+      "zebra/nested/package.json",
+      "apple-pie/package.json",
+    ]
+    .iter()
+    .map(|path| root.join(path))
+    .collect();
+    let actual = sort_into_walk_order(found);
+    let expected: Vec<PathBuf> = [
+      "apple/package.json",
+      "apple-pie/package.json",
+      "package.json",
+      "zebra/nested/package.json",
+      "zebra/package.json",
     ]
     .iter()
     .map(|path| root.join(path))
     .collect();
     assert_eq!(actual, expected);
-  }
-
-  #[test]
-  fn ordering_declines_when_an_ancestor_was_never_seen() {
-    let root = Path::new("/root");
-    let seen = seen(root, &[("package.json", true), ("orphan/package.json", true)]);
-    assert_eq!(sort_into_walk_order(root, &seen), None);
   }
 
   fn scope(patterns: &[&str]) -> WalkScope {
@@ -2128,7 +2109,7 @@ mod walk {
       let (mut pruned, scope) = builder(root, patterns);
       assert_eq!(walk_sequentially(&mut pruned, &scope), expected, "sequential walk of {patterns:?}");
       for attempt in 0..5 {
-        let actual = walk_in_parallel(&pruned, &scope, root, None).expect("walk without errors");
+        let actual = walk_in_parallel(&pruned, &scope, None).expect("walk without errors");
         assert_eq!(actual, expected, "parallel walk of {patterns:?}, attempt {attempt}");
       }
     }
