@@ -1,0 +1,28 @@
+---
+title: DiffersToCatalogMinorAndMissingFromCatalog
+status: fixable
+description: Same-minor dependency group is not on its catalog's minor, and no catalog in use has this package
+---
+
+import SeverityTable from "@partials/severity/table-fixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group, in a [dependency group](CONFIG_DEPENDENCY_GROUPS)
+- ✓ Other instances of the group use `catalog:`
+- ✓ No catalog which they reference defines this instance's package
+- ✘ Instance's MAJOR.MINOR is not that of the catalog entries of its group
+
+## How it's fixed
+
+The instance is written on the minor of the catalog entries, such as `~18.2.0`. `catalog:` would point at nothing.
+
+The range is chosen as it is for [DiffersToHighestOrLowestSemverMinor](STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_MINOR): a safe range from its semver group or already on disk is kept, and otherwise `~` is used.
+
+## Severity
+
+<SeverityTable fixEffect="Rewrite the instance to the minor which the catalog gives.">
+
+Configurable via [`severity`](REF_SEVERITY) on a [Same Minor](VERSION_GROUP_SAME_MINOR) version group.
+
+</SeverityTable>

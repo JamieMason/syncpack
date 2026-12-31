@@ -25,23 +25,24 @@ pub fn visit_packages(mut ctx: Context, registry_updates: &Option<RegistryUpdate
 }
 
 fn visit_every_group(ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
-  // SnappedTo groups follow where `fix` or `update` will put the instances
-  // they snap to, so every other group is visited and resolved first.
-  let (snapped_to, others): (Vec<_>, Vec<_>) = ctx
+  // SnappedTo and sameMinor groups follow where `fix` or `update` will put
+  // instances in other groups, so every other group is visited and resolved
+  // first.
+  let (followers, others): (Vec<_>, Vec<_>) = ctx
     .version_groups
     .iter()
-    .partition(|group| matches!(group.rule(), Rule::SnappedTo { .. }));
+    .partition(|group| matches!(group.rule(), Rule::SnappedTo { .. } | Rule::SameMinor { .. }));
   // Catalog entries go before the rest, which can be judged by what an entry
   // in another group will say.
   let (with_entries, without_entries): (Vec<_>, Vec<_>) =
     others.into_iter().partition(|group| group.judges_a_catalog_entry(&ctx.instances));
   visit_and_resolve(ctx, &with_entries, registry_updates);
   visit_and_resolve(ctx, &without_entries, registry_updates);
-  // One of them can snap to an instance of another, or of its own. The first
-  // pass settles the targets they judge themselves, and each one after it
+  // A follower can follow an instance of another, or of its own group. The
+  // first pass settles the targets they judge themselves, and each one after it
   // settles one more link of a chain.
-  for _ in 0..=snapped_to.len() {
-    visit_and_resolve(ctx, &snapped_to, registry_updates);
+  for _ in 0..=followers.len() {
+    visit_and_resolve(ctx, &followers, registry_updates);
   }
 }
 

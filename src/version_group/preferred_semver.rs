@@ -2,7 +2,7 @@ use {
   super::{
     Dependencies, DependencyCore, L1, L2, L3, L4, L5, L6, L7,
     catalog::{
-      Missing, entries_in_catalogs, has_a_version_to_add, mark_reference, mark_to_be_added, missing_from_catalog_by_name,
+      Missing, entries_in_catalogs, has_a_version_to_add, mark_reference, mark_to_be_added, missing_from_catalog_by_name, reference_to,
       referenced_catalog, referenced_catalogs,
     },
     consumers::{consumer_peers, consumers, is_not_a_catalog_definition},
@@ -312,20 +312,6 @@ fn what_undefined_others_should_be(
       )
     }
     _ => Err(UnfixableInstance::DiffersToCatalogAndCatalogsDisagree),
-  }
-}
-
-/// How to reference `catalog_name`, which every `catalog:` instance of `dep`
-/// resolves to: as they all write it, or else in its canonical form.
-fn reference_to(catalog_name: &CatalogName, dep: &DependencyCore, arena: &[Instance]) -> Rc<Specifier> {
-  let references: Vec<&Rc<Specifier>> = dep
-    .peers(arena)
-    .map(|instance| &instance.descriptor.specifier)
-    .filter(|specifier| specifier.is_catalog())
-    .collect();
-  match references.split_first() {
-    Some((first, rest)) if rest.iter().all(|other| other.get_raw() == first.get_raw()) => Rc::clone(first),
-    _ => catalog_name.target_specifier(),
   }
 }
 

@@ -298,6 +298,20 @@ pub(super) fn referenced_catalogs(dep: &DependencyCore, ctx: &Context) -> Vec<Ca
   catalog_names
 }
 
+/// How to reference `catalog_name`, which every `catalog:` instance of `dep`
+/// resolves to: as they all write it, or else in its canonical form.
+pub(super) fn reference_to(catalog_name: &CatalogName, dep: &DependencyCore, arena: &[Instance]) -> Rc<Specifier> {
+  let references: Vec<&Rc<Specifier>> = dep
+    .peers(arena)
+    .map(|instance| &instance.descriptor.specifier)
+    .filter(|specifier| specifier.is_catalog())
+    .collect();
+  match references.split_first() {
+    Some((first, rest)) if rest.iter().all(|other| other.get_raw() == first.get_raw()) => Rc::clone(first),
+    _ => catalog_name.target_specifier(),
+  }
+}
+
 /// The entries of `catalog_names` which another group judges.
 pub(super) fn entries_held_elsewhere<'a>(
   catalog_names: &[CatalogName],

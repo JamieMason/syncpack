@@ -66,6 +66,7 @@ fn marked_by_update_policy(instance: &Instance, ctx: &Context, sorted_desc: Opti
     None => ctx.config.cli.target,
   };
   let hold = CatalogHold::of(instance, ctx);
+  let effective = hold.limit(effective);
   let followers = snapped_to::followers_on_their_version(&[instance], ctx);
   // The highest it can take along with all which snap to it.
   let offered = sorted_desc.into_iter().flatten().find_map(|version| {

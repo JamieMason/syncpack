@@ -186,6 +186,8 @@ namespace VersionGroup {
     severity?: {
       DiffersToHighestOrLowestSemverMinor?: Severity;
       DiffersToLocalMinor?: Severity;
+      DiffersToCatalogMinor?: Severity;
+      DiffersToCatalogMinorAndMissingFromCatalog?: Severity;
       SameMinorMissingMinorNumber?: Severity;
       SemverRangeMismatch?: Severity;
       SameMinorOverridesSemverRange?: Severity;
@@ -377,6 +379,8 @@ export type StatusCode =
   | 'SameMinorNonSemverMismatch'
   | 'DiffersToLocal'
   | 'DiffersToLocalMinor'
+  | 'DiffersToCatalogMinor'
+  | 'DiffersToCatalogMinorAndMissingFromCatalog'
   | 'DiffersToNpmRegistry'
   | 'DiffersToPin'
   | 'DiffersToSnapTarget'
@@ -399,6 +403,8 @@ export type StatusCode =
   | 'SameMinorHasMajorMismatch'
   | 'NotUsingCatalogAndCatalogUnknown'
   | 'DiffersToCatalogAndCatalogsDisagree'
+  | 'DiffersToCatalogMinorAndCatalogsDisagree'
+  | 'SameMinorCatalogsDisagree'
   | 'MissingFromCatalogAndNonSemverMismatch'
   | 'MissingFromCatalogAndBannedFromCatalog'
   | 'MissingFromCatalogAndMismatchesInCatalog'
@@ -415,6 +421,7 @@ export type StatusCode =
   | 'SemverRangeMismatchInConfigDependency'
   | 'BreaksSameMinorInConfigDependency'
   | 'DiffersToLocalMinorInConfigDependency'
+  | 'DiffersToCatalogMinorInConfigDependency'
   | 'DiffersToLocalInConfigDependency'
   | 'DiffersToNpmRegistryInConfigDependency'
   | 'DiffersToHighestOrLowestSemverInConfigDependency'

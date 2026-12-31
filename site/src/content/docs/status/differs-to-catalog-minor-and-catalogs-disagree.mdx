@@ -1,0 +1,24 @@
+---
+title: DiffersToCatalogMinorAndCatalogsDisagree
+status: unfixable
+description: Same-minor dependency is not on the catalogs' minor, and two or more catalogs are in use
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ Other instances use `catalog:`, referencing two or more different catalogs
+- ✘ Instance's MAJOR.MINOR is not that which those catalogs give
+- ? Syncpack cannot determine which catalog the instance should use
+
+The expected version shows the minor which the catalogs give. Where they give different minors, [`preferVersion`](VERSION_GROUP_SAME_MINOR) picks one of them.
+
+## How to resolve it
+
+Write `catalog:` or `catalog:name` for the catalog you mean, or a version on the expected minor.
+
+## Severity
+
+<SeverityUnfixable />

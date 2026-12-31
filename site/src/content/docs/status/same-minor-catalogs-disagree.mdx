@@ -1,0 +1,25 @@
+---
+title: SameMinorCatalogsDisagree
+status: unfixable
+description: A catalog reference in a same-minor group reads a different minor from another catalog in use
+---
+
+import SeverityUnfixable from "@partials/severity/unfixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ Instance uses `catalog:` or `catalog:name`
+- ✓ The group does not hold that catalog's entry, so it cannot change it
+- ✘ The catalogs which the group uses give different MAJOR.MINOR versions
+- ? Syncpack never switches which catalog a package uses
+
+Where [`preferVersion`](VERSION_GROUP_SAME_MINOR) picks one of the minors, only the instances which read another are reported, and the expected version shows the one picked.
+
+## How to resolve it
+
+Change one of the catalog entries, or point the package at another catalog. A group which holds the entries as well can change them for you.
+
+## Severity
+
+<SeverityUnfixable />

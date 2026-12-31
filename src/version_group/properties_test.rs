@@ -285,6 +285,34 @@ async fn groups_which_leave_the_entries_to_another_hold_at_random() {
   }
 }
 
+/// A catalog in use decides the minor, whether the group judges its entry or
+/// leaves it to another.
+#[tokio::test]
+async fn same_minor_holds_at_random_with_catalogs() {
+  let (default, react18) = (CatalogName::Default, react18());
+  let entries = [
+    vec![],
+    vec![(default.clone(), "foo", "1.1.0")],
+    vec![(default.clone(), "foo", "^1.1.0"), (react18.clone(), "foo", "1.1.0")],
+    vec![(default, "foo", "1.1.0"), (react18, "foo", "2.0.0")],
+  ];
+  let groups = [
+    json!({"policy": "sameMinor"}),
+    json!({"policy": "sameMinor", "preferVersion": "highestSemver"}),
+    json!({"policy": "sameMinor", "packages": ["pkg-*"]}),
+  ];
+  for catalogs in &entries {
+    for rule in &groups {
+      let project = Project {
+        catalogs: catalogs.clone(),
+        is_pnpm: true,
+        ..group(rule.clone())
+      };
+      assert_holds_at_random(&project, Checks::All, samples_with_catalogs).await;
+    }
+  }
+}
+
 /// The catalog definitions are judged with the rest, in one group.
 #[tokio::test]
 async fn catalog_definitions_in_a_semver_group_hold_at_random() {

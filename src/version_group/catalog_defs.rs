@@ -6,6 +6,7 @@ use {
     rcfile::update_group::UpdatePolicy,
     registry::updates::RegistryUpdates,
     semver_range::SemverRange,
+    specifier::update_target::UpdateTarget,
   },
   log::debug,
   std::rc::Rc,
@@ -34,7 +35,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
       let target = effective_target.filter(|_| !instance.is_alias_of_another_package()).and_then(|t| {
         let updates = sorted_desc.as_deref()?;
         let hold = CatalogHold::of(instance, ctx);
-        pick_outdated_target(instance, &updates_it_can_take(instance, updates, &hold), t)
+        pick_outdated_target(instance, &updates_it_can_take(instance, updates, &hold), hold.limit(t))
       });
 
       if let Some(target) = target {
@@ -75,7 +76,7 @@ pub(super) fn visit(dependencies: &Dependencies, ctx: &Context, registry_updates
 fn pick_outdated_target(
   instance: &Instance,
   sorted_desc: &[Rc<crate::specifier::Specifier>],
-  target: crate::specifier::update_target::UpdateTarget,
+  target: UpdateTarget,
 ) -> Option<Rc<crate::specifier::Specifier>> {
   let actual_specifier = &instance.descriptor.specifier;
   let highest_update = highest_eligible_for(sorted_desc, actual_specifier, &target)?;

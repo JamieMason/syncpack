@@ -22,6 +22,12 @@ Every version has to name a minor. `^1`, `1`, `*` and `latest` name none, so the
 
 A package developed in your monorepo decides the minor for everything which depends on it, with or without `preferVersion`. Its own `version` is never changed. Versions of another major are still left for you to choose.
 
+Otherwise a [catalog](VERSION_GROUP_CATALOG) in use decides it: when any instance uses `catalog:`, the others must be on the minor which the catalog gives, and `fix` points them at it. When the catalogs in use give different minors, `preferVersion` picks one, and without it you choose.
+
+The entry counts even when another version group judges it. This group cannot change it then, so catalogs on different minors are reported where they are used, as [SameMinorCatalogsDisagree](STATUS_SAME_MINOR_CATALOGS_DISAGREE).
+
+[`update`](COMMAND_UPDATE) only raises such a catalog entry within its current minor while something in the group does not use `catalog:` to read it.
+
 ## Configuration
 
 ### policy <Badge text="Required" variant="danger" />
@@ -117,6 +123,8 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 
 ### Valid
 
+- [IsCatalog](STATUS_IS_CATALOG)
+- [IsCatalogDefinition](STATUS_IS_CATALOG_DEFINITION)
 - [IsNonSemverButIdentical](STATUS_IS_NON_SEMVER_BUT_IDENTICAL)
 - [SatisfiesSameMinorGroup](STATUS_SATISFIES_SAME_MINOR_GROUP)
 - [SatisfiesSameMinorOverSemverRange](STATUS_SATISFIES_SAME_MINOR_OVER_SEMVER_RANGE)
@@ -130,6 +138,8 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 
 - [DiffersToHighestOrLowestSemverMinor](STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_MINOR)
 - [DiffersToLocalMinor](STATUS_DIFFERS_TO_LOCAL_MINOR)
+- [DiffersToCatalogMinor](STATUS_DIFFERS_TO_CATALOG_MINOR)
+- [DiffersToCatalogMinorAndMissingFromCatalog](STATUS_DIFFERS_TO_CATALOG_MINOR_AND_MISSING_FROM_CATALOG)
 - [SameMinorMissingMinorNumber](STATUS_SAME_MINOR_MISSING_MINOR_NUMBER)
 - [SameMinorOverridesSemverRange](STATUS_SAME_MINOR_OVERRIDES_SEMVER_RANGE)
 - [SameMinorOverridesSemverRangeMismatch](STATUS_SAME_MINOR_OVERRIDES_SEMVER_RANGE_MISMATCH)
@@ -137,6 +147,9 @@ These are all the issues that a {frontmatter.title} Version Group can find:
 
 ### Unfixable
 
+- [DiffersToCatalogMinorAndCatalogsDisagree](STATUS_DIFFERS_TO_CATALOG_MINOR_AND_CATALOGS_DISAGREE)
+- [SameMinorCatalogsDisagree](STATUS_SAME_MINOR_CATALOGS_DISAGREE)
+- [DiffersToCatalogMinorInConfigDependency](STATUS_DIFFERS_TO_CATALOG_MINOR_IN_CONFIG_DEPENDENCY)
 - [DependsOnMissingLocalPackage](STATUS_DEPENDS_ON_MISSING_LOCAL_PACKAGE)
 - [DependsOnDuplicateLocalPackage](STATUS_DEPENDS_ON_DUPLICATE_LOCAL_PACKAGE)
 - [AliasPackageMismatch](STATUS_ALIAS_PACKAGE_MISMATCH)

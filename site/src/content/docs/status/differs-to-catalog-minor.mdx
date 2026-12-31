@@ -1,0 +1,28 @@
+---
+title: DiffersToCatalogMinor
+status: fixable
+description: Same-minor dependency is not on the minor version which its catalog gives
+---
+
+import SeverityTable from "@partials/severity/table-fixable.mdx";
+
+## When this happens
+
+- ✓ Instance is in a [Same Minor](VERSION_GROUP_SAME_MINOR) version group
+- ✓ Other instances use `catalog:`, all referencing one catalog, which defines the dependency
+- ✓ All instances share the same MAJOR version
+- ✘ Instance's MAJOR.MINOR is not that of the catalog's entry
+
+## How it's fixed
+
+The instance is rewritten to `catalog:`, or `catalog:name` for a named catalog.
+
+A [local package](REF_GLOSSARY#local-instance) of the same name decides the minor before any catalog does: see [DiffersToLocalMinor](STATUS_DIFFERS_TO_LOCAL_MINOR).
+
+## Severity
+
+<SeverityTable fixEffect="Rewrite the instance to use the `catalog:` protocol.">
+
+Configurable via [`severity`](REF_SEVERITY) on a [Same Minor](VERSION_GROUP_SAME_MINOR) version group.
+
+</SeverityTable>

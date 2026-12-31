@@ -4,7 +4,12 @@
 //! takes no part in choosing a version.
 
 use {
-  super::{Dependencies, DependencyCore, Rule, catalog, missing_local_package::workspace_package_of, preferred_semver},
+  super::{
+    Dependencies, DependencyCore, Rule,
+    catalog::{self, entries_in_catalogs, referenced_catalogs},
+    missing_local_package::workspace_package_of,
+    preferred_semver,
+  },
   crate::{
     context::Context,
     instance::{Instance, UnfixableInstance},
@@ -38,10 +43,18 @@ pub(super) fn odd_aliases<'a>(dep: &'a DependencyCore, ctx: &'a Context) -> Vec<
     .peers(&ctx.instances)
     .filter(|instance| says_what_it_installs(instance))
     .collect();
-  naming_a_package
+  // A `catalog:` reference installs what the entry it reads names, whichever
+  // group judges that entry.
+  let catalogs_in_use = referenced_catalogs(dep, ctx);
+  let read_from_catalogs = entries_in_catalogs(&catalogs_in_use, dep, &ctx.instances).filter(|entry| says_what_it_installs(entry));
+  let installed: Vec<(&str, String)> = naming_a_package
     .iter()
-    .copied()
-    .filter(|instance| replaces_what_others_install(instance, &naming_a_package))
+    .map(|instance| (&*instance.descriptor.name, package_it_installs(instance).to_string()))
+    .chain(read_from_catalogs.map(|entry| (&*entry.descriptor.name, package_the_entry_installs(entry))))
+    .collect();
+  naming_a_package
+    .into_iter()
+    .filter(|instance| replaces_what_others_install(instance, &installed))
     .collect()
 }
 
@@ -72,15 +85,23 @@ fn says_what_it_installs(instance: &Instance) -> bool {
   }
 }
 
-/// Is it an alias of another package than its name, while another instance of
-/// that name installs something else?
-fn replaces_what_others_install(instance: &Instance, others: &[&Instance]) -> bool {
+/// Is it an alias of another package than its name, while something else of
+/// that name is installed from another?
+fn replaces_what_others_install(instance: &Instance, installed: &[(&str, String)]) -> bool {
   let name: &str = &instance.descriptor.name;
-  let installed = package_it_installs(instance);
-  installed != name
-    && others
+  let package = package_it_installs(instance);
+  package != name
+    && installed
       .iter()
-      .any(|other| *other.descriptor.name == *name && package_it_installs(other) != installed)
+      .any(|(other, others_package)| *other == name && others_package != package)
+}
+
+/// A catalog entry as `fix` will leave it, which its own group has decided.
+fn package_the_entry_installs(entry: &Instance) -> String {
+  match &*entry.specifier_once_written() {
+    Specifier::Alias(alias) => alias.name.clone(),
+    _ => entry.descriptor.name.to_string(),
+  }
 }
 
 /// The package its `npm:` alias or `workspace:` specifier names, or else the

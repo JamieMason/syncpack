@@ -11,7 +11,6 @@ use {
     specifier::Specifier,
   },
   log::debug,
-  node_semver::Version,
   std::{cell::RefCell, cmp::Ordering, rc::Rc},
 };
 
@@ -111,11 +110,6 @@ impl DependencyCore {
   /// Does any instance use the `catalog:` protocol?
   pub fn uses_catalog_protocol(&self, arena: &[Instance]) -> bool {
     self.peers(arena).any(|instance| instance.descriptor.specifier.is_catalog())
-  }
-
-  /// Does any instance have a specifier with a semver version in it?
-  pub fn any_has_semver(&self, arena: &[Instance]) -> bool {
-    self.peers(arena).any(|instance| semver_of(instance).is_some())
   }
 
   /// The instances whose versions are kept the same as each other's: all
@@ -250,11 +244,6 @@ pub(super) fn every_specifier_is_identical(instances: &[&Instance]) -> bool {
       .iter()
       .all(|instance| instance.descriptor.specifier.get_raw() == first.descriptor.specifier.get_raw())
   })
-}
-
-/// The semver version in the specifier of an instance, if it has one.
-fn semver_of(instance: &Instance) -> Option<Rc<Version>> {
-  instance.descriptor.specifier.get_node_version()
 }
 
 #[cfg(test)]

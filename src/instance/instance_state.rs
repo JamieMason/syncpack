@@ -289,6 +289,16 @@ pub enum FixableInstance {
   /// - ✘ Instance's MAJOR.MINOR is not that of the local package
   /// - ! Fix: write its version, with a range which cannot leave its minor
   DiffersToLocalMinor,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✓ Other instances use `catalog:`, all referencing one catalog, which defines the dependency
+  /// - ✘ Instance's MAJOR.MINOR is not that of the catalog's entry
+  /// - ! Fix: write `catalog:`
+  DiffersToCatalogMinor,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✓ Other instances use `catalog:`, and no catalog they reference defines this one's dependency
+  /// - ✘ Instance's MAJOR.MINOR is not that of the catalog entries for its dependency group
+  /// - ! Fix: write their version, with a range which cannot leave its minor
+  DiffersToCatalogMinorAndMissingFromCatalog,
   /// - ✘ Instance mismatches highest/lowest semver in its group
   DiffersToHighestOrLowestSemver,
   /// - ✘ Instance is older than highest semver published to the registry
@@ -442,6 +452,15 @@ pub enum UnfixableInstance {
   /// - ✘ Instance does not use the catalog: protocol
   /// - ? Syncpack cannot determine which catalog the instance should use
   DiffersToCatalogAndCatalogsDisagree,
+  /// - ✓ Instance is in a sameMinor version group
+  /// - ✓ Other instances use `catalog:`, referencing two or more catalogs
+  /// - ✘ Instance's MAJOR.MINOR is not that which the catalogs give
+  /// - ? Syncpack cannot determine which catalog the instance should use
+  DiffersToCatalogMinorAndCatalogsDisagree,
+  /// - ✓ Instance uses `catalog:` in a sameMinor version group
+  /// - ✓ The group does not hold the catalog's entry
+  /// - ✘ The catalogs which the group uses give different MAJOR.MINOR versions
+  SameMinorCatalogsDisagree,
   /// In a catalog version group:
   /// - ✓ Project has 0 catalogs
   /// - ✘ Instance does not use the catalog: protocol
@@ -492,6 +511,9 @@ pub enum UnfixableInstance {
   /// - ✓ Instance is in a config dependency, in a sameMinor version group
   /// - ✘ It is not on the local package's minor, and syncpack cannot write it
   DiffersToLocalMinorInConfigDependency,
+  /// - ✓ Instance is in a config dependency, in a sameMinor version group
+  /// - ✘ It is not on the minor of the catalog in use, and syncpack cannot write it
+  DiffersToCatalogMinorInConfigDependency,
   /// - ✓ Instance is in a config dependency
   /// - ✘ Its local package's version decides it, and syncpack cannot write it
   DiffersToLocalInConfigDependency,

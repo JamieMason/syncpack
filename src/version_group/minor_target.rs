@@ -3,10 +3,7 @@
 
 use {
   super::{PreferVersion, plainest},
-  crate::{
-    instance::Instance,
-    specifier::{HUGE, Specifier},
-  },
+  crate::specifier::{HUGE, Specifier},
   std::rc::Rc,
 };
 
@@ -20,11 +17,11 @@ pub(super) enum MinorTarget {
   Found(Rc<Specifier>),
 }
 
-pub(super) fn minor_target(prefer_version: &Option<PreferVersion>, named: &[&Instance]) -> MinorTarget {
+pub(super) fn minor_target(prefer_version: &Option<PreferVersion>, named: &[Rc<Specifier>]) -> MinorTarget {
   if prefer_version.is_none() && !name_at_most_one_minor(named) {
     return MinorTarget::Disagreed;
   }
-  let specifiers = named.iter().map(|instance| Rc::clone(&instance.descriptor.specifier));
+  let specifiers = named.iter().map(Rc::clone);
   let chosen = match prefer_version {
     Some(PreferVersion::LowestSemver) => plainest::lowest(specifiers),
     Some(PreferVersion::HighestSemver) | None => plainest::highest(specifiers),
@@ -33,19 +30,19 @@ pub(super) fn minor_target(prefer_version: &Option<PreferVersion>, named: &[&Ins
 }
 
 /// Do those which name a major all name the same one? `*` names none.
-pub(super) fn all_named_majors_agree(versioned: &[&Instance]) -> bool {
-  let mut majors = versioned
+pub(super) fn all_named_majors_agree(specifiers: &[Rc<Specifier>]) -> bool {
+  let mut majors = specifiers
     .iter()
-    .filter_map(|instance| instance.descriptor.specifier.get_node_version())
+    .filter_map(|specifier| specifier.get_node_version())
     .map(|version| version.major)
     .filter(|&major| major != HUGE);
   majors.next().is_none_or(|first| majors.all(|major| major == first))
 }
 
-fn name_at_most_one_minor(named: &[&Instance]) -> bool {
+fn name_at_most_one_minor(named: &[Rc<Specifier>]) -> bool {
   let mut minors = named
     .iter()
-    .filter_map(|instance| instance.descriptor.specifier.get_node_version())
+    .filter_map(|specifier| specifier.get_node_version())
     .map(|version| (version.major, version.minor));
   minors.next().is_none_or(|first| minors.all(|minor| minor == first))
 }
