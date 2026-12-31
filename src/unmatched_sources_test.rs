@@ -1,28 +1,29 @@
 use {
   super::{Unmatched, check_sources},
   crate::test::mock_disk::MockDiskIo,
-  std::path::{Path, PathBuf},
+  std::path::PathBuf,
 };
 
+/// Relative to the mock's root, which has a drive on Windows
 const FILES: &[&str] = &[
-  "/repo/package.json",
-  "/repo/packages/a/package.json",
-  "/repo/packages/group/b/package.json",
-  "/repo/packages/notes/readme.md",
-  "/repo/packages/skipped/readme.md",
+  "package.json",
+  "packages/a/package.json",
+  "packages/group/b/package.json",
+  "packages/notes/readme.md",
+  "packages/skipped/readme.md",
 ];
 
 fn check(declared: &[&str]) -> Unmatched {
   let mut io = MockDiskIo::new();
-  // An absolute path replaces the mock's own root
   FILES.iter().for_each(|path| io.add_file(path, "{}".to_string()));
+  let root = io.root().to_path_buf();
   let found: Vec<PathBuf> = FILES
     .iter()
     .filter(|path| path.ends_with("package.json"))
-    .map(PathBuf::from)
+    .map(|path| root.join(path))
     .collect();
   let declared: Vec<String> = declared.iter().map(|pattern| pattern.to_string()).collect();
-  check_sources(&io, Path::new("/repo"), &declared, &found)
+  check_sources(&io, &root, &declared, &found)
 }
 
 fn some(warnings: &[&str]) -> Unmatched {
