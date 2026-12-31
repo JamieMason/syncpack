@@ -222,8 +222,18 @@ impl<'a> InstanceLine<'a> {
   }
 }
 
-/// What a line says the instance should have: what `fix` writes, or what has
-/// to be changed in a config dependency, which `fix` cannot write.
+/// The expected specifier of an instance which is written as something else.
+fn expected_if_different(instance: &Instance) -> Option<String> {
+  instance
+    .expected_specifier
+    .borrow()
+    .as_ref()
+    .filter(|expected| !expected.get_raw().is_empty() && !instance.already_equals(expected))
+    .map(|expected| expected.get_raw().to_string())
+}
+
+/// What a line says the instance should have: what `fix` writes, or for one
+/// which `fix` cannot settle, what it would have to be.
 fn shown_expected(kind: &Kind, instance: &Instance) -> Option<String> {
   let state = instance.state.borrow();
   let expected = || instance.expected_specifier.borrow().as_ref().unwrap().get_raw().to_string();
@@ -235,9 +245,7 @@ fn shown_expected(kind: &Kind, instance: &Instance) -> Option<String> {
     (_, InstanceState::Invalid(InvalidInstance::Unfixable(UnfixableInstance::MissingFromCatalogInConfigDependency { needs }))) => {
       Some(format!("{} (catalog needs {})", expected(), needs.get_raw()))
     }
-    _ if state.is_blocked_by_config_dependency() => {
-      Some(expected()).filter(|expected| !expected.is_empty() && expected != instance.descriptor.specifier.get_raw())
-    }
+    (_, InstanceState::Invalid(InvalidInstance::Unfixable(_) | InvalidInstance::Conflict(_))) => expected_if_different(instance),
     _ => None,
   }
 }

@@ -369,3 +369,22 @@ fn a_dependency_line_shows_its_worst_instance() {
   let line = ui::dependency::line(&ctx, foo.1, foo.0.variant_label()).expect("state is known");
   assert_eq!(without_colours(&line), "   2x foo 2.0.0 (DiffersToHighestOrLowestSemver)");
 }
+
+/// `fix` writes nothing here, but the line still says what would settle it.
+#[tokio::test]
+async fn a_line_which_fix_cannot_settle_shows_the_expected_version() {
+  let ctx = TestBuilder::new()
+    .with_packages(vec![
+      json!({ "name": "pkg-a", "version": "0.0.0", "dependencies": { "foo": "2.0.0" } }),
+      json!({ "name": "foo", "version": "1.0.0" }),
+    ])
+    .with_version_group(json!({ "dependencies": ["foo"], "policy": "sameMinor" }))
+    .run()
+    .await;
+  let line_of = |raw: &str| {
+    let instance = ctx.instances.iter().find(|i| i.descriptor.specifier.get_raw() == raw).unwrap();
+    without_colours(&InstanceLine::new(&ctx, instance).expect("state is known").render())
+  };
+  assert!(line_of("2.0.0").contains("2.0.0 → 1.0.0"), "{}", line_of("2.0.0"));
+  assert!(!line_of("1.0.0").contains('→'), "{}", line_of("1.0.0"));
+}

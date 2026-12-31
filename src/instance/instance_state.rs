@@ -96,27 +96,6 @@ impl InstanceState {
     matches!(self, InstanceState::Invalid(InvalidInstance::Fixable(FixableInstance::IsBanned)))
   }
 
-  /// Would `fix` or `update` change it, were it not in a config dependency?
-  pub fn is_blocked_by_config_dependency(&self) -> bool {
-    matches!(
-      self,
-      InstanceState::Invalid(InvalidInstance::Unfixable(
-        UnfixableInstance::IsBannedInConfigDependency
-          | UnfixableInstance::DiffersToPinInConfigDependency
-          | UnfixableInstance::DiffersToSnapTargetInConfigDependency
-          | UnfixableInstance::SemverRangeMismatchInConfigDependency
-          | UnfixableInstance::BreaksSameMinorInConfigDependency
-          | UnfixableInstance::DiffersToLocalMinorInConfigDependency
-          | UnfixableInstance::DiffersToLocalInConfigDependency
-          | UnfixableInstance::DiffersToNpmRegistryInConfigDependency
-          | UnfixableInstance::DiffersToHighestOrLowestSemverInConfigDependency
-          | UnfixableInstance::DiffersToCatalogInConfigDependency
-          | UnfixableInstance::NotUsingCatalogInConfigDependency
-          | UnfixableInstance::MissingFromCatalogInConfigDependency { .. }
-      ))
-    )
-  }
-
   pub fn is_outdated(&self) -> bool {
     matches!(
       self,
