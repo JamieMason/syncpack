@@ -1,64 +1,42 @@
-use std::{
-  env, fs,
-  path::PathBuf,
-  process::Command,
-  time::{SystemTime, UNIX_EPOCH},
+mod common;
+
+use {
+  common::{Colour, TempProject, syncpack},
+  std::{
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+  },
 };
 
 const PACKAGE_JSON_WITH_REACT: &str = r#"{ "name": "a", "version": "1.0.0", "dependencies": { "react": "1.0.0" } }"#;
 
-/// A temp dir used as both the cwd and `XDG_CACHE_HOME`, removed on drop.
-struct Workspace(PathBuf);
+/// A temp dir used as the cwd, `XDG_CACHE_HOME` and home directory, removed on drop.
+struct Workspace(TempProject);
 
 impl Workspace {
   fn new(name: &str, package_json: &str) -> Self {
-    let root = env::temp_dir().join(format!("syncpack-registry-cache-{}-{name}", std::process::id()));
-    fs::create_dir_all(&root).expect("create workspace dir");
-    fs::write(root.join("package.json"), package_json).expect("write package.json");
-    Self(root)
+    Self(TempProject::new(name, &[("package.json", package_json)]))
   }
 
   fn cache_file(&self) -> PathBuf {
-    self.0.join("syncpack").join("cache.json")
+    self.0.path().join("syncpack").join("cache.json")
   }
 
   fn seed_cache(&self, contents: &str) {
-    fs::create_dir_all(self.cache_file().parent().unwrap()).expect("create cache dir");
-    fs::write(self.cache_file(), contents).expect("write cache.json");
+    self.0.write("syncpack/cache.json", contents);
   }
 
-  /// Runs syncpack with an environment that cannot change which registry is
-  /// asked for, or reach one: the user config is the workspace's, no
-  /// `npm_config_*` variable gets through, and every proxy refuses the
-  /// connection.
+  /// Runs syncpack with the workspace's `.npmrc` as the user config, and returns what was printed to stderr
   fn run(&self, args: &[&str]) -> String {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_syncpack"));
+    let root = self.0.path();
+    let mut command = syncpack(root, Colour::Piped);
     command
       .args(args)
-      .current_dir(&self.0)
-      .env("XDG_CACHE_HOME", &self.0)
-      .env("HOME", &self.0)
-      .env("USERPROFILE", &self.0)
-      .env_remove("CLICOLOR_FORCE");
-    for (name, _) in env::vars_os() {
-      if name.to_string_lossy().to_ascii_lowercase().starts_with("npm_config_") {
-        command.env_remove(name);
-      }
-    }
-    for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"] {
-      command.env(name, "http://127.0.0.1:9");
-    }
-    for name in ["NO_PROXY", "no_proxy"] {
-      command.env_remove(name);
-    }
-    let output = command.output().expect("failed to run syncpack");
-    String::from_utf8_lossy(&output.stderr).into_owned()
-  }
-}
-
-impl Drop for Workspace {
-  fn drop(&mut self) {
-    let _ = fs::remove_dir_all(&self.0);
+      .env("XDG_CACHE_HOME", root)
+      .env("HOME", root)
+      .env("USERPROFILE", root);
+    common::run(&mut command).1
   }
 }
 
@@ -106,11 +84,10 @@ fn update_reads_fresh_cache_entries_and_leaves_the_file_untouched() {
 #[test]
 fn update_asks_for_the_registry_in_the_project_npmrc_and_keys_the_cache_by_its_url_alone() {
   let workspace = Workspace::new("update-npmrc-registry", PACKAGE_JSON_WITH_REACT);
-  fs::write(
-    workspace.0.join(".npmrc"),
+  workspace.0.write(
+    ".npmrc",
     "registry=https://corp.example/npm/\n//corp.example/npm/:_authToken=tok-secret-5e1d\n",
-  )
-  .expect("write .npmrc");
+  );
   let seed = fresh_cache("https://corp.example/npm/react", "99.0.0");
   workspace.seed_cache(&seed);
 

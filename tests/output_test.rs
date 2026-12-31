@@ -2,7 +2,12 @@
 //! together. These tests run the real binary with its output piped, as a
 //! script or CI job would, and check that what arrives is unchanged.
 
-use std::{env, fs, path::PathBuf, process::Command};
+mod common;
+
+use {
+  common::{Colour, TempProject, fixture, syncpack},
+  std::path::Path,
+};
 
 /// `expected` with each `/` written as this platform's path separator, the
 /// way syncpack prints file paths
@@ -10,22 +15,12 @@ fn native_paths(expected: &str) -> String {
   expected.replace('/', std::path::MAIN_SEPARATOR_STR)
 }
 
-fn run(fixture: &str, args: &[&str]) -> (String, String, i32) {
-  run_in(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(fixture), args)
+fn run(name: &str, args: &[&str]) -> (String, String, i32) {
+  run_in(&fixture(name), args)
 }
 
-fn run_in(dir: &PathBuf, args: &[&str]) -> (String, String, i32) {
-  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-    .args(args)
-    .current_dir(dir)
-    .env_remove("CLICOLOR_FORCE")
-    .output()
-    .expect("failed to run syncpack");
-  (
-    String::from_utf8(output.stdout).unwrap(),
-    String::from_utf8(output.stderr).unwrap(),
-    output.status.code().unwrap_or(1),
-  )
+fn run_in(dir: &Path, args: &[&str]) -> (String, String, i32) {
+  common::run(syncpack(dir, Colour::Piped).args(args))
 }
 
 #[test]
@@ -108,24 +103,13 @@ fn lint_shows_a_line_for_each_instance_with_an_issue() {
   );
 }
 
-/// A project on the real disk, removed when dropped.
-struct Project(PathBuf);
+struct Project(TempProject);
 
 impl Project {
-  fn new(name: &str, files: &[(&str, &str)]) -> Self {
-    let root = std::env::temp_dir().join(format!("syncpack-output-{}-{name}", std::process::id()));
-    for (path, contents) in files {
-      let path = root.join(path);
-      std::fs::create_dir_all(path.parent().unwrap()).expect("create project dir");
-      std::fs::write(path, contents).expect("write project file");
-    }
-    Self(root)
-  }
-
   /// Packages whose dependencies have issues of each severity, and whose
   /// package.json files break a value group and are not sorted.
   fn with_issues(name: &str) -> Self {
-    Self::new(
+    Self(TempProject::new(
       name,
       &[
         (
@@ -152,35 +136,18 @@ impl Project {
           r#"{"name":"pkg-b","version":"1.0.0","dependencies":{"foo":"2.0.0","same":"1.0.0","warned":"2.0.0","alias-two":"1.0.0"}}"#,
         ),
       ],
-    )
+    ))
   }
 
   fn run(&self, args: &[&str]) -> (String, i32) {
-    let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-      .args(args)
-      .current_dir(&self.0)
-      .env_remove("CLICOLOR_FORCE")
-      .output()
-      .expect("failed to run syncpack");
-    (String::from_utf8(output.stderr).unwrap(), output.status.code().unwrap_or(1))
+    let (_, stderr, code) = run_in(self.0.path(), args);
+    (stderr, code)
   }
 
   /// The lines of stderr when colours are forced on
   fn run_in_colour(&self, args: &[&str]) -> Vec<String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-      .args(args)
-      .current_dir(&self.0)
-      .env("CLICOLOR_FORCE", "1")
-      .env_remove("NO_COLOR")
-      .output()
-      .expect("failed to run syncpack");
-    String::from_utf8(output.stderr).unwrap().lines().map(String::from).collect()
-  }
-}
-
-impl Drop for Project {
-  fn drop(&mut self) {
-    let _ = std::fs::remove_dir_all(&self.0);
+    let (_, stderr, _) = common::run(syncpack(self.0.path(), Colour::Forced).args(args));
+    stderr.lines().map(String::from).collect()
   }
 }
 
@@ -341,7 +308,10 @@ fn format_reports_each_property_it_checked_or_fixed() {
 
 #[test]
 fn a_project_without_issues_says_so() {
-  let project = Project::new("clean", &[("package.json", r#"{"name":"clean","version":"1.0.0"}"#)]);
+  let project = Project(TempProject::new(
+    "clean",
+    &[("package.json", r#"{"name":"clean","version":"1.0.0"}"#)],
+  ));
   for args in [
     &["lint"][..],
     &["fix", "--dry-run"],
@@ -467,12 +437,8 @@ fn a_command_which_v14_does_not_have_says_what_replaced_it() {
 
 /// `run` in a new project holding nothing but a package.json of `contents`
 fn run_in_project(name: &str, contents: &str, args: &[&str]) -> (String, String, i32) {
-  let dir = env::temp_dir().join(format!("syncpack-output-{}-{name}", std::process::id()));
-  fs::create_dir_all(&dir).expect("create project dir");
-  fs::write(dir.join("package.json"), contents).expect("write package.json");
-  let result = run_in(&dir, args);
-  let _ = fs::remove_dir_all(&dir);
-  result
+  let project = TempProject::new(name, &[("package.json", contents)]);
+  run_in(project.path(), args)
 }
 
 #[test]
@@ -534,14 +500,7 @@ fn an_escape_code_in_a_name_is_not_printed() {
 
 #[test]
 fn forced_colours_keep_their_links() {
-  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-    .arg("lint")
-    .current_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join("the-repo"))
-    .env("CLICOLOR_FORCE", "1")
-    .env_remove("NO_COLOR")
-    .output()
-    .expect("failed to run syncpack");
-  let stderr = String::from_utf8(output.stderr).unwrap();
+  let (_, stderr, _) = common::run(syncpack(&fixture("the-repo"), Colour::Forced).arg("lint"));
   assert!(stderr.contains("\u{1b}]8;;"), "{stderr:?}");
 }
 

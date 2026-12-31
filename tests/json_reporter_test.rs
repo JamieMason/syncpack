@@ -1,22 +1,21 @@
+mod common;
+
 use {
+  common::{Colour, TempProject, fixture, syncpack},
   serde_json::Value,
-  std::{path::PathBuf, process::Command},
+  std::path::{Path, PathBuf},
 };
 
 fn fixture_dir() -> PathBuf {
-  PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/json-reporter")
+  fixture("json-reporter")
 }
 
 fn run_syncpack(args: &[&str]) -> (String, String, i32) {
-  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-    .args(args)
-    .current_dir(fixture_dir())
-    .output()
-    .expect("failed to run syncpack");
-  let stdout = String::from_utf8(output.stdout).unwrap();
-  let stderr = String::from_utf8(output.stderr).unwrap();
-  let code = output.status.code().unwrap_or(1);
-  (stdout, stderr, code)
+  run_syncpack_in(&fixture_dir(), args)
+}
+
+fn run_syncpack_in(dir: &Path, args: &[&str]) -> (String, String, i32) {
+  common::run(syncpack(dir, Colour::Piped).args(args))
 }
 
 fn parse_ndjson_lines(stdout: &str) -> Vec<Value> {
@@ -337,40 +336,25 @@ fn json_key_equals_dependency_for_ordinary_dependencies() {
 
 /// A Yarn project on the real disk whose `.yarnrc.yml` defines `react` in the default catalog, with a version
 /// group which bans it so that the definition is reported.
-struct YarnProject(PathBuf);
-
-impl YarnProject {
-  fn new(name: &str) -> Self {
-    let root = std::env::temp_dir().join(format!("syncpack-json-reporter-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&root).expect("create project dir");
-    std::fs::write(root.join("package.json"), r#"{"name":"root","version":"0.0.0"}"#).expect("write package.json");
-    std::fs::write(root.join("yarn.lock"), "").expect("write yarn.lock");
-    std::fs::write(root.join(".yarnrc.yml"), "catalog:\n  react: ^18.3.1\n").expect("write .yarnrc.yml");
-    std::fs::write(
-      root.join(".syncpackrc"),
-      r#"{"versionGroups":[{"dependencies":["react"],"dependencyTypes":["yarnCatalog"],"isBanned":true}]}"#,
-    )
-    .expect("write .syncpackrc");
-    Self(root)
-  }
-}
-
-impl Drop for YarnProject {
-  fn drop(&mut self) {
-    let _ = std::fs::remove_dir_all(&self.0);
-  }
+fn yarn_project(name: &str) -> TempProject {
+  TempProject::new(
+    name,
+    &[
+      ("package.json", r#"{"name":"root","version":"0.0.0"}"#),
+      ("yarn.lock", ""),
+      (".yarnrc.yml", "catalog:\n  react: ^18.3.1\n"),
+      (
+        ".syncpackrc",
+        r#"{"versionGroups":[{"dependencies":["react"],"dependencyTypes":["yarnCatalog"],"isBanned":true}]}"#,
+      ),
+    ],
+  )
 }
 
 #[test]
 fn fix_json_reports_a_yarnrc_definition_with_the_yarnrc_as_its_package() {
-  let project = YarnProject::new("yarnrc-package");
-  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-    .args(["fix", "--dry-run", "--reporter", "json"])
-    .current_dir(&project.0)
-    .output()
-    .expect("failed to run syncpack");
-  let stdout = String::from_utf8(output.stdout).unwrap();
-  let stderr = String::from_utf8(output.stderr).unwrap();
+  let project = yarn_project("yarnrc-package");
+  let (stdout, stderr, _) = run_syncpack_in(project.path(), &["fix", "--dry-run", "--reporter", "json"]);
   let lines = parse_ndjson_lines(&stdout);
   let react = lines
     .iter()

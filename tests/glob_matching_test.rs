@@ -1,25 +1,16 @@
+mod common;
+
 use {
+  common::{Colour, TempProject, fixture, syncpack},
   serde_json::Value,
   std::{
-    env, fs,
+    fs,
     path::{Path, PathBuf},
-    process::Command,
   },
 };
 
-fn fixtures_dir() -> PathBuf {
-  PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
-}
-
-fn run_json(fixture: &str, extra_args: &[&str]) -> String {
-  let mut args = vec!["json"];
-  args.extend_from_slice(extra_args);
-  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-    .args(&args)
-    .current_dir(fixtures_dir().join(fixture))
-    .output()
-    .expect("failed to run syncpack");
-  String::from_utf8(output.stdout).expect("syncpack stdout was not valid UTF-8")
+fn run_json(name: &str, extra_args: &[&str]) -> String {
+  common::run(syncpack(&fixture(name), Colour::Piped).arg("json").args(extra_args)).0
 }
 
 fn package_paths(stdout: &str) -> Vec<PathBuf> {
@@ -157,45 +148,8 @@ fn defaults_pick_up_root_and_packages_star_package_json() {
   );
 }
 
-/// A throwaway workspace on the real filesystem, removed on drop.
-struct Workspace(PathBuf);
-
-impl Workspace {
-  fn new(name: &str, files: &[(&str, &str)]) -> Self {
-    let path = env::temp_dir().join(format!("syncpack-load-errors-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&path);
-    fs::create_dir_all(&path).expect("create workspace");
-    let workspace = Self(path);
-    for (relative_path, contents) in files {
-      workspace.write(relative_path, contents);
-    }
-    workspace
-  }
-
-  fn write(&self, relative_path: &str, contents: &str) {
-    let path = self.0.join(relative_path);
-    fs::create_dir_all(path.parent().unwrap()).expect("create parent dir");
-    fs::write(path, contents).expect("write file");
-  }
-
-  fn run(&self, args: &[&str]) -> (String, String, i32) {
-    let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-      .args(args)
-      .current_dir(&self.0)
-      .output()
-      .expect("failed to run syncpack");
-    (
-      String::from_utf8(output.stdout).unwrap(),
-      String::from_utf8(output.stderr).unwrap(),
-      output.status.code().unwrap_or(1),
-    )
-  }
-}
-
-impl Drop for Workspace {
-  fn drop(&mut self) {
-    let _ = fs::remove_dir_all(&self.0);
-  }
+fn run_in(project: &TempProject, args: &[&str]) -> (String, String, i32) {
+  common::run(syncpack(project.path(), Colour::Piped).args(args))
 }
 
 // — line endings —
@@ -213,7 +167,7 @@ fn assert_every_break_is_crlf(file: &str, text: &str) {
 
 #[test]
 fn fix_keeps_crlf_when_it_adds_a_catalog_entry_to_pnpm_workspace_yaml() {
-  let ws = Workspace::new(
+  let ws = TempProject::new(
     "fix-crlf-pnpm-workspace",
     &[
       ("package.json", r#"{"name":"root","version":"1.0.0"}"#),
@@ -236,12 +190,12 @@ fn fix_keeps_crlf_when_it_adds_a_catalog_entry_to_pnpm_workspace_yaml() {
       ),
     ],
   );
-  let (_stdout, stderr, code) = ws.run(&["fix"]);
+  let (_stdout, stderr, code) = run_in(&ws, &["fix"]);
   assert_eq!(code, 0, "stderr:\n{stderr}");
-  let yaml = fs::read_to_string(ws.0.join("pnpm-workspace.yaml")).unwrap();
+  let yaml = fs::read_to_string(ws.path().join("pnpm-workspace.yaml")).unwrap();
   assert!(yaml.contains("react: ^17.0.0"), "react was not added to the catalog: {yaml:?}");
   assert_every_break_is_crlf("pnpm-workspace.yaml", &yaml);
-  let package = fs::read_to_string(ws.0.join("packages/a/package.json")).unwrap();
+  let package = fs::read_to_string(ws.path().join("packages/a/package.json")).unwrap();
   assert!(
     package.contains(r#""react": "catalog:""#),
     "react was not moved to the catalog: {package:?}"
@@ -252,8 +206,8 @@ fn fix_keeps_crlf_when_it_adds_a_catalog_entry_to_pnpm_workspace_yaml() {
 const ROOT_WITH_PACKAGES_STAR: &str = r#"{"name":"root","version":"1.0.0","workspaces":["packages/*"]}"#;
 
 /// Packages `a` and `b` disagree on `react`; `rcfile` is the `.syncpackrc.json`.
-fn disagreeing_react_with_rcfile(name: &str, rcfile: &str) -> Workspace {
-  Workspace::new(
+fn disagreeing_react_with_rcfile(name: &str, rcfile: &str) -> TempProject {
+  TempProject::new(
     name,
     &[
       ("package.json", ROOT_WITH_PACKAGES_STAR),
@@ -271,16 +225,16 @@ fn disagreeing_react_with_rcfile(name: &str, rcfile: &str) -> Workspace {
 }
 
 /// `lint` and `fix` must stop with the config error on stderr and leave every package untouched.
-fn assert_config_error_leaves_packages_untouched(ws: &Workspace, expected_in_stderr: &[&str]) {
+fn assert_config_error_leaves_packages_untouched(ws: &TempProject, expected_in_stderr: &[&str]) {
   let read_packages = || {
     [
-      fs::read_to_string(ws.0.join("packages/a/package.json")).unwrap(),
-      fs::read_to_string(ws.0.join("packages/b/package.json")).unwrap(),
+      fs::read_to_string(ws.path().join("packages/a/package.json")).unwrap(),
+      fs::read_to_string(ws.path().join("packages/b/package.json")).unwrap(),
     ]
   };
   let before = read_packages();
   for args in [&["lint"][..], &["fix"]] {
-    let (_stdout, stderr, code) = ws.run(args);
+    let (_stdout, stderr, code) = run_in(ws, args);
     assert_eq!(code, 1, "{args:?} stderr:\n{stderr}");
     for expected in expected_in_stderr {
       assert!(stderr.contains(expected), "{args:?} should mention '{expected}', stderr:\n{stderr}");
@@ -291,7 +245,7 @@ fn assert_config_error_leaves_packages_untouched(ws: &Workspace, expected_in_std
 
 #[test]
 fn a_yaml_rcfile_is_read() {
-  let ws = Workspace::new(
+  let ws = TempProject::new(
     "yaml-rcfile",
     &[
       ("package.json", ROOT_WITH_PACKAGES_STAR),
@@ -309,14 +263,14 @@ fn a_yaml_rcfile_is_read() {
       ),
     ],
   );
-  let (stdout, stderr, code) = ws.run(&["lint"]);
+  let (stdout, stderr, code) = run_in(&ws, &["lint"]);
   assert_eq!(code, 0, "the rcfile ignores react, stdout:\n{stdout}\nstderr:\n{stderr}");
 }
 
 #[test]
 fn node_modules_is_never_walked() {
   let package = |name: &str| format!(r#"{{"name":"{name}","version":"1.0.0","dependencies":{{"react":"18.0.0"}}}}"#);
-  let ws = Workspace::new(
+  let ws = TempProject::new(
     "node-modules-never-walked",
     &[
       ("package.json", &package("root")),
@@ -324,7 +278,7 @@ fn node_modules_is_never_walked() {
       ("node_modules/x/package.json", &package("x")),
     ],
   );
-  let (stdout, stderr, _) = ws.run(&["json", "--source", "**/package.json"]);
+  let (stdout, stderr, _) = run_in(&ws, &["json", "--source", "**/package.json"]);
   let paths = package_paths(&stdout);
   assert!(ends_with(&paths, "packages/a/package.json"), "{paths:?}\nstderr:\n{stderr}");
   assert!(!has_component(&paths, "node_modules"), "{paths:?}");
@@ -332,7 +286,7 @@ fn node_modules_is_never_walked() {
 
 #[test]
 fn a_directory_named_like_a_matching_file_is_not_read() {
-  let ws = Workspace::new(
+  let ws = TempProject::new(
     "directory-named-package-json",
     &[
       (
@@ -342,7 +296,7 @@ fn a_directory_named_like_a_matching_file_is_not_read() {
       ("packages/c/package.json/README.md", "a directory, not a package.json"),
     ],
   );
-  let (stdout, stderr, _) = ws.run(&["json", "--source", "**/package.json"]);
+  let (stdout, stderr, _) = run_in(&ws, &["json", "--source", "**/package.json"]);
   assert!(ends_with(&package_paths(&stdout), "package.json"), "stdout:\n{stdout}");
   assert_eq!(stderr, "", "the directory was read as a file");
 }
@@ -369,14 +323,14 @@ fn custom_type_name_and_version_props_without_name_path_fails_instead_of_panicki
 mod unix_filesystem {
   use {super::*, std::os::unix::fs::PermissionsExt};
 
-  fn read_json(ws: &Workspace, relative_path: &str) -> Value {
-    serde_json::from_str(&fs::read_to_string(ws.0.join(relative_path)).unwrap()).unwrap()
+  fn read_json(ws: &TempProject, relative_path: &str) -> Value {
+    serde_json::from_str(&fs::read_to_string(ws.path().join(relative_path)).unwrap()).unwrap()
   }
 
   #[test]
   fn fix_writes_every_writable_package_json_and_names_each_one_it_could_not_write() {
     let package = |name: &str| format!(r#"{{"name":"{name}","version":"1.0.0","dependencies":{{"react":"^17.0.0"}}}}"#);
-    let ws = Workspace::new(
+    let ws = TempProject::new(
       "fix-with-unwritable-files",
       &[
         ("package.json", ROOT_WITH_PACKAGES_STAR),
@@ -392,23 +346,23 @@ mod unix_filesystem {
     );
     for name in ["b", "d"] {
       fs::set_permissions(
-        ws.0.join(format!("packages/{name}/package.json")),
+        ws.path().join(format!("packages/{name}/package.json")),
         fs::Permissions::from_mode(0o444),
       )
       .unwrap();
     }
     if fs::OpenOptions::new()
       .write(true)
-      .open(ws.0.join("packages/b/package.json"))
+      .open(ws.path().join("packages/b/package.json"))
       .is_ok()
     {
       eprintln!("skipped: permissions are not enforced for this user (running as root?)");
       return;
     }
-    let (_stdout, stderr, code) = ws.run(&["fix"]);
+    let (_stdout, stderr, code) = run_in(&ws, &["fix"]);
     assert_eq!(code, 1, "stderr:\n{stderr}");
     // The reporter prints workspace-relative paths, so only the error can contain the full path.
-    let root = ws.0.canonicalize().unwrap();
+    let root = ws.path().canonicalize().unwrap();
     for name in ["b", "d"] {
       let path = root.join(format!("packages/{name}/package.json"));
       assert!(stderr.contains(&path.display().to_string()), "stderr:\n{stderr}");
@@ -421,7 +375,7 @@ mod unix_filesystem {
 
   #[test]
   fn a_package_json_which_is_a_link_to_a_file_is_found() {
-    let ws = Workspace::new(
+    let ws = TempProject::new(
       "linked-package-json",
       &[
         ("package.json", ROOT_WITH_PACKAGES_STAR),
@@ -429,12 +383,12 @@ mod unix_filesystem {
       ],
     );
     for name in ["a", "b"] {
-      fs::create_dir_all(ws.0.join(format!("packages/{name}"))).unwrap();
+      fs::create_dir_all(ws.path().join(format!("packages/{name}"))).unwrap();
     }
-    std::os::unix::fs::symlink("../../shared/a.json", ws.0.join("packages/a/package.json")).unwrap();
+    std::os::unix::fs::symlink("../../shared/a.json", ws.path().join("packages/a/package.json")).unwrap();
     // A link to nothing is passed over
-    std::os::unix::fs::symlink("../../nowhere.json", ws.0.join("packages/b/package.json")).unwrap();
-    let (stdout, stderr, _) = ws.run(&["json", "--source", "packages/*/package.json"]);
+    std::os::unix::fs::symlink("../../nowhere.json", ws.path().join("packages/b/package.json")).unwrap();
+    let (stdout, stderr, _) = run_in(&ws, &["json", "--source", "packages/*/package.json"]);
     let paths = package_paths(&stdout);
     assert!(ends_with(&paths, "packages/a/package.json"), "{paths:?}\nstderr:\n{stderr}");
     assert!(!ends_with(&paths, "packages/b/package.json"), "{paths:?}");
@@ -446,7 +400,7 @@ mod unix_filesystem {
 
 #[test]
 fn a_link_to_the_directory_of_a_local_package_satisfies_it() {
-  let ws = Workspace::new(
+  let ws = TempProject::new(
     "link-to-local-package",
     &[
       ("package.json", ROOT_WITH_PACKAGES_STAR),
@@ -457,7 +411,7 @@ fn a_link_to_the_directory_of_a_local_package_satisfies_it() {
       ),
     ],
   );
-  let (_stdout, stderr, code) = ws.run(&["lint"]);
+  let (_stdout, stderr, code) = run_in(&ws, &["lint"]);
   assert_eq!(code, 0, "stderr:\n{stderr}");
 }
 
@@ -465,17 +419,17 @@ fn a_link_to_the_directory_of_a_local_package_satisfies_it() {
 #[test]
 fn a_directory_which_cannot_be_read_does_not_repeat_debug_lines() {
   use std::os::unix::fs::PermissionsExt;
-  let ws = Workspace::new(
+  let ws = TempProject::new(
     "unreadable-directory",
     &[
       ("package.json", ROOT_WITH_PACKAGES_STAR),
       ("packages/a/package.json", r#"{"name":"a","version":"1.0.0"}"#),
     ],
   );
-  let locked = ws.0.join("packages/locked");
+  let locked = ws.path().join("packages/locked");
   fs::create_dir_all(&locked).unwrap();
   fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-  let (_stdout, stderr, _code) = ws.run(&["lint", "--log-levels", "debug"]);
+  let (_stdout, stderr, _code) = run_in(&ws, &["lint", "--log-levels", "debug"]);
   fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
   let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? Source patterns match ")).collect();
   assert!(!found.is_empty(), "stderr:\n{stderr}");

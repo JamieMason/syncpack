@@ -1,23 +1,16 @@
-use std::{path::PathBuf, process::Command};
+mod common;
 
-fn fixture_dir() -> PathBuf {
-  PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/js-config-loading")
-}
+use {
+  common::{Colour, fixture, syncpack},
+  std::path::PathBuf,
+};
 
 fn run_syncpack(args: &[&str]) -> (String, String, i32) {
-  run_syncpack_in(fixture_dir(), args)
+  run_syncpack_in(fixture("js-config-loading"), args)
 }
 
 fn run_syncpack_in(dir: PathBuf, args: &[&str]) -> (String, String, i32) {
-  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-    .args(args)
-    .current_dir(dir)
-    .output()
-    .expect("failed to run syncpack");
-  let stdout = String::from_utf8(output.stdout).unwrap();
-  let stderr = String::from_utf8(output.stderr).unwrap();
-  let code = output.status.code().unwrap_or(1);
-  (stdout, stderr, code)
+  common::run(syncpack(&dir, Colour::Piped).args(args))
 }
 
 #[test]
@@ -33,10 +26,13 @@ fn loads_cjs_config_without_error() {
 /// A JavaScript config file decides which package.json files are read: the
 /// project's own workspaces unless it sets `source`.
 mod sources {
-  use {super::run_syncpack_in, std::path::PathBuf};
+  use {
+    super::{common::fixture, run_syncpack_in},
+    std::path::PathBuf,
+  };
 
   fn fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures/js-config-sources")
+    fixture("js-config-sources")
   }
 
   /// The package.json each instance of `foo` was found in, in output order

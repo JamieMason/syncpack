@@ -4,13 +4,15 @@
 //! by running them against the same files and names, apart from the few
 //! marked as syncpack's own.
 
+mod common;
+
 use {
+  common::{Colour, TempProject, syncpack},
   serde_json::{Value, json},
   std::{
     collections::BTreeSet,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
-    process::Command,
   },
 };
 
@@ -244,22 +246,9 @@ const NAME_PATTERNS: &[(&str, &[&str])] = &[
   (".*", &[".hidden"]),
 ];
 
-fn temp_project(name: &str) -> PathBuf {
-  let root = env::temp_dir().join(format!("syncpack-node-glob-{name}-{}", std::process::id()));
-  let _ = fs::remove_dir_all(&root);
-  fs::create_dir_all(&root).expect("create temp project");
-  root
-}
-
 fn syncpack_json(root: &Path, args: &[&str]) -> Vec<Value> {
-  let output = Command::new(env!("CARGO_BIN_EXE_syncpack"))
-    .arg("json")
-    .args(args)
-    .current_dir(root)
-    .output()
-    .expect("failed to run syncpack");
-  String::from_utf8(output.stdout)
-    .expect("syncpack stdout was not valid UTF-8")
+  common::run(syncpack(root, Colour::Piped).arg("json").args(args))
+    .0
     .lines()
     .filter_map(|line| serde_json::from_str::<Value>(line).ok())
     .collect()
@@ -301,29 +290,26 @@ fn assert_cases(cases: &[(&str, &[&str])], actual: impl Fn(&str) -> Vec<String>)
 
 #[test]
 fn workspace_patterns_find_what_node_glob_finds() {
-  let root = temp_project("files");
+  let project = TempProject::new("node-glob-files", &[]);
   for folder in FOLDERS {
-    fs::create_dir_all(root.join(folder)).expect("create package folder");
     let package = json!({"name": folder, "dependencies": {"x": "1.0.0"}});
-    fs::write(root.join(folder).join("package.json"), package.to_string()).expect("write package.json");
+    project.write(&format!("{folder}/package.json"), &package.to_string());
   }
-  assert_cases(FILE_PATTERNS, |pattern| folders_found(&root, pattern));
-  assert_cases(CASE_PATTERNS, |pattern| folders_found(&root, pattern));
-  let _ = fs::remove_dir_all(&root);
+  assert_cases(FILE_PATTERNS, |pattern| folders_found(project.path(), pattern));
+  assert_cases(CASE_PATTERNS, |pattern| folders_found(project.path(), pattern));
 }
 
 #[test]
 fn dependency_patterns_select_what_minimatch_matches() {
-  let root = temp_project("names");
+  let project = TempProject::new("node-glob-names", &[]);
   let dependencies: serde_json::Map<String, Value> = NAMES.iter().map(|name| (name.to_string(), json!("1.0.0"))).collect();
   let package = json!({"name": "root", "dependencies": dependencies});
-  fs::write(root.join("package.json"), package.to_string()).expect("write root package.json");
+  project.write("package.json", &package.to_string());
   assert_cases(NAME_PATTERNS, |pattern| {
-    let found: BTreeSet<String> = syncpack_json(&root, &["--dependencies", pattern, "--dependency-types", "prod"])
+    let found: BTreeSet<String> = syncpack_json(project.path(), &["--dependencies", pattern, "--dependency-types", "prod"])
       .iter()
       .filter_map(|line| line.get("dependency").and_then(Value::as_str).map(String::from))
       .collect();
     found.into_iter().collect()
   });
-  let _ = fs::remove_dir_all(&root);
 }
