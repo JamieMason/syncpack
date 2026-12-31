@@ -3,14 +3,17 @@ use {
     commands::{fix, reporter::FixReporter},
     context::Context,
     errors::SyncpackError,
-    instance::Instance,
+    instance::{Instance, InstanceState},
     test::{
       builder::{FixCycle, TestBuilder},
+      log_capture::{printed, project_with_issues, run_and_capture},
       mock_disk::MockDiskIo,
     },
     version_group::{DependencyCore, VersionGroup},
   },
+  log::Level,
   serde_json::json,
+  std::collections::BTreeSet,
 };
 
 /// Silent reporter — fix tests assert state, not console output.
@@ -4206,4 +4209,58 @@ mod path_specifiers_by_owner {
     let ctx = same_folder(vec![group_for_x(json!({"isBanned": true}))]).run().await;
     assert_eq!(state_of(&ctx, OVERRIDE_ID), InstanceState::fixable(IsBanned));
   }
+}
+
+#[tokio::test]
+async fn fix_reports_what_it_fixed_and_what_it_could_not() {
+  let header = "= Default Version Group ========================================================";
+  let fixed = "      ✓ 2.0.0 ← 1.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)";
+  for (flags, report) in [
+    (&[][..], &[header, "   2x foo", fixed, ""][..]),
+    (&["--show", "none"], &[header, "   2x ✓ foo 2.0.0", ""]),
+  ] {
+    let mut fix = project_with_issues().with_subcommand("fix").with_flag("--dry-run");
+    for flag in flags {
+      fix = fix.with_flag(flag);
+    }
+    let (result, mut lines) = run_and_capture(fix).await;
+    assert!(matches!(result, Err(SyncpackError::IssuesFound)), "{flags:?}");
+    assert_eq!(
+      lines.pop(),
+      Some((
+        Level::Warn,
+        "Some issues remain which cannot be fixed automatically, run syncpack lint to view them".to_string()
+      )),
+      "{flags:?}"
+    );
+    assert_eq!(printed(lines), report, "{flags:?}");
+  }
+
+  let cycle = TestBuilder::run_fix_cycle(project_with_issues).await;
+  let issues = |ctx: &Context| -> BTreeSet<String> {
+    ctx
+      .instances
+      .iter()
+      .filter(|instance| !matches!(*instance.state.borrow(), InstanceState::Valid(_)))
+      .map(|instance| format!("{}: {}", instance.id, instance.state.borrow().get_name()))
+      .collect()
+  };
+  let (before, after) = (issues(&cycle.before), issues(&cycle.after));
+  assert_eq!(
+    before.difference(&after).collect::<Vec<_>>(),
+    ["foo in /dependencies of pkg-a: DiffersToHighestOrLowestSemver"]
+  );
+  assert!(after.is_subset(&before), "fix leaves nothing new behind: {after:#?}");
+  assert!(!cycle.second_fix_wrote, "a second fix writes nothing");
+}
+
+#[tokio::test]
+async fn a_project_without_issues_says_so() {
+  let fix = TestBuilder::new()
+    .with_manifest_at("package.json", json!({ "name": "clean", "version": "1.0.0" }))
+    .with_subcommand("fix")
+    .with_flag("--dry-run");
+  let (result, lines) = run_and_capture(fix).await;
+  assert!(result.is_ok());
+  assert_eq!(printed(lines), ["✓ No issues found"]);
 }

@@ -1,5 +1,9 @@
 use crate::{commands::ui, context::Context, errors::SyncpackError, version_group::InstanceAction};
 
+#[cfg(test)]
+#[path = "lint_test.rs"]
+mod lint_test;
+
 /// Run the lint command side effects
 pub fn run(ctx: Context) -> Result<Context, SyncpackError> {
   let mut is_invalid = false;

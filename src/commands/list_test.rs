@@ -3,41 +3,15 @@ use {
   crate::{
     commands::ui::{self, instance::InstanceLine, instance_lines::InstanceLines},
     context::Context,
-    test::{builder::TestBuilder, log_capture::capture},
+    errors::SyncpackError,
+    test::{
+      builder::TestBuilder,
+      log_capture::{capture, printed, project_with_issues, run_and_capture, without_colours},
+    },
   },
-  log::Level,
   serde_json::json,
   std::path::PathBuf,
 };
-
-fn printed(lines: Vec<(Level, String)>) -> Vec<String> {
-  lines
-    .into_iter()
-    .map(|(level, line)| {
-      assert_eq!(level, Level::Info);
-      line
-    })
-    .collect()
-}
-
-/// Remove colour codes: whether `colored` produces them is a process-wide
-/// setting which other tests change while this one runs
-fn without_colours(line: &str) -> String {
-  let mut out = String::new();
-  let mut chars = line.chars();
-  while let Some(c) = chars.next() {
-    if c == '\u{1b}' {
-      for c in chars.by_ref() {
-        if c == 'm' {
-          break;
-        }
-      }
-    } else {
-      out.push(c);
-    }
-  }
-  out
-}
 
 #[test]
 fn instance_lines_show_the_specifier_and_where_it_was_found() {
@@ -387,4 +361,26 @@ async fn a_line_which_fix_cannot_settle_shows_the_expected_version() {
   };
   assert!(line_of("2.0.0").contains("2.0.0 → 1.0.0"), "{}", line_of("2.0.0"));
   assert!(!line_of("1.0.0").contains('→'), "{}", line_of("1.0.0"));
+}
+
+#[tokio::test]
+async fn list_without_details_shows_each_dependency_and_its_expected_specifier() {
+  let list = project_with_issues().with_subcommand("list").with_flag("--show").with_flag("none");
+  let (result, lines) = run_and_capture(list).await;
+  assert!(matches!(result, Err(SyncpackError::IssuesFound)));
+  assert_eq!(
+    printed(lines),
+    [
+      "= Warned =======================================================================",
+      "   2x warned 2.0.0",
+      "= Pinned =======================================================================",
+      "   1x pkg-a 2.0.0",
+      "= Default Version Group ========================================================",
+      "   2x aliased 1.0.0 (aliased)",
+      "   2x foo 2.0.0",
+      "   1x pkg-b 1.0.0",
+      "   1x root 0.0.0",
+      "   2x same 1.0.0",
+    ]
+  );
 }

@@ -9,12 +9,6 @@ use {
   std::path::Path,
 };
 
-/// `expected` with each `/` written as this platform's path separator, the
-/// way syncpack prints file paths
-fn native_paths(expected: &str) -> String {
-  expected.replace('/', std::path::MAIN_SEPARATOR_STR)
-}
-
 fn run(name: &str, args: &[&str]) -> (String, String, i32) {
   run_in(&fixture(name), args)
 }
@@ -62,21 +56,22 @@ fn every_line_of_a_long_report_arrives_in_order() {
 
 #[test]
 fn piped_output_has_no_colours_or_links_and_matches_no_ansi() {
-  for args in [
-    &["list", "--show", "all"][..],
-    &["format", "--check"],
-    &["lint"],
-    &["fix", "--dry-run"],
+  let fluid = fixture("fluid-framework");
+  // `fix` can write, so it gets a project of its own
+  let project = project_with_issues("piped");
+  for (dir, args) in [
+    (fluid.as_path(), &["list", "--show", "all"][..]),
+    (&fluid, &["format", "--check"]),
+    (&fluid, &["lint"]),
+    (project.path(), &["fix", "--dry-run"]),
   ] {
-    let (stdout, stderr, code) = run("fluid-framework", args);
+    let (stdout, stderr, code) = run_in(dir, args);
+    assert_eq!(code, 1, "{args:?}: {stderr}");
+    assert!(!stderr.is_empty(), "{args:?} printed nothing");
     assert!(!stderr.contains('\u{1b}'), "{args:?} printed an escape code");
     let mut with_flag = args.to_vec();
     with_flag.push("--no-ansi");
-    assert_eq!(
-      run("fluid-framework", &with_flag),
-      (stdout, stderr, code),
-      "{args:?} differs with --no-ansi"
-    );
+    assert_eq!(run_in(dir, &with_flag), (stdout, stderr, code), "{args:?} differs with --no-ansi");
   }
 }
 
@@ -89,243 +84,48 @@ fn a_report_is_the_same_every_time() {
   }
 }
 
-#[test]
-fn lint_shows_a_line_for_each_instance_with_an_issue() {
-  let (_, stderr, _) = run("severity-warn-all", &["lint", "--show", "instances"]);
-  let lines: Vec<&str> = stderr.lines().collect();
-  let banned = lines
-    .iter()
-    .position(|line| line.trim() == "1x dep-banned")
-    .expect("the banned dependency is listed");
-  assert_eq!(
-    lines.get(banned + 1).map(|line| line.trim()),
-    Some(native_paths("! 1.0.0 in packages/package-c/package.json at .dependencies").as_str())
-  );
-}
-
-struct Project(TempProject);
-
-impl Project {
-  /// Packages whose dependencies have issues of each severity, and whose
-  /// package.json files break a value group and are not sorted.
-  fn with_issues(name: &str) -> Self {
-    Self(TempProject::new(
-      name,
-      &[
-        (
-          "package.json",
-          r#"{"name":"root","version":"0.0.0","private":true,"workspaces":["packages/*"]}"#,
-        ),
-        (
-          ".syncpackrc",
-          r#"{
-            "dependencyGroups": [{ "aliasName": "aliased", "dependencies": ["alias-*"] }],
-            "versionGroups": [
-              { "label": "Warned", "dependencies": ["warned"], "severity": { "DiffersToHighestOrLowestSemver": "warn" } },
-              { "label": "Pinned", "dependencies": ["pkg-a"], "pinVersion": "2.0.0", "severity": { "RefuseToPinLocal": "error" } }
-            ],
-            "valueGroups": [{ "values": { "license": "MIT", "scripts": { "prepublish": null } } }]
-          }"#,
-        ),
-        (
-          "packages/pkg-a/package.json",
-          r#"{"name":"pkg-a","version":"1.0.0","license":"ISC","scripts":{"prepublish":"x"},"dependencies":{"foo":"1.0.0","same":"1.0.0","warned":"1.0.0","alias-one":"1.0.0"}}"#,
-        ),
-        (
-          "packages/pkg-b/package.json",
-          r#"{"name":"pkg-b","version":"1.0.0","dependencies":{"foo":"2.0.0","same":"1.0.0","warned":"2.0.0","alias-two":"1.0.0"}}"#,
-        ),
-      ],
-    ))
-  }
-
-  fn run(&self, args: &[&str]) -> (String, i32) {
-    let (_, stderr, code) = run_in(self.0.path(), args);
-    (stderr, code)
-  }
-
-  /// The lines of stderr when colours are forced on
-  fn run_in_colour(&self, args: &[&str]) -> Vec<String> {
-    let (_, stderr, _) = common::run(syncpack(self.0.path(), Colour::Forced).args(args));
-    stderr.lines().map(String::from).collect()
-  }
-}
-
-#[test]
-fn lint_reports_each_group_dependency_and_instance_with_an_issue() {
-  let project = Project::with_issues("lint");
-  assert_eq!(
-    project.run(&["lint"]),
-    (
-      native_paths(
-        &[
-          "= Warned =======================================================================",
-          "   2x warned",
-          "      ! 1.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
-          "= Pinned =======================================================================",
-          "   1x pkg-a (local)",
-          "      ✘ 1.0.0 in packages/pkg-a/package.json at .version (RefuseToPinLocal) (local)",
-          "= Default Version Group ========================================================",
-          "   2x foo",
-          "      ✘ 1.0.0 → 2.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
-          "✗ Issues found\n",
-        ]
-        .join("\n")
+/// Packages whose dependencies have issues of each severity, and whose
+/// package.json files break a value group and are not sorted.
+fn project_with_issues(name: &str) -> TempProject {
+  TempProject::new(
+    name,
+    &[
+      (
+        "package.json",
+        r#"{"name":"root","version":"0.0.0","private":true,"workspaces":["packages/*"]}"#,
       ),
-      1
-    )
-  );
-  assert_eq!(
-    project.run(&["lint", "--show", "statuses"]),
-    (
-      native_paths(
-        &[
-          "= Warned =======================================================================",
-          "   2x warned 2.0.0 (DiffersToHighestOrLowestSemver)",
-          "= Pinned =======================================================================",
-          "   1x pkg-a 2.0.0 (RefuseToPinLocal)",
-          "= Default Version Group ========================================================",
-          "   2x foo 2.0.0 (DiffersToHighestOrLowestSemver)",
-          "✗ Issues found\n",
-        ]
-        .join("\n")
+      (
+        ".syncpackrc",
+        r#"{
+          "dependencyGroups": [{ "aliasName": "aliased", "dependencies": ["alias-*"] }],
+          "versionGroups": [
+            { "label": "Warned", "dependencies": ["warned"], "severity": { "DiffersToHighestOrLowestSemver": "warn" } },
+            { "label": "Pinned", "dependencies": ["pkg-a"], "pinVersion": "2.0.0", "severity": { "RefuseToPinLocal": "error" } }
+          ],
+          "valueGroups": [{ "values": { "license": "MIT", "scripts": { "prepublish": null } } }]
+        }"#,
       ),
-      1
-    )
-  );
-}
-
-#[test]
-fn list_without_details_shows_each_dependency_and_its_expected_specifier() {
-  let project = Project::with_issues("list");
-  assert_eq!(
-    project.run(&["list", "--show", "none"]).0,
-    [
-      "= Warned =======================================================================",
-      "   2x warned 2.0.0",
-      "= Pinned =======================================================================",
-      "   1x pkg-a 2.0.0",
-      "= Default Version Group ========================================================",
-      "   2x aliased 1.0.0 (aliased)",
-      "   2x foo 2.0.0",
-      "   1x pkg-b 1.0.0",
-      "   1x root 0.0.0",
-      "   2x same 1.0.0",
-      "✗ Issues found\n",
-    ]
-    .join("\n")
-  );
-}
-
-#[test]
-fn fix_reports_what_it_fixed_and_what_it_could_not() {
-  let project = Project::with_issues("fix");
-  let unfixable = "! Some issues remain which cannot be fixed automatically, run syncpack lint to view them";
-  assert_eq!(
-    project.run(&["fix", "--dry-run"]),
-    (
-      native_paths(
-        &[
-          "= Default Version Group ========================================================",
-          "   2x foo",
-          "      ✓ 2.0.0 ← 1.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
-          "",
-          unfixable,
-          "✗ Issues found\n",
-        ]
-        .join("\n")
+      (
+        "packages/pkg-a/package.json",
+        r#"{"name":"pkg-a","version":"1.0.0","license":"ISC","scripts":{"prepublish":"x"},"dependencies":{"foo":"1.0.0","same":"1.0.0","warned":"1.0.0","alias-one":"1.0.0"}}"#,
       ),
-      1
-    )
-  );
-  assert_eq!(
-    project.run(&["fix", "--dry-run", "--show", "none"]),
-    (
-      native_paths(
-        &[
-          "= Default Version Group ========================================================",
-          "   2x ✓ foo 2.0.0",
-          "",
-          unfixable,
-          "✗ Issues found\n",
-        ]
-        .join("\n")
+      (
+        "packages/pkg-b/package.json",
+        r#"{"name":"pkg-b","version":"1.0.0","dependencies":{"foo":"2.0.0","same":"1.0.0","warned":"2.0.0","alias-two":"1.0.0"}}"#,
       ),
-      1
-    )
-  );
-}
-
-#[test]
-fn format_reports_each_property_it_checked_or_fixed() {
-  let project = Project::with_issues("format");
-  assert_eq!(
-    project.run(&["format", "--check"]),
-    (
-      native_paths(
-        &[
-          "   2x root at package.json",
-          "      ✘ PropertyDiffersFromValueGroup at .license (missing) → \"MIT\"",
-          "      ✘ PackagePropertiesAreNotSorted at root",
-          "   4x pkg-a at packages/pkg-a/package.json",
-          "      ✘ PropertyIsBannedByValueGroup at .scripts.prepublish \"x\" → (removed)",
-          "      ✘ PropertyDiffersFromValueGroup at .license \"ISC\" → \"MIT\"",
-          "      ✘ PackagePropertiesAreNotSorted at root",
-          "      ✘ PropertyIsNotSortedAz at .dependencies",
-          "   2x pkg-b at packages/pkg-b/package.json",
-          "      ✘ PropertyDiffersFromValueGroup at .license (missing) → \"MIT\"",
-          "      ✘ PropertyIsNotSortedAz at .dependencies",
-          "✗ Issues found\n",
-        ]
-        .join("\n")
-      ),
-      1
-    )
-  );
-  assert_eq!(
-    project.run(&["format", "--dry-run"]),
-    (
-      native_paths(
-        &[
-          "   2x root at package.json",
-          "      ✓ PropertyDiffersFromValueGroup at .license",
-          "      ✓ PackagePropertiesAreNotSorted at root",
-          "   4x pkg-a at packages/pkg-a/package.json",
-          "      ✓ PropertyIsBannedByValueGroup at .scripts.prepublish",
-          "      ✓ PropertyDiffersFromValueGroup at .license",
-          "      ✓ PackagePropertiesAreNotSorted at root",
-          "      ✓ PropertyIsNotSortedAz at .dependencies",
-          "   2x pkg-b at packages/pkg-b/package.json",
-          "      ✓ PropertyDiffersFromValueGroup at .license",
-          "      ✓ PropertyIsNotSortedAz at .dependencies\n",
-        ]
-        .join("\n")
-      ),
-      0
-    )
-  );
-}
-
-#[test]
-fn a_project_without_issues_says_so() {
-  let project = Project(TempProject::new(
-    "clean",
-    &[("package.json", r#"{"name":"clean","version":"1.0.0"}"#)],
-  ));
-  for args in [
-    &["lint"][..],
-    &["fix", "--dry-run"],
-    &["format", "--check"],
-    &["format", "--dry-run"],
-  ] {
-    assert_eq!(project.run(args), ("✓ No issues found\n".to_string(), 0), "{args:?}");
-  }
+    ],
+  )
 }
 
 #[test]
 fn colours_show_the_severity_of_each_dependency() {
-  let project = Project::with_issues("colours");
-  let lint = project.run_in_colour(&["lint", "--show", "statuses"]);
+  let project = project_with_issues("colours");
+  // The lines of stderr when colours are forced on
+  let run_in_colour = |args: &[&str]| -> Vec<String> {
+    let (_, stderr, _) = common::run(syncpack(project.path(), Colour::Forced).args(args));
+    stderr.lines().map(String::from).collect()
+  };
+  let lint = run_in_colour(&["lint", "--show", "statuses"]);
   let status =
     |name: &str, kebab: &str| format!("\u{1b}[2m(\u{1b}]8;;https://syncpack.dev/status/{kebab}/\u{1b}\\{name}\u{1b}]8;;\u{1b}\\)\u{1b}[0m");
   let differs = status("DiffersToHighestOrLowestSemver", "differs-to-highest-or-lowest-semver");
@@ -339,10 +139,10 @@ fn colours_show_the_severity_of_each_dependency() {
   ] {
     assert!(lint.contains(&line), "{line:?} in {lint:#?}");
   }
-  let list = project.run_in_colour(&["list", "--show", "none"]);
+  let list = run_in_colour(&["list", "--show", "none"]);
   let valid = "\u{1b}[2m   2x\u{1b}[0m same \u{1b}[2m1.0.0\u{1b}[0m".to_string();
   assert!(list.contains(&valid), "{valid:?} in {list:#?}");
-  let fix = project.run_in_colour(&["fix", "--dry-run", "--show", "none"]);
+  let fix = run_in_colour(&["fix", "--dry-run", "--show", "none"]);
   let fixed = "\u{1b}[2m   2x\u{1b}[0m \u{1b}[32m✓\u{1b}[0m foo \u{1b}[2m2.0.0\u{1b}[0m".to_string();
   assert!(fix.contains(&fixed), "{fixed:?} in {fix:#?}");
 }
@@ -450,11 +250,12 @@ fn a_command_line_error_is_printed() {
 
 #[test]
 fn lines_held_back_are_printed_before_a_warning() {
-  let (_, stderr, _) = run_in_project(
+  let (stdout, stderr, _) = run_in_project(
     "held-back-before-warning",
     r#"{ "name": "a", "version": "1.0.0", "dependencies": { "foo": "1.0.0", "bar": "github:a/b" }, "devDependencies": { "foo": "2.0.0", "bar": "github:c/d" } }"#,
     &["fix", "--dry-run"],
   );
+  assert_eq!(stdout, "");
   let lines: Vec<&str> = stderr.lines().collect();
   assert!(lines[0].starts_with("= Default Version Group"), "{stderr}");
   assert_eq!(
@@ -473,6 +274,9 @@ fn lines_held_back_are_printed_before_a_warning() {
 fn only_the_chosen_log_levels_are_printed() {
   let warning = "! Some issues remain which cannot be fixed automatically, run syncpack lint to view them\n";
   let error = "✗ Issues found\n";
+  // Nothing in it can be fixed, so `fix` prints no report above the warning
+  let unfixable =
+    r#"{ "name": "a", "version": "1.0.0", "dependencies": { "bar": "github:a/b" }, "devDependencies": { "bar": "github:c/d" } }"#;
   for (levels, expected) in [
     (None, format!("\n{warning}{error}")),
     (Some("error,warn"), format!("{warning}{error}")),
@@ -482,7 +286,8 @@ fn only_the_chosen_log_levels_are_printed() {
   ] {
     let mut args = vec!["fix", "--dry-run"];
     args.extend(levels.iter().flat_map(|levels| ["--log-levels", *levels]));
-    assert_eq!(run("severity-warn-all", &args).1, expected, "{levels:?}");
+    let (_, stderr, code) = run_in_project("log-levels", unfixable, &args);
+    assert_eq!((stderr, code), (expected, 1), "{levels:?}");
   }
   assert_eq!(run("the-repo", &["lint", "--log-levels", "error"]).1, error);
 }
@@ -496,12 +301,6 @@ fn an_escape_code_in_a_name_is_not_printed() {
   );
   assert!(stderr.contains("2x evil"), "{stderr}");
   assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
-}
-
-#[test]
-fn forced_colours_keep_their_links() {
-  let (_, stderr, _) = common::run(syncpack(&fixture("the-repo"), Colour::Forced).arg("lint"));
-  assert!(stderr.contains("\u{1b}]8;;"), "{stderr:?}");
 }
 
 #[test]
