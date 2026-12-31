@@ -147,3 +147,22 @@ async fn test_builder_with_non_standard_manifest_filename() {
   );
   assert!(dep_names.contains(&"bar"), "bar dependency missing; got {dep_names:?}");
 }
+
+#[tokio::test]
+#[should_panic(expected = "Failed to write")]
+async fn fix_cycle_panics_when_fix_cannot_write_a_file() {
+  TestBuilder::run_fix_cycle(|| {
+    TestBuilder::new()
+      .with_package(json!({
+        "name": "package-a",
+        "version": "1.0.0",
+        "dependencies": {"foo": "1.0.0"}
+      }))
+      .with_version_group(json!({
+        "dependencies": ["foo"],
+        "pinVersion": "2.0.0"
+      }))
+      .with_unwritable_file("packages/package-a/package.json")
+  })
+  .await;
+}

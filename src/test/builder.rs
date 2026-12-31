@@ -115,10 +115,14 @@ impl TestBuilder {
     }
   }
 
-  /// Run `fix`, ignoring the issues it reports as unfixable
+  /// Run `fix`, ignoring the issues it reports as unfixable and panicking on
+  /// any other error
   async fn fix_in(build: &impl Fn() -> TestBuilder, disk: &MockDiskIo) {
     let (ctx, registry_updates) = build().with_subcommand("fix").try_run_in(disk).await.expect("the project loads");
-    let _ = crate::syncpack::run(ctx, registry_updates, disk, &MockTui::select_all());
+    match crate::syncpack::run(ctx, registry_updates, disk, &MockTui::select_all()) {
+      Ok(_) | Err(SyncpackError::IssuesFound) => {}
+      Err(error) => panic!("fix failed: {error}"),
+    }
   }
 
   pub fn new() -> Self {
