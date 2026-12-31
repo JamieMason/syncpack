@@ -38,6 +38,13 @@ fn visit_every_group(ctx: &Context, registry_updates: &Option<RegistryUpdates>) 
     others.into_iter().partition(|group| group.judges_a_catalog_entry(&ctx.instances));
   visit_and_resolve(ctx, &with_entries, registry_updates);
   visit_and_resolve(ctx, &without_entries, registry_updates);
+  // Only now is it settled which entries `fix` will leave something reading
+  let judging_by_readers: Vec<&VersionGroup> = with_entries
+    .iter()
+    .copied()
+    .filter(|group| group.rule().leaves_out_unread_entries())
+    .collect();
+  visit_and_resolve(ctx, &judging_by_readers, registry_updates);
   // A follower can follow an instance of another, or of its own group. The
   // first pass settles the targets they judge themselves, and each one after it
   // settles one more link of a chain.

@@ -10,3 +10,5 @@ description: Instance is a catalog definition and the source of truth for siblin
 - ✓ Zero or more siblings use the `catalog:` protocol for this dependency
 
 This includes a definition in a [Pinned](VERSION_GROUP_PINNED) group whose `pinVersion` is `catalog:`, or in a [Snapped To](VERSION_GROUP_SNAPPED_TO) group whose target uses `catalog:`. A definition is what `catalog:` points at, so those rules judge only the instances which use the dependency.
+
+It also includes a definition which nothing reads with `catalog:`, in a [Highest or Lowest SemVer](VERSION_GROUP_HIGHEST_SEMVER), [Same Minor](VERSION_GROUP_SAME_MINOR) or [Same Range](VERSION_GROUP_SAME_RANGE) group. Nothing installs it, so no instance is compared with it, and it is compared with none. A [semver group](CONFIG_SEMVER_GROUPS) still applies to it.

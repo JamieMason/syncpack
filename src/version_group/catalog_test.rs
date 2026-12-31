@@ -4019,6 +4019,64 @@ mod paths_added_to_a_catalog {
   }
 }
 
+/// Nothing installs a catalog entry which nothing reads with `catalog:`.
+mod an_entry_nothing_reads {
+  use super::*;
+
+  /// Each instance of `react`, as `specifier: status`, when the group holds
+  /// the entry as well as the package.
+  async fn found(policy: serde_json::Value, entry: &str, semver_groups: Vec<serde_json::Value>) -> Vec<String> {
+    let mut group = json!({"dependencies": ["react"]});
+    group.as_object_mut().unwrap().extend(policy.as_object().unwrap().clone());
+    let builder = TestBuilder::new()
+      .with_pnpm_catalogs(&format!("catalog:\n  react: {entry}\n"))
+      .with_packages(vec![json!({"name": "a", "version": "0.0.0", "dependencies": {"react": "18.4.0"}})])
+      .with_version_group(group);
+    let ctx = semver_groups
+      .into_iter()
+      .fold(builder, |builder, group| builder.with_semver_group(group))
+      .run()
+      .await;
+    let mut found: Vec<String> = ctx
+      .instances
+      .iter()
+      .filter(|instance| &*instance.descriptor.name == "react")
+      .map(|instance| {
+        format!(
+          "{}: {}",
+          instance.descriptor.specifier.get_raw(),
+          instance.state.borrow().get_name()
+        )
+      })
+      .collect();
+    found.sort();
+    found
+  }
+
+  #[tokio::test]
+  async fn it_is_compared_with_nothing() {
+    for (policy, entry, package) in [
+      (json!({}), "19.0.0", "IsHighestOrLowestSemver"),
+      (json!({"preferVersion": "lowestSemver"}), "17.0.0", "IsHighestOrLowestSemver"),
+      (json!({"policy": "sameMinor"}), "19.0.0", "SatisfiesSameMinorGroup"),
+      (json!({"policy": "sameRange"}), "19.0.0", "SatisfiesSameRangeGroup"),
+    ] {
+      let mut expected = vec![format!("{entry}: IsCatalogDefinition"), format!("18.4.0: {package}")];
+      expected.sort();
+      assert_eq!(found(policy.clone(), entry, vec![]).await, expected, "{policy}");
+    }
+  }
+
+  #[tokio::test]
+  async fn its_semver_group_still_applies_to_it() {
+    let caret = json!({"dependencyTypes": ["pnpmCatalog"], "range": "^"});
+    assert_eq!(
+      found(json!({}), "19.0.0", vec![caret]).await,
+      ["18.4.0: IsHighestOrLowestSemver", "19.0.0: SemverRangeMismatch"]
+    );
+  }
+}
+
 /// The entry `fix` is about to write is judged by the group which will hold it,
 /// also when it opens a catalog the project lacks.
 #[tokio::test]

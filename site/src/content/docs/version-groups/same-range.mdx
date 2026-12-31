@@ -28,6 +28,8 @@ A `catalog:` specifier has no range of its own, so it is not compared. It is [Is
 
 While any instance uses a catalog, that catalog's definition is compared in its place: every other instance must overlap with it, even when another version group judges the definition. The definition itself is never at fault for differing. [`update`](COMMAND_UPDATE) only raises it to a version which the others still overlap with.
 
+A catalog entry which nothing reads with `catalog:` installs nothing, so it is never compared, whether or not the group matches it. To move packages onto catalog entries, use a [catalog](VERSION_GROUP_CATALOG) group.
+
 With `react: 18.2.0` in the default catalog:
 
 - `catalog:` ✅

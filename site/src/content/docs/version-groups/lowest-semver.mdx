@@ -86,6 +86,8 @@ When no locally developed package decides first and any instance uses `catalog:`
 - That catalog does not define the dependency: the `catalog:` instances are [DependsOnMissingCatalogDefinition](STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION) and the others are [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG), which `fix` resolves by adding the lowest version to the catalog.
 - The `catalog:` instances reference different catalogs: the others are [DiffersToCatalogAndCatalogsDisagree](STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE).
 
+A catalog entry which nothing reads with `catalog:` installs nothing, so it is never compared, whether or not the group matches it. To move packages onto catalog entries, use a [catalog](VERSION_GROUP_CATALOG) group.
+
 ## Status Codes
 
 These are all the issues that a {frontmatter.title} Version Group can find:

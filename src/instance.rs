@@ -26,7 +26,11 @@ use {
     semver_range::SemverRange, sources::SourceIdx, specifier::Specifier,
   },
   itertools::Itertools,
-  std::{borrow::Cow, cell::RefCell, rc::Rc},
+  std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    rc::Rc,
+  },
 };
 
 /// Index into the Context.instances arena.
@@ -114,6 +118,8 @@ pub struct Instance {
   pub expected_specifier: RefCell<Option<Rc<Specifier>>>,
   pub id: InstanceId,
   pub is_local_instance: bool,
+  /// Is this a catalog entry which nothing will read once `fix` has run?
+  pub is_unread_definition: Cell<bool>,
   /// If this instance belongs to a `WithRange` semver group, the range used
   /// by Version Groups when determining the preferred version, so it tries
   /// to also satisfy any applicable semver group ranges.
@@ -167,6 +173,7 @@ impl Instance {
       preferred_update_policy,
       severity: RefCell::new(None),
       state: RefCell::new(InstanceState::Unknown),
+      is_unread_definition: Cell::new(false),
     }
   }
 
@@ -212,7 +219,7 @@ impl Instance {
       InstanceState::Suspect(SuspectInstance::DuplicateLocalPackage)
         | InstanceState::Invalid(InvalidInstance::Unfixable(UnfixableInstance::DependsOnDuplicateLocalPackage))
     );
-    self.is_missing_its_local_package() || is_a_mismatched_alias || is_of_a_duplicated_name
+    self.is_missing_its_local_package() || is_a_mismatched_alias || is_of_a_duplicated_name || self.is_unread_definition.get()
   }
 
   /// Index into `Sources::all` for the file this instance reads from.

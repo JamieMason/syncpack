@@ -229,6 +229,9 @@ impl VersionGroup {
 
   pub fn visit(&self, ctx: &Context, registry_updates: &Option<RegistryUpdates>) {
     let dependencies = &self.dependencies;
+    if self.rule.leaves_out_unread_entries() && self.judges_a_catalog_entry(&ctx.instances) {
+      catalog::leave_out_unread_entries(dependencies, ctx);
+    }
     if self.rule.compares_versions() {
       missing_local_package::mark(dependencies, ctx);
     }

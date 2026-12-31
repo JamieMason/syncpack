@@ -132,6 +132,12 @@ impl Rule {
     )
   }
 
+  /// Is a catalog entry which nothing reads left out of what this rule
+  /// compares? It says nothing about what the project installs.
+  pub fn leaves_out_unread_entries(&self) -> bool {
+    matches!(self, Self::PreferredSemver { .. } | Self::SameMinor { .. } | Self::SameRange)
+  }
+
   /// Does `update` look for newer versions of the dependencies of a group
   /// with this rule?
   pub fn is_updatable(&self) -> bool {

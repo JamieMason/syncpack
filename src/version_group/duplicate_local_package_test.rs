@@ -80,6 +80,10 @@ async fn a_catalog_definition_is_not_judged_against_either() {
     let ctx = TestBuilder::new()
       .with_manifest_at("packages/a/package.json", json!({"name": "foo", "version": "1.0.0"}))
       .with_manifest_at("packages/b/package.json", json!({"name": "foo", "version": "2.0.0"}))
+      .with_manifest_at(
+        "packages/c/package.json",
+        json!({"name": "c", "version": "0.0.0", "devDependencies": {"foo": "catalog:"}}),
+      )
       .with_pnpm_catalogs("catalog:\n  foo: 1.5.0\n")
       .with_version_group(group)
       .run()

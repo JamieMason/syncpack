@@ -64,6 +64,8 @@ Between equal versions, the greediest range wins. That includes a range which a 
 
 When no locally developed package decides first and any instance uses `catalog:`, the `catalog:` protocol wins over semver. Each `catalog:` instance's catalog is resolved first: pnpm and Bun treat `catalog:` and `catalog:default` as the same catalog, Yarn treats them as different ones.
 
+A catalog entry which nothing reads with `catalog:` installs nothing, so it is never compared, whether or not the group matches it. To move packages onto catalog entries, use a [catalog](VERSION_GROUP_CATALOG) group.
+
 - Every `catalog:` instance references one catalog which defines the dependency: the other instances are [DiffersToCatalog](STATUS_DIFFERS_TO_CATALOG) and `fix` rewrites them to use it.
 - That catalog does not define the dependency: the `catalog:` instances are [DependsOnMissingCatalogDefinition](STATUS_DEPENDS_ON_MISSING_CATALOG_DEFINITION) and the others are [MissingFromCatalog](STATUS_MISSING_FROM_CATALOG), which `fix` resolves by adding the highest version to the catalog.
 - The `catalog:` instances reference different catalogs: the others are [DiffersToCatalogAndCatalogsDisagree](STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE).

@@ -26,6 +26,8 @@ Otherwise a [catalog](VERSION_GROUP_CATALOG) in use decides it: when any instanc
 
 The entry counts even when another version group judges it. This group cannot change it then, so catalogs on different minors are reported where they are used, as [SameMinorCatalogsDisagree](STATUS_SAME_MINOR_CATALOGS_DISAGREE).
 
+A catalog entry which nothing reads with `catalog:` installs nothing, so it is never compared, whether or not the group matches it. To move packages onto catalog entries, use a [catalog](VERSION_GROUP_CATALOG) group.
+
 [`update`](COMMAND_UPDATE) only raises such a catalog entry within its current minor while something in the group does not use `catalog:` to read it.
 
 ## Configuration

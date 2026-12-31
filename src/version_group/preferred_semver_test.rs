@@ -2113,8 +2113,11 @@ mod highest_or_lowest {
       .with_pnpm_catalogs("catalog:\n  foo: \">=1.2.0 <3.0.0\"\n")
       .with_packages(vec![
         json!({"name": "package-a", "version": "0.0.0", "dependencies": {"foo": "github:a/foo#semver:^1.0.1"}}),
+        // What reads the entry is what makes it count
+        json!({"name": "package-b", "version": "0.0.0", "devDependencies": {"foo": "catalog:"}}),
       ])
       .with_semver_group(json!({"dependencyTypes": ["prod"], "range": "*"}))
+      .with_version_group(json!({"dependencies": ["foo"], "dependencyTypes": ["dev"], "isIgnored": true}))
       .with_version_group(json!({"dependencies": ["foo"], "preferVersion": "highestSemver"}))
       .run()
       .await;

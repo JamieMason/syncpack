@@ -3829,8 +3829,12 @@ mod path_specifiers_by_owner {
           "config/ov.yaml",
           "catalog:\n  w: workspace:./packages/a/\noverrides:\n  w: workspace:../packages/a\n",
         )],
-        json!({"name": "root", "version": "0.0.0"}),
-        vec![json!({"dependencies": ["w"], "preferVersion": "highestSemver"})],
+        // What reads the entry is what makes it count
+        json!({"name": "root", "version": "0.0.0", "dependencies": {"w": "catalog:"}}),
+        vec![
+          json!({"dependencies": ["w"], "dependencyTypes": ["prod"], "isIgnored": true}),
+          json!({"dependencies": ["w"], "preferVersion": "highestSemver"}),
+        ],
       )
     };
     let ctx = build().run().await;

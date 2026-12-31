@@ -250,16 +250,21 @@ async fn a_star_semver_group_keeps_the_only_version_beside_an_entry_fix_cannot_w
 async fn same_range_leaves_an_instance_which_would_stop_satisfying_an_entry_fix_cannot_write() {
   let project = Project::new(
     catalog_of("\"2.2\""),
-    vec![package("a", "npm:react@^2.0.0")],
-    json!({"dependencies": ["react"], "policy": "sameRange"}),
+    vec![package("a", "npm:react@^2.0.0"), reader("b")],
+    json!({"dependencies": ["react"], "dependencyTypes": ["!dev"], "policy": "sameRange"}),
   )
   .with_semver_group(json!({"dependencyTypes": ["pnpmCatalog:shared"], "range": "<="}))
   .with_semver_group(json!({"dependencyTypes": ["prod"], "range": ""}));
   assert_parity(
     project,
-    &["a: SemverRangeMismatch npm:react@2.0.0", "policy: SemverRangeMismatch <=2.2"],
+    &[
+      "a: SemverRangeMismatch npm:react@2.0.0",
+      "b: IsCatalog catalog:shared",
+      "policy: SemverRangeMismatch <=2.2",
+    ],
     &[
       "a: SatisfiesSameRangeOverSemverRange npm:react@^2.0.0",
+      "b: IsCatalog catalog:shared",
       "policy: SemverRangeMismatchInConfigDependency <=2.2",
     ],
   )
@@ -289,17 +294,19 @@ async fn semver_range_only() {
 async fn same_minor() {
   let project = Project::new(
     catalog_of("18.1.0"),
-    vec![package("a", "18.2.0")],
-    json!({"dependencies": ["react"], "policy": "sameMinor", "preferVersion": "highestSemver"}),
+    vec![package("a", "18.2.0"), reader("b")],
+    json!({"dependencies": ["react"], "dependencyTypes": ["!dev"], "policy": "sameMinor", "preferVersion": "highestSemver"}),
   );
   assert_parity(
     project,
     &[
       "a: SatisfiesSameMinorGroup 18.2.0",
+      "b: IsCatalog catalog:shared",
       "policy: DiffersToHighestOrLowestSemverMinor 18.2.0",
     ],
     &[
       "a: SatisfiesSameMinorGroup 18.2.0",
+      "b: IsCatalog catalog:shared",
       "policy: BreaksSameMinorInConfigDependency 18.2.0",
     ],
   )
@@ -310,14 +317,19 @@ async fn same_minor() {
 async fn same_minor_beside_a_local_package() {
   let project = Project::new(
     catalog_of("18.1.0"),
-    vec![json!({"name": "react", "version": "18.2.0"}), package("a", "~18.2.0")],
-    json!({"dependencies": ["react"], "policy": "sameMinor"}),
+    vec![json!({"name": "react", "version": "18.2.0"}), package("a", "~18.2.0"), reader("b")],
+    json!({"dependencies": ["react"], "dependencyTypes": ["!dev"], "policy": "sameMinor"}),
   );
   assert_parity(
     project,
-    &["a: SatisfiesSameMinorGroup ~18.2.0", "policy: DiffersToLocalMinor 18.2.0"],
     &[
       "a: SatisfiesSameMinorGroup ~18.2.0",
+      "b: IsCatalog catalog:shared",
+      "policy: DiffersToLocalMinor 18.2.0",
+    ],
+    &[
+      "a: SatisfiesSameMinorGroup ~18.2.0",
+      "b: IsCatalog catalog:shared",
       "policy: DiffersToLocalMinorInConfigDependency 18.2.0",
     ],
   )
@@ -439,4 +451,10 @@ async fn a_custom_type_on_a_plain_setting() {
     ],
   )
   .await;
+}
+
+/// A package which reads the shared entry, outside the group under test, so
+/// the entry counts there.
+fn reader(name: &str) -> Value {
+  json!({"name": name, "version": "1.0.0", "devDependencies": {"react": "catalog:shared"}})
 }

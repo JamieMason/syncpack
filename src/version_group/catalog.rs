@@ -1,5 +1,8 @@
 use {
-  super::{Dependencies, DependencyCore, L1, L3, L4, L5, alias_package_mismatch::odd_aliases, plainest},
+  super::{
+    Dependencies, DependencyCore, L1, L3, L4, L5, alias_package_mismatch::odd_aliases, plainest,
+    preferred_range::mark_unless_its_range_mismatches,
+  },
   crate::{
     catalog_name::CatalogName,
     catalog_strategy::CatalogStrategy,
@@ -9,6 +12,7 @@ use {
   },
   itertools::Itertools,
   log::debug,
+  std::collections::HashSet,
   std::{collections::HashMap, rc::Rc},
 };
 
@@ -317,6 +321,42 @@ pub(super) fn reference_to(catalog_name: &CatalogName, dep: &DependencyCore, are
     Some((first, rest)) if rest.iter().all(|other| other.get_raw() == first.get_raw()) => Rc::clone(first),
     _ => catalog_name.target_specifier(),
   }
+}
+
+/// Mark each entry of these dependencies which nothing will read once `fix`
+/// has run, which leaves it out of its dependency's `peers`.
+pub(super) fn leave_out_unread_entries(dependencies: &Dependencies, ctx: &Context) {
+  let read = entries_read_once_written(ctx);
+  for dep in dependencies.values() {
+    for &idx in &dep.instances {
+      let entry = &ctx.instances[idx.0];
+      if let Some(catalog_name) = entry.catalog_name() {
+        let is_unread = !read.contains(&(catalog_name.clone(), entry.descriptor.name.clone()));
+        entry.is_unread_definition.set(is_unread);
+        if is_unread {
+          debug!("{L3}nothing reads '{}'", entry.id);
+          mark_unless_its_range_mismatches(entry, ValidInstance::IsCatalogDefinition, 3);
+        }
+      }
+    }
+  }
+}
+
+/// Every entry which some instance, or one `fix` is about to add, reads.
+fn entries_read_once_written(ctx: &Context) -> HashSet<(CatalogName, Name)> {
+  ctx
+    .instances
+    .iter()
+    .filter(|instance| !instance.is_catalog_instance() && !instance.will_be_removed())
+    .filter_map(|instance| match &*instance.specifier_once_written() {
+      Specifier::Catalog(catalog) => Some((
+        ctx.catalog_strategy.resolve(catalog.name.as_deref()),
+        instance.descriptor.name.clone(),
+      )),
+      _ => None,
+    })
+    .chain(ctx.entries_to_add.keys().cloned())
+    .collect()
 }
 
 /// The entries of `catalog_names` which another group judges.
