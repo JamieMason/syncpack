@@ -325,8 +325,9 @@ async fn the_local_package_decides_the_minor() {
 #[tokio::test]
 async fn another_major_than_the_local_package_is_left_for_you_to_choose() {
   let found = beside_a_local_package(Some("highestSemver"), &["2.0.0", "1.2.0"]).await;
-  let states: Vec<InstanceState> = found.into_iter().map(|(state, _)| state).collect();
-  assert_eq!(states, vec![InstanceState::unfixable(SameMinorHasMajorMismatch); 3]);
+  let mismatched = |expected: &str| (InstanceState::unfixable(SameMinorHasMajorMismatch), expected.to_string());
+  // Nothing moves across a major, but the local version is what is expected
+  assert_eq!(found, vec![mismatched("1.1.0"); 3]);
 }
 
 #[tokio::test]

@@ -456,7 +456,7 @@ async fn an_entry_outside_the_group_of_another_major_than_the_local_package_is_l
     &all,
     &[
       "/catalog 18.2.0 IsCatalogDefinition 18.2.0",
-      "a catalog: SameMinorHasMajorMismatch catalog:",
+      "a catalog: SameMinorHasMajorMismatch 19.1.0",
     ],
   )
   .await;
@@ -474,8 +474,8 @@ async fn nothing_reading_an_entry_outside_the_group_moves_while_majors_differ() 
     &all,
     &[
       "/catalog 18.2.0 IsCatalogDefinition 18.2.0",
-      "a catalog: SameMinorHasMajorMismatch catalog:",
-      "b 19.0.0 SameMinorHasMajorMismatch 19.0.0",
+      "a catalog: SameMinorHasMajorMismatch 18.1.0",
+      "b 19.0.0 SameMinorHasMajorMismatch 18.1.0",
     ],
   )
   .await;

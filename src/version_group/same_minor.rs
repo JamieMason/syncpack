@@ -113,10 +113,9 @@ fn visit_dependency(prefer_version: &Option<PreferVersion>, dep: &DependencyCore
     .collect();
   if !all_named_majors_agree(&every_version) {
     debug!("{L2}instances have differing MAJOR versions");
-    mark_each_unfixable(&versioned, UnfixableInstance::SameMinorHasMajorMismatch);
-    if let Some(local_specifier) = &local_specifier {
-      let off_the_local_minor: Vec<&Instance> = off_the_minor_of(&elsewhere, local_specifier).collect();
-      mark_each_unfixable(&off_the_local_minor, UnfixableInstance::SameMinorHasMajorMismatch);
+    match &local_specifier {
+      Some(local_specifier) => report_majors_beside_local_package(versioned, &elsewhere, local_specifier),
+      None => mark_each_unfixable(&versioned, UnfixableInstance::SameMinorHasMajorMismatch),
     }
     return;
   }
@@ -261,6 +260,22 @@ fn visit_unversioned(instance: &Instance, dep: &DependencyCore, ctx: &Context, h
   } else {
     debug!("{L5}it has no version number");
     instance.mark_unfixable(UnfixableInstance::SameMinorNonSemverMismatch);
+  }
+}
+
+/// Nothing moves across a major, but the local package's version is still the
+/// one everything which depends on it is expected to have.
+fn report_majors_beside_local_package(
+  versioned: Vec<&Instance>,
+  elsewhere: &[(&Instance, Rc<Specifier>)],
+  local_specifier: &Rc<Specifier>,
+) {
+  for instance in versioned.into_iter().chain(off_the_minor_of(elsewhere, local_specifier)) {
+    if instance.is_local_instance {
+      instance.mark_unfixable(UnfixableInstance::SameMinorHasMajorMismatch);
+    } else {
+      instance.mark_unfixable_expecting(UnfixableInstance::SameMinorHasMajorMismatch, local_specifier);
+    }
   }
 }
 
