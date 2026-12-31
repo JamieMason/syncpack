@@ -4,8 +4,7 @@
 //! - The packages can be read in any order.
 //! - Every instance is judged.
 //! - What `fix` would change is a change.
-//! - Once `fix` has run, `lint` finds nothing at fault which it did not first
-//!   show as something `fix` cannot mend.
+//! - Once `fix` has run, `lint` finds nothing at fault which it did not first show as something `fix` cannot mend.
 
 use {
   crate::{

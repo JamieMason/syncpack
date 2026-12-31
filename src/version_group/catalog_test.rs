@@ -3649,8 +3649,7 @@ mod what_a_catalog_cannot_hold {
 
 /// What a custom type reads from a catalog is a definition, like any other.
 mod custom_types_which_read_a_catalog {
-  use super::*;
-  use crate::test::after_fix::before_and_after_fix;
+  use {super::*, crate::test::after_fix::before_and_after_fix};
 
   fn members(builder: TestBuilder, custom_type: serde_json::Value) -> TestBuilder {
     builder

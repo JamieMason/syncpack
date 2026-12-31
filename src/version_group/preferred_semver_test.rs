@@ -6616,8 +6616,7 @@ async fn an_alias_stays_reported_once_a_git_url_allows_any_tagged_version() {
 /// A path in a pnpm file is where it points to, and one in a package.json is
 /// read from that file's folder when the two are compared.
 mod paths_shared_with_a_pnpm_file {
-  use super::*;
-  use crate::test::after_fix::before_and_after_fix;
+  use {super::*, crate::test::after_fix::before_and_after_fix};
 
   async fn found(workspace: &str, override_file: Option<&str>, manifest: &str, specifier: &str) -> Vec<String> {
     let new = || {

@@ -3752,7 +3752,10 @@ async fn update_offers_nothing_to_a_config_dependency_catalog() {
 /// What a config dependency holds cannot be written, so `update` lists its
 /// newer version, and offers that version to nothing which agrees with it
 mod entries_of_config_dependencies {
-  use {super::*, crate::commands::update::blocked_updates, crate::test::builder::TestBuilder};
+  use {
+    super::*,
+    crate::{commands::update::blocked_updates, test::builder::TestBuilder},
+  };
 
   const ENTRY: &str = "react in /overrides of node_modules/.pnpm-config/@acme/policy";
   const PACKAGE: &str = "react in /dependencies of package-a";

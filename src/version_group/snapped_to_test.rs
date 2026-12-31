@@ -1,8 +1,9 @@
 use {
   crate::{
     instance::{FixableInstance::*, InstanceState, SemverGroupAndVersionConflict::*, SuspectInstance::*, ValidInstance::*},
-    test::{after_fix::before_and_after_fix, after_update::update_then_lint},
     test::{
+      after_fix::before_and_after_fix,
+      after_update::update_then_lint,
       builder::TestBuilder,
       expect::{ExpectedInstance, expect},
     },

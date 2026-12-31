@@ -3,7 +3,11 @@
 
 use {
   super::{same_minor, same_range},
-  crate::{context::Context, instance::Instance, specifier::Specifier, specifier::update_target::UpdateTarget},
+  crate::{
+    context::Context,
+    instance::Instance,
+    specifier::{Specifier, update_target::UpdateTarget},
+  },
   std::rc::Rc,
 };
 

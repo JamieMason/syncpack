@@ -2,7 +2,11 @@
 //! as after `fix` removes the last entry of a banned one. They are known names
 //! which no instance has.
 
-use {super::Config, crate::catalog_strategy::CatalogStrategy, crate::dependency::DependencyType, std::collections::BTreeSet};
+use {
+  super::Config,
+  crate::{catalog_strategy::CatalogStrategy, dependency::DependencyType},
+  std::collections::BTreeSet,
+};
 
 /// A named catalog which the config names and the project lacks. The default
 /// catalog is not one of these: naming it is like naming `pnpmOverrides`.

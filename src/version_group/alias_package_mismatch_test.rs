@@ -1,6 +1,8 @@
 use {
-  crate::cli::UpdateTarget,
-  crate::test::{after_fix::before_and_after_fix, after_update::update_then_lint, builder::TestBuilder},
+  crate::{
+    cli::UpdateTarget,
+    test::{after_fix::before_and_after_fix, after_update::update_then_lint, builder::TestBuilder},
+  },
   serde_json::{Value, json},
 };
 

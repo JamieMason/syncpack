@@ -12,8 +12,10 @@ use {
   },
   itertools::Itertools,
   log::debug,
-  std::collections::HashSet,
-  std::{collections::HashMap, rc::Rc},
+  std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+  },
 };
 
 /// What an instance of a dependency missing from a catalog should be, or why it cannot be fixed.

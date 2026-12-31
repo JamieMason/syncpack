@@ -6,8 +6,7 @@ use {
   crate::{
     catalog_name::CatalogName,
     context::Context,
-    instance::Name,
-    instance::{FixableInstance, Instance, SuspectInstance, UnfixableInstance, ValidInstance},
+    instance::{FixableInstance, Instance, Name, SuspectInstance, UnfixableInstance, ValidInstance},
     specifier::Specifier,
   },
   log::debug,

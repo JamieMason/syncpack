@@ -5,8 +5,8 @@
 //! - Each `/`-separated part then matches one name. Empty parts and `.` are dropped, and `<name>/..` is resolved.
 //! - A part which is exactly `**` matches any number of names. Anywhere else `**` is `*`.
 //! - `*` and `?` never match `/`, nor a name starting with `.` unless the part itself starts with `.`.
-//! - `[...]` classes (with `!` or `^` to negate, and `[:alpha:]` and the like), and the extglobs `@(a|b)`, `?(a|b)`, `*(a|b)`,
-//!   `+(a|b)` and `!(a|b)`.
+//! - `[...]` classes (with `!` or `^` to negate, and `[:alpha:]` and the like), and the extglobs `@(a|b)`, `?(a|b)`, `*(a|b)`, `+(a|b)` and
+//!   `!(a|b)`.
 //! - A backslash escapes the character after it.
 //!
 //! Unlike node-glob, a leading `/` is read from the project's root.

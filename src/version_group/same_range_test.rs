@@ -1017,8 +1017,7 @@ async fn an_instance_which_is_already_mismatched_is_not_counted_as_following_its
 /// With no version among them, instances can only be told to be the same as
 /// each other or not, as in every other kind of version group.
 mod specifiers_with_no_version {
-  use super::*;
-  use crate::test::after_fix::before_and_after_fix;
+  use {super::*, crate::test::after_fix::before_and_after_fix};
 
   async fn found(a: &str, b: &str) -> Vec<String> {
     let new = || {

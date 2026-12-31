@@ -203,8 +203,7 @@ pub enum ValidInstance {
   /// - ✓ No semver group asks for a range which could be written on it
   IsIdenticalToSnapTarget,
   /// - ✓ Instance is in a snapped to version group
-  /// - ✓ Instance is identical to its snap target, a `workspace:` specifier
-  ///   with no version
+  /// - ✓ Instance is identical to its snap target, a `workspace:` specifier with no version
   /// - ! Its semver group asks for a different range, and the target wins
   IsIdenticalToSnapTargetOverSemverRange,
   /// - ✓ Instance is written differently from the matching snapTo instance, as its semver group asks
@@ -335,8 +334,7 @@ pub enum UnfixableInstance {
   /// - ✘ Instance uses `workspace:` for a package which is not developed in this monorepo
   /// - ? It cannot be installed, so we have to ask what was meant
   DependsOnMissingLocalPackage,
-  /// - ✓ Instance is in a version group where the local package's version
-  ///   decides
+  /// - ✓ Instance is in a version group where the local package's version decides
   /// - ✘ Two packages in this monorepo share the name it depends on
   /// - ? There is no one local version to follow
   DependsOnDuplicateLocalPackage,
@@ -400,18 +398,15 @@ pub enum UnfixableInstance {
   /// - Carries the target catalog name.
   MissingFromCatalogAndBannedFromCatalog(CatalogName),
   /// - ✓ Instance's dependency is missing from the catalog it is to use
-  /// - ✘ The entry `fix` would add would not satisfy the version group which
-  ///   judges it, and `fix` could not correct that
+  /// - ✘ The entry `fix` would add would not satisfy the version group which judges it, and `fix` could not correct that
   /// - ! Nothing is added
   MissingFromCatalogAndMismatchesInCatalog(CatalogName),
   /// - ✓ Instance's dependency is missing from the catalog it is to use
-  /// - ✘ The snapTo group which judges that catalog entry finds it in no
-  ///   target
+  /// - ✘ The snapTo group which judges that catalog entry finds it in no target
   /// - ! Nothing is added
   MissingFromCatalogAndMissingSnapTarget(CatalogName),
   /// - ✓ Instance's dependency is missing from the catalog it is to use
-  /// - ✘ The snapTo group which judges that catalog entry has a target listing
-  ///   different versions which could each be meant
+  /// - ✘ The snapTo group which judges that catalog entry has a target listing different versions which could each be meant
   /// - ! Nothing is added
   MissingFromCatalogAndAmbiguousSnapTarget(CatalogName),
   /// - ✓ Instance is in a catalog version group
@@ -421,8 +416,7 @@ pub enum UnfixableInstance {
   /// - ? Syncpack cannot determine which catalog the dependency belongs to
   NotUsingCatalogAndCatalogUnknown,
   /// - ✓ Project uses pnpm
-  /// - ✓ `fix` would write a `workspace:`, `file:` or `link:` specifier into a
-  ///   catalog
+  /// - ✓ `fix` would write a `workspace:`, `file:` or `link:` specifier into a catalog
   /// - ✘ The pnpm named by `packageManager` reads that protocol in a catalog
   /// - ? pnpm would refuse to install, so nothing is changed
   CatalogCannotHoldSpecifier,
@@ -506,8 +500,7 @@ pub enum UnfixableInstance {
   /// - ✘ Others use `catalog:`, so it must too, and syncpack cannot write it
   DiffersToCatalogInConfigDependency,
   /// - ✓ Instance is in a config dependency, in a catalog version group
-  /// - ✘ A catalog defines it, or will once `fix` has added it, and syncpack
-  ///   cannot write this instance to use it
+  /// - ✘ A catalog defines it, or will once `fix` has added it, and syncpack cannot write this instance to use it
   NotUsingCatalogInConfigDependency,
   /// - ✓ Instance is in a config dependency and must use `catalog:`
   /// - ✘ No catalog defines it, and `fix` adds nothing
@@ -564,8 +557,8 @@ pub enum SuspectInstance {
   /// - ! This is a misconfiguration resulting in this instance being orphaned
   DependsOnMissingSnapTarget,
   /// - ✓ Instance is in a snapped to version group
-  /// - ✘ The entries of the snapped to package which could be meant for it,
-  ///   narrowed by name and then dependency type, have different versions
+  /// - ✘ The entries of the snapped to package which could be meant for it, narrowed by name and then dependency type, have different
+  ///   versions
   /// - ! Syncpack cannot tell which of them is meant
   DependsOnAmbiguousSnapTarget,
   /// - ✓ Instance uses the catalog: protocol (bare `catalog:` or `catalog:name`)

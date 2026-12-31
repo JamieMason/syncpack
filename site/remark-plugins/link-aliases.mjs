@@ -115,13 +115,15 @@ export function linkAliases() {
     STATUS_DIFFERS_TO_CATALOG_AND_CATALOGS_DISAGREE: '/status/differs-to-catalog-and-catalogs-disagree/',
     STATUS_DIFFERS_TO_CATALOG_IN_CONFIG_DEPENDENCY: '/status/differs-to-catalog-in-config-dependency/',
     STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER: '/status/differs-to-highest-or-lowest-semver/',
-    STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_IN_CONFIG_DEPENDENCY: '/status/differs-to-highest-or-lowest-semver-in-config-dependency/',
+    STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_IN_CONFIG_DEPENDENCY:
+      '/status/differs-to-highest-or-lowest-semver-in-config-dependency/',
     STATUS_DIFFERS_TO_HIGHEST_OR_LOWEST_SEMVER_MINOR: '/status/differs-to-highest-or-lowest-semver-minor/',
     STATUS_DIFFERS_TO_LOCAL: '/status/differs-to-local/',
     STATUS_DIFFERS_TO_LOCAL_IN_CONFIG_DEPENDENCY: '/status/differs-to-local-in-config-dependency/',
     STATUS_DIFFERS_TO_CATALOG_MINOR: '/status/differs-to-catalog-minor/',
     STATUS_DIFFERS_TO_CATALOG_MINOR_AND_CATALOGS_DISAGREE: '/status/differs-to-catalog-minor-and-catalogs-disagree/',
-    STATUS_DIFFERS_TO_CATALOG_MINOR_AND_MISSING_FROM_CATALOG: '/status/differs-to-catalog-minor-and-missing-from-catalog/',
+    STATUS_DIFFERS_TO_CATALOG_MINOR_AND_MISSING_FROM_CATALOG:
+      '/status/differs-to-catalog-minor-and-missing-from-catalog/',
     STATUS_DIFFERS_TO_CATALOG_MINOR_IN_CONFIG_DEPENDENCY: '/status/differs-to-catalog-minor-in-config-dependency/',
     STATUS_DIFFERS_TO_LOCAL_MINOR: '/status/differs-to-local-minor/',
     STATUS_DIFFERS_TO_LOCAL_MINOR_IN_CONFIG_DEPENDENCY: '/status/differs-to-local-minor-in-config-dependency/',
