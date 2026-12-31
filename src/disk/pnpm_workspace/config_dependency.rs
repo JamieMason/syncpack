@@ -67,7 +67,9 @@ fn resolve_entry<T: DiskIo>(io: &T, name: &str, package_dir: &Path, entry: &str)
     reason,
   };
   let relative = Path::new(entry);
-  if relative.is_absolute() || entry.contains(':') {
+  // Not `is_absolute`: on Windows a path starting `/` or `\` without a drive
+  // is not absolute, but it still leaves the package
+  if relative.has_root() || entry.contains(':') {
     return Err(invalid("it must be a path relative to the package"));
   }
   if !has_yaml_extension(relative) {
