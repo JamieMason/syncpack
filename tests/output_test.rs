@@ -262,6 +262,7 @@ fn fix_reports_what_it_fixed_and_what_it_could_not() {
           "= Default Version Group ========================================================",
           "   2x foo",
           "      ✓ 2.0.0 ← 1.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
+          "",
           unfixable,
           "✗ Issues found\n",
         ]
@@ -277,6 +278,7 @@ fn fix_reports_what_it_fixed_and_what_it_could_not() {
         &[
           "= Default Version Group ========================================================",
           "   2x ✓ foo 2.0.0",
+          "",
           unfixable,
           "✗ Issues found\n",
         ]
@@ -494,6 +496,7 @@ fn lines_held_back_are_printed_before_a_warning() {
     [
       "   2x foo",
       "      ✓ 2.0.0 ← 1.0.0 in package.json at .dependencies (DiffersToHighestOrLowestSemver)",
+      "",
       "! Some issues remain which cannot be fixed automatically, run syncpack lint to view them",
       "✗ Issues found",
     ]
@@ -505,11 +508,11 @@ fn only_the_chosen_log_levels_are_printed() {
   let warning = "! Some issues remain which cannot be fixed automatically, run syncpack lint to view them\n";
   let error = "✗ Issues found\n";
   for (levels, expected) in [
-    (None, format!("{warning}{error}")),
+    (None, format!("\n{warning}{error}")),
     (Some("error,warn"), format!("{warning}{error}")),
     (Some("warn"), warning.to_string()),
     (Some("error"), error.to_string()),
-    (Some("info"), String::new()),
+    (Some("info"), "\n".to_string()),
   ] {
     let mut args = vec!["fix", "--dry-run"];
     args.extend(levels.iter().flat_map(|levels| ["--log-levels", *levels]));

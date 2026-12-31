@@ -5,6 +5,7 @@ use {
     context::Context,
     instance::Instance,
     json_pointer,
+    logger::info_line,
     source::FormatMismatch,
     version_group::{DependencyCore, VersionGroup},
   },
@@ -69,7 +70,7 @@ impl FixReporter for PrettyFixReporter {
   }
 
   fn on_unfixable_warning(&self) {
-    println!(" ");
+    info_line!("");
     log::warn!("Some issues remain which cannot be fixed automatically, run syncpack lint to view them");
   }
 }
