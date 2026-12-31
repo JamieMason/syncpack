@@ -2110,6 +2110,26 @@ mod ambiguous_catalog {
   use super::*;
 
   #[tokio::test]
+  async fn the_highest_catalog_version_is_expected_of_an_instance_which_must_choose_a_catalog() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("catalog:\n  react: 18.2.0\ncatalogs:\n  next:\n    react: 18.3.0\n")
+      .with_packages(vec![
+        json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"react": "18.4.0"}}),
+      ])
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+      .run()
+      .await;
+    let package = ctx
+      .instances
+      .iter()
+      .find(|instance| instance.id == "react in /dependencies of pkg-a")
+      .unwrap();
+    assert_eq!(package.state.borrow().get_name(), "NotUsingCatalogAndCatalogUnknown");
+    let expected = package.expected_specifier.borrow().as_ref().map(|s| s.get_raw().to_string());
+    assert_eq!(expected.as_deref(), Some("18.3.0"));
+  }
+
+  #[tokio::test]
   async fn catalog_group_dep_not_in_any_of_multiple_catalogs() {
     // 2+ catalogs exist, dep `react` defined in 0 of them → cannot infer which
     // catalog the user intended → Unfixable::NotUsingCatalogAndCatalogUnknown.

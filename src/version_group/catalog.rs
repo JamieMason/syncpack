@@ -144,7 +144,7 @@ fn visit_instance(
     return mark_missing_from_catalog(instance, &missing, dep, ctx);
   }
   if catalog_count >= 2 {
-    return mark_catalog_unknown(instance, catalog_count);
+    return mark_catalog_unknown(instance, dep, ctx, catalog_count);
   }
   if defining_catalogs.is_empty() && catalog_count == 0 {
     return mark_cannot_infer_catalog_file(instance, ctx);
@@ -261,11 +261,18 @@ fn config_dependency_owning(catalog_name: &CatalogName, ctx: &Context) -> Option
 }
 
 /// With 2 or more catalogs, a dependency defined in none or several of them
-/// could be pointed at any of them. Syncpack does not pick one.
-fn mark_catalog_unknown(instance: &Instance, catalog_count: usize) {
+/// could be pointed at any of them. Syncpack does not pick one, but shows the
+/// highest version which those defining it give.
+fn mark_catalog_unknown(instance: &Instance, dep: &DependencyCore, ctx: &Context, catalog_count: usize) {
   debug!("{L3}dep is defined in zero or 2+ of {catalog_count} catalogs — ambiguous");
   debug!("{L4}mark as NotUsingCatalogAndCatalogUnknown");
-  instance.mark_unfixable(UnfixableInstance::NotUsingCatalogAndCatalogUnknown);
+  let name = &instance.descriptor.name;
+  let entries = entries_in_catalogs(ctx.catalogs_defining(name), dep, &ctx.instances).filter(|entry| entry.descriptor.name == *name);
+  let state = UnfixableInstance::NotUsingCatalogAndCatalogUnknown;
+  match version_in_catalogs(entries, true) {
+    Some(version) => instance.mark_unfixable_expecting(state, &version),
+    None => instance.mark_unfixable(state),
+  };
 }
 
 /// With no catalogs and a strategy which cannot create one, there is no file
@@ -320,6 +327,18 @@ pub(super) fn entries_held_elsewhere<'a>(
 ) -> impl Iterator<Item = &'a Instance> {
   let is_held_here = move |entry: &Instance| dep.instances.iter().any(|idx| std::ptr::eq(&arena[idx.0], entry));
   entries_in_catalogs(catalog_names, dep, arena).filter(move |entry| !is_held_here(entry))
+}
+
+/// The highest, or lowest, version which catalog `entries` give.
+pub(super) fn version_in_catalogs<'a>(entries: impl Iterator<Item = &'a Instance>, prefer_highest: bool) -> Option<Rc<Specifier>> {
+  let versions = entries
+    .map(Instance::specifier_once_written)
+    .filter(|specifier| specifier.get_node_version().is_some())
+    .collect::<Vec<_>>();
+  match prefer_highest {
+    true => plainest::highest(versions),
+    false => plainest::lowest(versions),
+  }
 }
 
 /// The entries which `catalog_names` give the dependency, whichever group
