@@ -6,6 +6,10 @@ use {
   colored::{ColoredString, Colorize},
 };
 
+#[cfg(test)]
+#[path = "deprecated_test.rs"]
+mod deprecated_test;
+
 /// What to tell someone who runs a command which v14 does not have.
 pub struct Notice {
   /// The command, and what became of it.
@@ -76,25 +80,34 @@ pub const SET_SEMVER_RANGES: Notice = Notice {
 /// Print the notice for a command which v14 does not have. Always an error:
 /// the command did not do what was asked of it.
 pub fn run(_ctx: Context, notice: &Notice) -> Result<Context, SyncpackError> {
-  eprintln!("{}", "Deprecated in syncpack v14".red().bold());
-  eprintln!();
-  eprintln!("{}", notice.title.yellow().bold());
-  eprintln!();
-  for paragraph in notice.explanation {
-    paragraph().iter().for_each(|line| eprintln!("{line}"));
-    eprintln!();
-  }
-  eprintln!("{}", notice.example_heading.bold());
-  eprintln!();
-  eprintln!("  {}", "# v13".dimmed());
-  eprintln!("  {}", notice.v13_command.dimmed());
-  eprintln!();
-  eprintln!("  {}", "# v14".dimmed());
-  eprintln!("  {}", notice.v14_command.coloured());
-  eprintln!();
-  eprintln!("{}", notice.url.blue().underline());
-  eprintln!();
+  eprint!("{}", render(notice));
   Err(SyncpackError::DeprecatedCommand)
+}
+
+/// The whole text of a notice, ending with a blank line
+fn render(notice: &Notice) -> String {
+  let mut lines = vec![
+    "Deprecated in syncpack v14".red().bold().to_string(),
+    String::new(),
+    notice.title.yellow().bold().to_string(),
+    String::new(),
+  ];
+  for paragraph in notice.explanation {
+    lines.extend(paragraph());
+    lines.push(String::new());
+  }
+  lines.extend([
+    notice.example_heading.bold().to_string(),
+    String::new(),
+    format!("  {}", "# v13".dimmed()),
+    format!("  {}", notice.v13_command.dimmed()),
+    String::new(),
+    format!("  {}", "# v14".dimmed()),
+    format!("  {}", notice.v14_command.coloured()),
+    String::new(),
+    notice.url.blue().underline().to_string(),
+  ]);
+  lines.join("\n") + "\n\n"
 }
 
 impl Replacement {

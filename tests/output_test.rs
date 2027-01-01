@@ -285,8 +285,18 @@ fn a_command_which_v14_does_not_have_says_what_replaced_it() {
     ),
   ];
   for (command, expected) in cases {
-    let (_, stderr, code) = run("json-reporter", &[command]);
+    let (stdout, stderr, code) = run("json-reporter", &[command]);
+    assert_eq!(stdout, "", "{command}");
     assert_eq!((stderr, code), (expected, 1), "{command}");
+  }
+  // These two have no paragraph of their own: the title shows which notice each was given
+  for (command, title) in [
+    ("fix-mismatches", "fix-mismatches → fix"),
+    ("list-mismatches", "list-mismatches → lint"),
+  ] {
+    let (stdout, stderr, code) = run("json-reporter", &[command]);
+    assert_eq!((stdout.as_str(), stderr.lines().nth(2), code), ("", Some(title), 1), "{command}");
+    assert!(stderr.ends_with("✗ Deprecated command\n"), "{command}: {stderr}");
   }
 }
 
