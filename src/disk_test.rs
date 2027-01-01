@@ -2494,6 +2494,14 @@ mod files_on_the_real_disk {
   }
 
   #[test]
+  fn writing_bytes_creates_the_folders_which_do_not_exist_yet() {
+    let tree = Tree::holding("write-into-missing-folders", &[]);
+    let path = tree.0.join("cache").join("syncpack").join("cache.json");
+    LiveDiskIo::new().write_bytes(&path, b"{}").expect("the folders are created");
+    assert_eq!(fs::read(&path).expect("read"), b"{}");
+  }
+
+  #[test]
   fn pnpm_workspace_yaml_keeps_crlf_through_a_read_and_a_write() {
     let before = crlf(&["packages:", "  - 'packages/*'"]);
     let tree = Tree::holding("crlf-pnpm-workspace", &[("pnpm-workspace.yaml", &before)]);

@@ -3,9 +3,16 @@
 
 use std::{
   env, fs,
+  io::{Read, Write},
+  net::{TcpListener, TcpStream},
   path::{Path, PathBuf},
   process::Command,
-  sync::atomic::{AtomicUsize, Ordering},
+  sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+  },
+  thread,
+  time::{SystemTime, UNIX_EPOCH},
 };
 
 /// The variables of the parent environment which syncpack is given
@@ -115,4 +122,58 @@ pub fn run(command: &mut Command) -> (String, String, i32) {
     String::from_utf8(output.stderr).expect("syncpack stderr was not valid UTF-8"),
     code,
   )
+}
+
+/// A registry cache file with one entry for `url`, written just now
+pub fn fresh_cache(url: &str, version: &str) -> String {
+  let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+  format!(r#"{{ "entries": {{ "{url}": {{ "cached_at": {now}, "data": {{ "name": "react", "versions": ["{version}"] }} }} }} }}"#)
+}
+
+/// A loopback registry which gives every request the same answer, and keeps what it was sent
+pub struct Registry {
+  pub port: u16,
+  requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl Registry {
+  /// Answers with `status` and no body
+  pub fn answering(status: &str) -> Self {
+    Self::serving(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+  }
+
+  /// Answers with `response`, which is a whole HTTP response
+  pub fn serving(response: String) -> Self {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+    let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(Mutex::new(vec![]));
+    let seen = Arc::clone(&requests);
+    // Detached: it blocks in `accept` until the test process exits
+    thread::spawn(move || {
+      for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { break };
+        seen.lock().expect("requests lock").push(read_request(&mut stream));
+        stream.write_all(response.as_bytes()).ok();
+      }
+    });
+    Self { port, requests }
+  }
+
+  /// Every request so far, in lowercase
+  pub fn received(&self) -> String {
+    self.requests.lock().expect("requests lock").join("\n").to_ascii_lowercase()
+  }
+}
+
+/// What the client sent, up to the end of its headers
+fn read_request(stream: &mut TcpStream) -> String {
+  let mut request = Vec::new();
+  let mut chunk = [0u8; 1024];
+  while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+    match stream.read(&mut chunk) {
+      Ok(0) | Err(_) => break,
+      Ok(read) => request.extend_from_slice(&chunk[..read]),
+    }
+  }
+  String::from_utf8_lossy(&request).into_owned()
 }

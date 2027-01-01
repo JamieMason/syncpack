@@ -35,21 +35,21 @@ fn unix_now() -> u64 {
   SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn cache_path() -> PathBuf {
-  PathBuf::from("/tmp/syncpack-test/cache.json")
+fn cache_path(disk: &MockDiskIo) -> PathBuf {
+  disk.root().join("cache").join("cache.json")
 }
 
 #[test]
 fn load_with_no_existing_file_returns_empty() {
   let disk = MockDiskIo::new();
-  let cache = Cache::load(&disk, cache_path());
+  let cache = Cache::load(&disk, cache_path(&disk));
   assert!(cache.lookup("https://registry.npmjs.org/react").is_none());
 }
 
 #[test]
 fn store_then_lookup_returns_cached() {
   let disk = MockDiskIo::new();
-  let cache = Cache::load(&disk, cache_path());
+  let cache = Cache::load(&disk, cache_path(&disk));
 
   cache.store("https://registry.npmjs.org/react", pkg("react", &["18.0.0"]));
 
@@ -60,7 +60,7 @@ fn store_then_lookup_returns_cached() {
 #[test]
 fn distinct_urls_do_not_collide() {
   let disk = MockDiskIo::new();
-  let cache = Cache::load(&disk, cache_path());
+  let cache = Cache::load(&disk, cache_path(&disk));
 
   cache.store("https://registry.npmjs.org/react", pkg("react", &["18.0.0"]));
   cache.store("https://registry.npmjs.org/vue", pkg("vue", &["3.0.0"]));
@@ -72,7 +72,7 @@ fn distinct_urls_do_not_collide() {
 #[test]
 fn save_writes_cache_to_disk() {
   let disk = MockDiskIo::new();
-  let path = cache_path();
+  let path = cache_path(&disk);
   let cache = Cache::load(&disk, path.clone());
 
   cache.store("https://registry.npmjs.org/react", pkg("react", &["18.0.0"]));
@@ -86,7 +86,7 @@ fn save_writes_cache_to_disk() {
 #[test]
 fn save_without_store_writes_nothing() {
   let disk = MockDiskIo::new();
-  let path = cache_path();
+  let path = cache_path(&disk);
   let cache = Cache::load(&disk, path.clone());
 
   cache.save(&disk);
@@ -173,17 +173,6 @@ fn save_prunes_an_entry_as_old_as_the_ttl() {
   let written = disk.written_bytes(&abs_path).expect("cache file written");
   let parsed: CacheState = serde_json::from_slice(&written).expect("valid JSON");
   assert!(!parsed.entries.contains_key("https://registry.npmjs.org/react"));
-}
-
-#[test]
-fn unreadable_cache_file_yields_empty_cache() {
-  let mut disk = MockDiskIo::new();
-  disk.add_file("tmp/syncpack-test/cache.json", "not valid json".to_string());
-  let abs_path = disk.root().join("tmp/syncpack-test/cache.json");
-
-  let cache = Cache::load(&disk, abs_path);
-
-  assert!(cache.lookup("https://registry.npmjs.org/react").is_none());
 }
 
 #[test]
@@ -310,7 +299,7 @@ fn update_url(auth: Option<Auth>) -> UpdateUrl {
 #[tokio::test]
 async fn a_response_is_cached_under_the_bare_url_whatever_auth_it_was_fetched_with() {
   let disk = Arc::new(MockDiskIo::new());
-  let path = disk.root().join("cache").join("cache.json");
+  let path = cache_path(&disk);
   let requests = RequestLog::default();
   let mock = MockRegistryClient::from_json(json!({"react": ["18.0.0"]})).with_request_log(requests.clone());
   let client = CachedRegistryClient::new(mock, Arc::clone(&disk), path.clone());
@@ -331,4 +320,46 @@ async fn a_response_is_cached_under_the_bare_url_whatever_auth_it_was_fetched_wi
   let state: CacheState = serde_json::from_str(&written).expect("valid JSON");
   assert_eq!(state.entries.keys().collect::<Vec<_>>(), vec!["https://corp.example/npm/react"]);
   assert!(!written.contains("tok-cache-secret"), "{written}");
+}
+
+#[tokio::test]
+async fn an_invalid_cache_file_is_loaded_as_empty_and_not_rewritten_when_nothing_is_fetched() {
+  let mut disk = MockDiskIo::new();
+  disk.add_file("cache/cache.json", "not valid json".to_string());
+  let path = cache_path(&disk);
+  let disk = Arc::new(disk);
+  let mock = MockRegistryClient::from_json(json!({}));
+  let client = CachedRegistryClient::new(mock, Arc::clone(&disk), path);
+
+  client.fetch(&update_url(None)).await.expect_err("the registry does not have react");
+  drop(client);
+
+  assert!(!disk.has_writes());
+}
+
+#[tokio::test]
+async fn a_fresh_entry_in_the_file_is_served_without_asking_the_registry_or_writing_the_file() {
+  // with or without credentials, a request is answered from the cache
+  let cases = [
+    ("no auth", None),
+    ("bearer auth", Some(Auth::Bearer("tok-cache-secret".to_string()))),
+  ];
+  for (label, auth) in cases {
+    let (disk, path, _) = cache_with_entry_aged(0);
+    let disk = Arc::new(disk);
+    let requests = RequestLog::default();
+    let mock = MockRegistryClient::from_json(json!({"react": ["19.0.0"]})).with_request_log(requests.clone());
+    let client = CachedRegistryClient::new(mock, Arc::clone(&disk), path);
+    let react = UpdateUrl {
+      url: Url::parse("https://registry.npmjs.org/react").unwrap(),
+      ..update_url(auth)
+    };
+
+    let package = client.fetch(&react).await.expect(label);
+    drop(client);
+
+    assert_eq!(package.versions, vec!["18.0.0"], "{label}");
+    assert!(requests.sorted().is_empty(), "{label}: the registry was asked");
+    assert!(!disk.has_writes(), "{label}: the cache file was written");
+  }
 }

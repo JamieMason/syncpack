@@ -343,6 +343,30 @@ fn only_the_chosen_log_levels_are_printed() {
     assert_eq!((stderr, code), (expected, 1), "{levels:?}");
   }
   assert_eq!(run("the-repo", &["lint", "--log-levels", "error"]).1, error);
+
+  // `update` also logs while it loads its cache
+  let outdated = r#"{ "name": "a", "version": "1.0.0", "dependencies": { "react": "1.0.0" } }"#;
+  let cache = common::fresh_cache("https://registry.npmjs.org/react", "99.0.0");
+  let project = TempProject::new("update-log-levels", &[("package.json", outdated), ("syncpack/cache.json", &cache)]);
+  for (levels, update_is_printed, loading_is_printed) in [(None, true, false), (Some("debug"), false, true)] {
+    let mut command = syncpack(project.path(), Colour::Piped);
+    command
+      .args(["update", "--dry-run"])
+      .args(levels.iter().flat_map(|levels| ["--log-levels", *levels]))
+      .env("XDG_CACHE_HOME", project.path());
+    let (stdout, stderr, code) = common::run(&mut command);
+    assert_eq!((stdout.as_str(), code), ("", 0), "{levels:?}: {stderr}");
+    assert_eq!(
+      stderr.lines().any(|line| line == "   1x react 1.0.0 → 99.0.0"),
+      update_is_printed,
+      "{levels:?}: {stderr}"
+    );
+    assert_eq!(
+      stderr.contains("registry cache loaded from"),
+      loading_is_printed,
+      "{levels:?}: {stderr}"
+    );
+  }
 }
 
 #[test]

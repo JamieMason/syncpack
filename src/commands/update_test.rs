@@ -1150,8 +1150,11 @@ mod failure_lines {
       ),
     ];
     for (label, builder, source) in rows {
+      let requests = builder.request_log();
+
       let lines = lines(builder).await;
 
+      assert!(requests.sorted().is_empty(), "{label}: a request was sent without its credentials");
       assert_eq!(
         lines,
         vec![format!("@acme/ui: not requested, auth from {source} is not a valid header value")],
@@ -2108,6 +2111,33 @@ mod failure_output {
     assert_eq!(output.log[..1], output.warnings[..]);
     let printed = output.log.iter().filter(|line| **line == output.warnings[0]).count();
     assert_eq!(printed, 1, "{:?}", output.log);
+  }
+
+  #[tokio::test]
+  async fn a_token_which_was_sent_is_not_printed_beside_the_updates_it_found() {
+    let builder = project(Failing::Nothing, true).with_text_file(
+      ".npmrc",
+      "registry=https://corp.example/npm/\n//corp.example/npm/:_authToken=tok-secret-5e1d\n",
+    );
+    let requests = builder.request_log();
+
+    let output = run(builder, MockTui::select_all(), APPLY).await;
+
+    assert_eq!(verdict(&output.result), "ok");
+    let sent = Some("Bearer tok-secret-5e1d".to_string());
+    assert_eq!(
+      requests.sorted(),
+      vec![
+        ("https://corp.example/npm/@acme%2fui".to_string(), sent.clone()),
+        ("https://corp.example/npm/react".to_string(), sent),
+      ]
+    );
+    assert!(output.log.iter().any(|(_, line)| line.contains("react")), "{:?}", output.log);
+    assert!(
+      !output.log.iter().any(|(_, line)| line.contains("tok-secret-5e1d")),
+      "{:?}",
+      output.log
+    );
   }
 
   #[tokio::test]

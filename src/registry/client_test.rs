@@ -153,6 +153,35 @@ async fn a_redirect_to_another_port_does_not_carry_the_authorization_header() {
     None,
     "the token followed the redirect:\n{request_b}"
   );
+  assert!(!request_b.contains("tok-redirect"), "the token followed the redirect:\n{request_b}");
+}
+
+#[tokio::test]
+async fn a_failure_after_a_redirect_names_the_url_which_was_asked() {
+  let listener_a = TcpListener::bind("127.0.0.1:0").expect("bind listener a");
+  let listener_b = TcpListener::bind("127.0.0.1:0").expect("bind listener b");
+  let port_a = listener_a.local_addr().unwrap().port();
+  let port_b = listener_b.local_addr().unwrap().port();
+  let _seen_by_a = serve_once(
+    listener_a,
+    format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port_b}/pkg\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+  );
+  let _seen_by_b = serve_once(listener_b, http_response("404 Not Found", "{}"));
+  let client = LiveRegistryClient::with_builder(reqwest::Client::builder().no_proxy());
+
+  let error = client
+    .fetch(&update_url(port_a, None))
+    .await
+    .expect_err("the redirect target does not have it");
+
+  assert!(
+    matches!(
+      &error,
+      RegistryError::HttpError { url, status }
+        if status.as_u16() == 404 && *url == format!("http://127.0.0.1:{port_a}/pkg")
+    ),
+    "{error:?}"
+  );
 }
 
 #[tokio::test]
