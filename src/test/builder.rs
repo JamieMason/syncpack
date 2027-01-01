@@ -28,7 +28,7 @@ use {
     registry::updates::RegistryUpdates,
     sources::Sources,
     test::{
-      mock_disk::MockDiskIo,
+      mock_disk::{MockDiskIo, native_path},
       mock_tui::MockTui,
       registry_client::{MockFailure, RequestLog},
     },
@@ -660,7 +660,7 @@ impl TestBuilder {
         .to_string();
       let raw = serde_json::to_string_pretty(pkg).unwrap_or_default();
       package_json_files.push(File {
-        filepath: PathBuf::from(format!("/packages/{name}/package.json")),
+        filepath: native_path(&format!("/packages/{name}/package.json")),
         formatting: detect_formatting(&raw),
         contents: pkg.clone(),
         dirty: false,
@@ -669,7 +669,7 @@ impl TestBuilder {
     for (path, json) in &self.manifests_at {
       let raw = serde_json::to_string_pretty(json).unwrap_or_default();
       package_json_files.push(File {
-        filepath: PathBuf::from(format!("/{path}")),
+        filepath: native_path(&format!("/{path}")),
         formatting: detect_formatting(&raw),
         contents: json.clone(),
         dirty: false,

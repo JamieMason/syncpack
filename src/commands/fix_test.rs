@@ -7,7 +7,7 @@ use {
     test::{
       builder::{FixCycle, TestBuilder},
       log_capture::{printed, project_with_issues, run_and_capture},
-      mock_disk::MockDiskIo,
+      mock_disk::{MockDiskIo, native_path},
     },
     version_group::{DependencyCore, VersionGroup},
   },
@@ -4225,9 +4225,12 @@ mod path_specifiers_by_owner {
 #[tokio::test]
 async fn fix_reports_what_it_fixed_and_what_it_could_not() {
   let header = "= Default Version Group ========================================================";
-  let fixed = "      ✓ 2.0.0 ← 1.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)";
+  let fixed = format!(
+    "      ✓ 2.0.0 ← 1.0.0 in {} at .dependencies (DiffersToHighestOrLowestSemver)",
+    native_path("packages/pkg-a/package.json").display()
+  );
   for (flags, report) in [
-    (&[][..], &[header, "   2x foo", fixed, ""][..]),
+    (&[][..], &[header, "   2x foo", &fixed, ""][..]),
     (&["--show", "none"], &[header, "   2x ✓ foo 2.0.0", ""]),
   ] {
     let mut fix = project_with_issues().with_subcommand("fix").with_flag("--dry-run");
@@ -4342,7 +4345,7 @@ async fn fix_writes_every_writable_package_json_and_names_each_one_it_could_not_
     other => panic!("expected WriteErrors, got {:?}", other.as_ref().map(|_| "Ok")),
   };
   for name in ["b", "d"] {
-    let path = run.disk.root().join(format!("packages/{name}/package.json"));
+    let path = run.disk.root().join(native_path(&format!("packages/{name}/package.json")));
     assert!(message.contains(&path.display().to_string()), "{message}");
   }
   for name in ["a", "c"] {

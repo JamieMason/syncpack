@@ -7,6 +7,7 @@ use {
     test::{
       builder::TestBuilder,
       log_capture::{capture, printed, project_with_issues, run_and_capture, without_colours},
+      mock_disk::native_path,
     },
   },
   serde_json::json,
@@ -34,18 +35,20 @@ fn instance_lines_show_the_specifier_and_where_it_was_found() {
     let instance = ctx.instances.iter().find(|instance| instance.id == id).expect("instance exists");
     without_colours(&InstanceLine::new(&ctx, instance).expect("state is known").render())
   };
+  let pkg_a = native_path("packages/pkg-a/package.json").display().to_string();
+  let pkg_b = native_path("packages/pkg-b/package.json").display().to_string();
   // The test `Cli` shows neither status codes nor hints and disables ANSI
   assert_eq!(
     render("foo in /dependencies of pkg-a"),
-    "      \u{2718} 1.0.0 \u{2192} 2.0.0 in packages/pkg-a/package.json at .dependencies"
+    format!("      \u{2718} 1.0.0 \u{2192} 2.0.0 in {pkg_a} at .dependencies")
   );
   assert_eq!(
     render("foo in /dependencies of pkg-b"),
-    "      - 2.0.0 in packages/pkg-b/package.json at .dependencies"
+    format!("      - 2.0.0 in {pkg_b} at .dependencies")
   );
   assert_eq!(
     render("pkg-a in /version of pkg-a"),
-    "      - 0.0.0 in packages/pkg-a/package.json at .version"
+    format!("      - 0.0.0 in {pkg_a} at .version")
   );
 }
 
@@ -198,9 +201,10 @@ fn rendered_line_after_setting_key(key: &str, config: serde_json::Value) -> Stri
 
 #[test]
 fn an_instance_line_shows_the_key_when_it_differs_from_the_name() {
+  let pkg_a = native_path("packages/pkg-a/package.json").display().to_string();
   assert_eq!(
     rendered_line_after_setting_key("qar@1>zoo", json!({})),
-    "      - 1.0.0 of qar@1>zoo in packages/pkg-a/package.json at .dependencies"
+    format!("      - 1.0.0 of qar@1>zoo in {pkg_a} at .dependencies")
   );
 }
 
@@ -212,7 +216,8 @@ fn an_instance_line_shows_only_the_key_when_a_dependency_group_alias_also_applie
     "qar@1>zoo",
     json!({ "dependencyGroups": [{ "aliasName": "animals", "dependencies": ["zoo"] }] }),
   );
-  assert_eq!(line, "      - 1.0.0 of qar@1>zoo in packages/pkg-a/package.json at .dependencies");
+  let pkg_a = native_path("packages/pkg-a/package.json").display().to_string();
+  assert_eq!(line, format!("      - 1.0.0 of qar@1>zoo in {pkg_a} at .dependencies"));
 }
 
 #[test]
@@ -244,11 +249,13 @@ fn instances_alike_but_for_their_key_have_lines_of_their_own() {
     }
   }
   rendered.sort();
+  let pkg_a = native_path("packages/pkg-a/package.json").display().to_string();
+  let pkg_b = native_path("packages/pkg-b/package.json").display().to_string();
   assert_eq!(
     rendered,
     vec![
-      "      - 1.0.0 in packages/pkg-a/package.json at .dependencies",
-      "      - 1.0.0 of qar@1>zoo in packages/pkg-b/package.json at .dependencies",
+      format!("      - 1.0.0 in {pkg_a} at .dependencies"),
+      format!("      - 1.0.0 of qar@1>zoo in {pkg_b} at .dependencies"),
     ]
   );
 }

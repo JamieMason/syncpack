@@ -4,6 +4,7 @@ use {
     test::{
       builder::TestBuilder,
       log_capture::{printed, project_with_issues, run_and_capture, run_and_capture_with_links},
+      mock_disk::native_path,
     },
   },
   serde_json::json,
@@ -26,21 +27,23 @@ async fn lint_shows_a_line_for_each_instance_with_an_issue() {
     .with_flag("instances");
   let (result, lines) = run_and_capture(lint).await;
   assert!(matches!(result, Err(SyncpackError::IssuesFound)));
+  let manifest = native_path("packages/package-c/package.json").display().to_string();
   assert_eq!(
     printed(lines),
     [
       "= Banned =======================================================================",
       "   1x dep-banned",
-      "      ! 1.0.0 in packages/package-c/package.json at .dependencies",
+      &format!("      ! 1.0.0 in {manifest} at .dependencies"),
       "= Default Version Group ========================================================",
       "   2x dep-differs",
-      "      ✘ 1.0.0 → 2.0.0 in packages/package-c/package.json at .dependencies",
+      &format!("      ✘ 1.0.0 → 2.0.0 in {manifest} at .dependencies"),
     ]
   );
 }
 
 #[tokio::test]
 async fn lint_reports_each_group_dependency_and_instance_with_an_issue() {
+  let manifest = native_path("packages/pkg-a/package.json").display().to_string();
   let (result, lines) = run_and_capture(project_with_issues()).await;
   assert!(matches!(result, Err(SyncpackError::IssuesFound)));
   assert_eq!(
@@ -48,13 +51,13 @@ async fn lint_reports_each_group_dependency_and_instance_with_an_issue() {
     [
       "= Warned =======================================================================",
       "   2x warned",
-      "      ! 1.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
+      &format!("      ! 1.0.0 in {manifest} at .dependencies (DiffersToHighestOrLowestSemver)"),
       "= Pinned =======================================================================",
       "   1x pkg-a (local)",
-      "      ✘ 1.0.0 in packages/pkg-a/package.json at .version (RefuseToPinLocal) (local)",
+      &format!("      ✘ 1.0.0 in {manifest} at .version (RefuseToPinLocal) (local)"),
       "= Default Version Group ========================================================",
       "   2x foo",
-      "      ✘ 1.0.0 → 2.0.0 in packages/pkg-a/package.json at .dependencies (DiffersToHighestOrLowestSemver)",
+      &format!("      ✘ 1.0.0 → 2.0.0 in {manifest} at .dependencies (DiffersToHighestOrLowestSemver)"),
     ]
   );
   let statuses = project_with_issues().with_flag("--show").with_flag("statuses");
@@ -76,8 +79,8 @@ async fn lint_reports_each_group_dependency_and_instance_with_an_issue() {
 #[tokio::test]
 async fn lint_links_each_instance_to_its_file_and_its_status() {
   let link = |url: String, text: &str| format!("\u{1b}]8;;{url}\u{1b}\\{text}\u{1b}]8;;\u{1b}\\");
-  let manifest = "packages/pkg-a/package.json";
-  let file = link(format!("file:{}", TestBuilder::root().join(manifest).display()), manifest);
+  let manifest = native_path("packages/pkg-a/package.json").display().to_string();
+  let file = link(format!("file:{}", TestBuilder::root().join(&manifest).display()), &manifest);
   let status = |name: &str, kebab: &str| link(format!("https://syncpack.dev/status/{kebab}/"), name);
   let differs = status("DiffersToHighestOrLowestSemver", "differs-to-highest-or-lowest-semver");
   let pinned_local = status("RefuseToPinLocal", "refuse-to-pin-local");

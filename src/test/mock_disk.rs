@@ -7,6 +7,16 @@ use {
   },
 };
 
+#[cfg(test)]
+#[path = "mock_disk_test.rs"]
+mod mock_disk_test;
+
+/// A path written with `/` as the disk reports it, with the platform's
+/// separator.
+pub fn native_path(path: &str) -> PathBuf {
+  Path::new(path).components().collect()
+}
+
 /// In-memory filesystem for testing.
 ///
 /// Captures writes so tests can assert on serialised output. Reads
@@ -44,33 +54,36 @@ impl MockDiskIo {
 
   /// Add a file to the mock filesystem. `relative_path` is relative to root.
   pub fn add_file(&mut self, relative_path: &str, contents: String) {
-    let abs_path = self.root.join(relative_path);
+    let abs_path = self.root.join(native_path(relative_path));
     self.files.insert(abs_path, contents);
   }
 
   /// Add a file whose bytes may not be UTF-8, served by `read_bytes`.
   /// `relative_path` is relative to root.
   pub fn add_bytes(&mut self, relative_path: &str, contents: &[u8]) {
-    let abs_path = self.root.join(relative_path);
+    let abs_path = self.root.join(native_path(relative_path));
     self.byte_files.insert(abs_path, contents.to_vec());
   }
 
   /// Make every write to `relative_path` fail with a permission error.
   pub fn fail_write_at(&mut self, relative_path: &str) {
-    self.unwritable_files.push(self.root.join(relative_path));
+    self.unwritable_files.push(self.root.join(native_path(relative_path)));
   }
 
   /// Make every `read_textfile` and `read_bytes` of `relative_path` fail with a
   /// permission error, as if the file exists but cannot be read.
   pub fn fail_read_at(&mut self, relative_path: &str) {
-    self.unreadable_files.push(self.root.join(relative_path));
+    self.unreadable_files.push(self.root.join(native_path(relative_path)));
   }
 
   /// Make `relative_link` a symbolic link to `relative_target`, both relative
   /// to root. A link to a directory also redirects every path below it.
   /// `resolve` follows it.
   pub fn add_symlink(&mut self, relative_link: &str, relative_target: &str) {
-    self.symlinks.insert(self.root.join(relative_link), self.root.join(relative_target));
+    self.symlinks.insert(
+      self.root.join(native_path(relative_link)),
+      self.root.join(native_path(relative_target)),
+    );
   }
 
   /// The path with `.` and `..` segments folded away and every symbolic link

@@ -8,6 +8,7 @@ use {
     rcfile::Rcfile,
     registry::{client::RegistryClient, release_age::ReleaseAgePolicy, updates::RegistryUpdates},
     sources::Sources,
+    test::mock_disk::native_path,
   },
   log::LevelFilter,
   serde_json::Value,
@@ -67,7 +68,7 @@ pub fn package_json_file_from_value(contents: Value) -> File<Value> {
     .and_then(|name| name.as_str())
     .unwrap_or("NAME_IS_MISSING")
     .to_string();
-  let file_path = PathBuf::from(format!("/packages/{name}/package.json"));
+  let file_path = native_path(&format!("/packages/{name}/package.json"));
   let raw = serde_json::to_string_pretty(&contents).unwrap_or_default();
   File {
     filepath: file_path,
