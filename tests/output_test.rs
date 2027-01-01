@@ -82,6 +82,59 @@ fn a_report_is_the_same_every_time() {
   for _ in 0..5 {
     assert_eq!(run("severity-warn-all", &["lint", "--show", "all"]), first);
   }
+  // With a config Node.js loads, and debug lines
+  let project = project_with_a_javascript_config("same-every-time");
+  let run_without_durations = || {
+    let (stdout, stderr, code) = run_in(project.path(), &["list", "--log-levels", "error,warn,info,debug"]);
+    // A line which reports a duration differs from run to run
+    let lines: Vec<String> = stderr
+      .lines()
+      .filter(|line| !line.contains(" completed in "))
+      .map(String::from)
+      .collect();
+    (stdout, lines, code)
+  };
+  let first = run_without_durations();
+  assert!(
+    first.1.iter().any(|line| line.starts_with("? Source patterns match ")),
+    "the walk's own debug lines are present: {first:#?}"
+  );
+  assert_eq!(first.2, 1, "{first:#?}");
+  for _ in 0..5 {
+    assert_eq!(run_without_durations(), first);
+  }
+}
+
+/// A project whose config is a JavaScript file, which sets `source` so that
+/// the package in `libs` is not read.
+fn project_with_a_javascript_config(name: &str) -> TempProject {
+  common::assert_node_is_installed();
+  TempProject::new(
+    name,
+    &[
+      (
+        "package.json",
+        r#"{"name":"root","version":"0.0.0","private":true,"workspaces":["apps/*","libs/*"]}"#,
+      ),
+      ("syncpack.config.cjs", r#"module.exports = { source: ["apps/*/package.json"] };"#),
+      (
+        "apps/a/package.json",
+        r#"{"name":"a","version":"0.0.0","dependencies":{"foo":"1.0.0"}}"#,
+      ),
+      (
+        "apps/b/package.json",
+        r#"{"name":"b","version":"0.0.0","dependencies":{"foo":"2.0.0"}}"#,
+      ),
+      (
+        "apps/c/package.json",
+        r#"{"name":"c","version":"0.0.0","dependencies":{"foo":"2.0.0"}}"#,
+      ),
+      (
+        "libs/d/package.json",
+        r#"{"name":"d","version":"0.0.0","dependencies":{"foo":"3.0.0"}}"#,
+      ),
+    ],
+  )
 }
 
 /// Packages whose dependencies have issues of each severity, and whose
@@ -305,8 +358,19 @@ fn an_escape_code_in_a_name_is_not_printed() {
 
 #[test]
 fn debug_lines_from_other_threads_arrive_in_order() {
-  let (_, stderr, _) = run("fluid-framework", &["lint", "--log-levels", "debug"]);
-  let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? Source patterns match ")).collect();
-  assert!(found.len() > 100, "found {} lines", found.len());
-  assert!(found.is_sorted(), "{found:#?}");
+  let project = project_with_a_javascript_config("debug-lines");
+  let fluid = fixture("fluid-framework");
+  for (dir, command, more_than) in [(project.path(), "json", 2), (fluid.as_path(), "lint", 100)] {
+    let (_, stderr, code) = run_in(dir, &[command, "--log-levels", "debug"]);
+    assert_eq!(code, 1, "{command}: {stderr}");
+    let found: Vec<&str> = stderr.lines().filter(|line| line.starts_with("? Source patterns match ")).collect();
+    assert!(found.len() > more_than, "{command} found {} lines:\n{stderr}", found.len());
+    assert!(found.is_sorted(), "{command}: {found:#?}");
+  }
+  // Asking for debug lines changes nothing else
+  let (quiet, _, quiet_code) = run_in(project.path(), &["json"]);
+  let (verbose, _, verbose_code) = run_in(project.path(), &["json", "--log-levels", "error,warn,info,debug"]);
+  // A version and a dependency for each package the config's `source` names
+  assert_eq!(quiet.lines().count(), 6, "{quiet}");
+  assert_eq!((verbose, verbose_code), (quiet, quiet_code));
 }

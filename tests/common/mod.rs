@@ -51,6 +51,16 @@ pub fn fixture(name: &str) -> PathBuf {
   PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
 }
 
+/// Fails the test, saying why, when there is no Node.js to load a JavaScript
+/// config file with
+pub fn assert_node_is_installed() {
+  let found = Command::new("node")
+    .arg("--version")
+    .output()
+    .is_ok_and(|output| output.status.success());
+  assert!(found, "this test needs Node.js: install `node` and put it on the PATH");
+}
+
 pub enum Colour {
   /// As syncpack decides for piped output
   Piped,

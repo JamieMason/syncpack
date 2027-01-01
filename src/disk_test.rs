@@ -2268,6 +2268,200 @@ mod walk {
     std::os::unix::fs::symlink("../../nowhere.json", tree.0.join("packages/b/package.json")).expect("link to nothing");
     assert_eq!(found(&tree, &["packages/*/package.json"]), paths(&["packages/a/package.json"]));
   }
+
+  /// Workspace patterns are meant to behave as they do in node-glob, which is
+  /// what JavaScript developers expect. The expected answers here are
+  /// node-glob 14's own, recorded by running it against the same files, apart
+  /// from the few marked as syncpack's own.
+  mod like_node_glob {
+    use {
+      super::Tree,
+      crate::{cli::Cli, disk::LiveDiskIo, env::Env, errors::SyncpackError, syncpack::syncpack, test::mock},
+      serde_json::json,
+      std::{collections::BTreeSet, fs, path::Path},
+    };
+
+    /// A project holding a package.json in each of these folders, and one at
+    /// the root whose workspaces are the pattern under test.
+    const FOLDERS: &[&str] = &[
+      "packages/a",
+      "packages/b",
+      "packages/.hidden",
+      "packages/group/c",
+      "packages/group/deep/d",
+      "apps/web",
+      "a",
+      "Packages2/e",
+      "packages/x[1]",
+      "packages/node_modules/n",
+    ];
+
+    /// Each workspace pattern and the folders node-glob finds a package.json
+    /// in, other than the root, for `<pattern>/package.json`. Patterns which
+    /// already end in `.json` are used as they are.
+    const FILE_PATTERNS: &[(&str, &[&str])] = &[
+      ("packages/*", &["packages/a", "packages/b", "packages/x[1]"]),
+      ("./packages/*", &["packages/a", "packages/b", "packages/x[1]"]),
+      ("packages/*/", &["packages/a", "packages/b", "packages/x[1]"]),
+      (
+        "packages/**",
+        &[
+          "packages/a",
+          "packages/b",
+          "packages/group/c",
+          "packages/group/deep/d",
+          "packages/x[1]",
+        ],
+      ),
+      (
+        "packages/**/*",
+        &[
+          "packages/a",
+          "packages/b",
+          "packages/group/c",
+          "packages/group/deep/d",
+          "packages/x[1]",
+        ],
+      ),
+      (
+        "**",
+        &[
+          "Packages2/e",
+          "a",
+          "apps/web",
+          "packages/a",
+          "packages/b",
+          "packages/group/c",
+          "packages/group/deep/d",
+          "packages/x[1]",
+        ],
+      ),
+      ("*", &["a"]),
+      ("**/a", &["a", "packages/a"]),
+      ("a", &["a"]),
+      (".", &[]),
+      ("./", &[]),
+      ("packages/{a,b}", &["packages/a", "packages/b"]),
+      ("{packages,apps}/*", &["apps/web", "packages/a", "packages/b", "packages/x[1]"]),
+      ("packages/{a,group/c}", &["packages/a", "packages/group/c"]),
+      ("packages/?", &["packages/a", "packages/b"]),
+      ("packages/[ab]", &["packages/a", "packages/b"]),
+      ("packages/@(a|b)", &["packages/a", "packages/b"]),
+      ("packages/!(a)", &["packages/b", "packages/x[1]"]),
+      ("packages/+(a)", &["packages/a"]),
+      ("packages/.*", &["packages/.hidden"]),
+      ("packages/.hidden", &["packages/.hidden"]),
+      ("packages/group/../a", &["packages/a"]),
+      ("packages//a", &["packages/a"]),
+      ("packages/x\\[1\\]", &["packages/x[1]"]),
+      // A backslash escapes the `a`, it is not a path separator
+      ("packages\\a", &[]),
+      ("packages/*/package.json", &["packages/a", "packages/b", "packages/x[1]"]),
+      (
+        "**/package.json",
+        &[
+          "Packages2/e",
+          "a",
+          "apps/web",
+          "packages/a",
+          "packages/b",
+          "packages/group/c",
+          "packages/group/deep/d",
+          "packages/x[1]",
+        ],
+      ),
+      ("package.json", &[]),
+      ("packages/{a..b}", &["packages/a", "packages/b"]),
+      ("packages/[!a]", &["packages/b"]),
+      ("apps/*{,/*}", &["apps/web"]),
+      // A name starting with `.` is matched only by a `.` the pattern spells
+      // out, which may be inside an extglob or a class
+      ("packages/@(.hidden|a)", &["packages/.hidden", "packages/a"]),
+      ("packages/?(.hidden)", &["packages/.hidden"]),
+      ("packages/*(.hidden)", &["packages/.hidden"]),
+      ("packages/+(.hidden)", &["packages/.hidden"]),
+      ("packages/[.]hidden", &["packages/.hidden"]),
+      ("packages/*.hidden", &[]),
+      ("packages/[!a]hidden", &[]),
+      // `..` after `**` is the parent of each folder `**` matches
+      ("packages/**/../a", &["a", "packages/a"]),
+      ("{x,packages}/**//../.hidden", &["packages/.hidden"]),
+      ("packages/group/**/../c", &["packages/group/c"]),
+      // node-glob reads this as an absolute path, so finds nothing. Syncpack has
+      // always read it from the project's root, and keeps doing so.
+      ("/packages/*", &["packages/a", "packages/b", "packages/x[1]"]),
+    ];
+
+    /// node-glob ignores case where the file system does: on macOS and Windows.
+    /// It reports what it found in the pattern's case, syncpack in the case on
+    /// disk.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    const CASE_PATTERNS: &[(&str, &[&str])] = &[("PACKAGES/*", &["packages/a", "packages/b", "packages/x[1]"])];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    const CASE_PATTERNS: &[(&str, &[&str])] = &[("PACKAGES/*", &[])];
+
+    /// The folders, other than the root, of the packages read when the root's
+    /// workspaces are `[pattern]`
+    async fn folders_found(root: &Path, pattern: &str) -> Vec<String> {
+      let root_json = json!({ "name": "root", "workspaces": [pattern] });
+      fs::write(root.join("package.json"), root_json.to_string()).expect("write root package.json");
+      let cli = Cli {
+        cwd: root.to_path_buf(),
+        ..mock::cli()
+      };
+      let env = Env::from_pairs("linux", Vec::<(String, String)>::new());
+      let ctx = match syncpack(cli, &LiveDiskIo::new(), &env, None).await {
+        Ok((ctx, _)) => ctx,
+        // The pattern matches no file at all
+        Err(SyncpackError::NoSourcesMatched(_)) => return vec![],
+        Err(error) => panic!("{pattern}: {error}"),
+      };
+      let found: BTreeSet<String> = ctx
+        .disk
+        .package_json_files
+        .iter()
+        .map(|file| {
+          let folder = file
+            .filepath
+            .strip_prefix(root)
+            .expect("found inside the tree")
+            .parent()
+            .expect("a file is in a folder");
+          // With `/` between the parts on every platform, as the tables are
+          let parts: Vec<_> = folder.components().map(|part| part.as_os_str().to_string_lossy()).collect();
+          parts.join("/")
+        })
+        .filter(|folder| !folder.is_empty())
+        .collect();
+      found.into_iter().collect()
+    }
+
+    async fn assert_cases(root: &Path, cases: &[(&str, &[&str])]) {
+      let mut failures: Vec<String> = vec![];
+      for (pattern, expected) in cases {
+        let actual = folders_found(root, pattern).await;
+        if actual != *expected {
+          failures.push(format!("{pattern:<24} expected {expected:?}\n{:<24} actual   {actual:?}", ""));
+        }
+      }
+      assert!(
+        failures.is_empty(),
+        "{} of {} patterns differ:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+      );
+    }
+
+    #[tokio::test]
+    async fn workspace_patterns_find_what_node_glob_finds() {
+      let files: Vec<(String, &str)> = FOLDERS.iter().map(|folder| (format!("{folder}/package.json"), "{}")).collect();
+      let files: Vec<(&str, &str)> = files.iter().map(|(path, contents)| (path.as_str(), *contents)).collect();
+      let tree = Tree::holding("like-node-glob", &files);
+      assert_cases(&tree.0, FILE_PATTERNS).await;
+      assert_cases(&tree.0, CASE_PATTERNS).await;
+    }
+  }
 }
 
 /// What is read from and written to a file is its exact bytes
@@ -2351,7 +2545,9 @@ mod lint_on_the_real_disk {
       context::Context,
       disk::LiveDiskIo,
       env::Env,
+      errors::SyncpackError,
       instance::{InstanceState, ValidInstance::*},
+      rcfile::from_disk::RcfileError,
       syncpack::syncpack,
       test::{
         expect::{ExpectedInstance, expect},
@@ -2369,6 +2565,28 @@ mod lint_on_the_real_disk {
     let env = Env::from_pairs("linux", Vec::<(String, String)>::new());
     let (ctx, _) = syncpack(cli, &LiveDiskIo::new(), &env, None).await.expect("the project loads");
     ctx
+  }
+
+  #[tokio::test]
+  async fn a_config_path_which_names_a_folder_is_not_a_config_file() {
+    let tree = Tree::holding("config-is-a-folder", &[("package.json", r#"{"name":"root","version":"1.0.0"}"#)]);
+    let cli = Cli {
+      cwd: tree.0.clone(),
+      config_path: Some(tree.0.join(".")),
+      ..mock::cli()
+    };
+    let env = Env::from_pairs("linux", Vec::<(String, String)>::new());
+    let error = syncpack(cli, &LiveDiskIo::new(), &env, None)
+      .await
+      .err()
+      .expect("a folder cannot be read as a config file");
+    assert!(
+      matches!(
+        &error,
+        SyncpackError::RcfileError(RcfileError::InConfig { error, .. }) if matches!(**error, RcfileError::NotAConfigFile)
+      ),
+      "{error:?}"
+    );
   }
 
   /// A `link:../a` specifier on real files satisfies local package `a`

@@ -309,6 +309,62 @@ mod source_mode {
   }
 }
 
+/// Which files are read when `--source` is given on the command line
+mod source_flag {
+  use {
+    crate::{
+      instance::{InstanceState, ValidInstance::*},
+      test::{
+        builder::TestBuilder,
+        expect::{ExpectedInstance, expect},
+      },
+    },
+    serde_json::json,
+  };
+
+  #[tokio::test]
+  async fn only_its_packages_are_read_whatever_the_config_and_workspaces_name() {
+    let ctx = TestBuilder::new()
+      .with_text_file(
+        "package.json",
+        r#"{"name":"root","version":"0.0.0","workspaces":["apps/*","libs/*"]}"#,
+      )
+      .with_manifest_at(
+        "apps/a/package.json",
+        json!({ "name": "a", "version": "0.0.0", "dependencies": { "foo": "1.0.0" } }),
+      )
+      .with_manifest_at(
+        "libs/b/package.json",
+        json!({ "name": "b", "version": "0.0.0", "dependencies": { "foo": "2.0.0" } }),
+      )
+      .with_config(json!({ "source": ["apps/*/package.json"] }))
+      .with_flag("--source")
+      .with_flag("libs/*/package.json")
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "b",
+        id: "b in /version of b",
+        actual: "0.0.0",
+        expected: Some("0.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsHighestOrLowestSemver),
+        dependency_name: "foo",
+        id: "foo in /dependencies of b",
+        actual: "2.0.0",
+        expected: Some("2.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+}
+
 /// Source patterns of a workspace whose `packages` setting lives in a file
 /// pulled in through pnpm-workspace.yaml `include`
 mod pnpm_include {

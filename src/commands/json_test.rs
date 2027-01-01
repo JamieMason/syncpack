@@ -342,3 +342,167 @@ async fn a_custom_type_entry_from_an_included_file_is_reported_in_that_file() {
     json!("sub/c.yaml")
   );
 }
+
+/// `--dependencies` patterns are meant to behave as they do in minimatch,
+/// which is what JavaScript developers expect. The expected answers here are
+/// minimatch 11's own, recorded by running it against the same names, apart
+/// from those marked as syncpack's own.
+mod like_minimatch {
+  use {
+    super::render,
+    crate::test::builder::TestBuilder,
+    serde_json::{Value, json},
+    std::collections::BTreeSet,
+  };
+
+  const NAMES: &[&str] = &[
+    "react",
+    "react-dom",
+    "@types/node",
+    "@types/react",
+    "@aws-sdk/a",
+    "@aws-sdk/a/b",
+    "foo-loader",
+    "@x/foo-loader",
+    "a",
+    "b",
+    ".hidden",
+    "lodash",
+    "lodash.get",
+  ];
+
+  /// Each `--dependencies` pattern and the names in `NAMES` it selects.
+  const NAME_PATTERNS: &[(&str, &[&str])] = &[
+    ("react", &["react"]),
+    ("REACT", &[]),
+    ("react*", &["react", "react-dom"]),
+    ("react-*", &["react-dom"]),
+    ("*react*", &["react", "react-dom"]),
+    ("react?(-dom)", &["react", "react-dom"]),
+    ("react-{dom,native}", &["react-dom"]),
+    ("react\\-dom", &["react-dom"]),
+    ("lodash?get", &["lodash.get"]),
+    ("*.get", &["lodash.get"]),
+    ("[ab]", &["a", "b"]),
+    ("@(a|b)", &["a", "b"]),
+    ("+(a|b)", &["a", "b"]),
+    ("{react,lodash}", &["lodash", "react"]),
+    // `*` does not match a `/`, so not a scoped name
+    ("*", &["a", "b", "foo-loader", "lodash", "lodash.get", "react", "react-dom"]),
+    ("*-loader", &["foo-loader"]),
+    ("*/react", &["@types/react"]),
+    ("@types/*", &["@types/node", "@types/react"]),
+    ("@types/[nr]*", &["@types/node", "@types/react"]),
+    ("@types/@(node|react)", &["@types/node", "@types/react"]),
+    ("@types/!(node)", &["@types/react"]),
+    ("@aws-sdk/*", &["@aws-sdk/a"]),
+    ("@*/*", &["@aws-sdk/a", "@types/node", "@types/react", "@x/foo-loader"]),
+    (
+      "@{types,aws-sdk}/**",
+      &["@aws-sdk/a", "@aws-sdk/a/b", "@types/node", "@types/react"],
+    ),
+    // `**` on its own between slashes matches any number of parts
+    ("@types/**", &["@types/node", "@types/react"]),
+    (
+      "@*/**",
+      &["@aws-sdk/a", "@aws-sdk/a/b", "@types/node", "@types/react", "@x/foo-loader"],
+    ),
+    ("@aws-sdk/**/b", &["@aws-sdk/a/b"]),
+    ("**/node", &["@types/node"]),
+    ("**/*react*", &["@types/react", "react", "react-dom"]),
+    // Syncpack's own: `**` next to other characters matches anything, `/`
+    // included, where minimatch reads it as `*`. So `**react**` selects every
+    // name containing `react`, as the docs have always said.
+    ("**react**", &["@types/react", "react", "react-dom"]),
+    ("**-loader", &["@x/foo-loader", "foo-loader"]),
+    (
+      "**{react,lodash}**",
+      &["@types/react", "lodash", "lodash.get", "react", "react-dom"],
+    ),
+    ("@aws**", &["@aws-sdk/a", "@aws-sdk/a/b"]),
+    // Syncpack's own: `**` alone selects every name, as a group with no
+    // `dependencies` does. minimatch would leave out `.hidden`.
+    (
+      "**",
+      &[
+        ".hidden",
+        "@aws-sdk/a",
+        "@aws-sdk/a/b",
+        "@types/node",
+        "@types/react",
+        "@x/foo-loader",
+        "a",
+        "b",
+        "foo-loader",
+        "lodash",
+        "lodash.get",
+        "react",
+        "react-dom",
+      ],
+    ),
+    // A leading `!` excludes what the rest of the pattern matches
+    (
+      "!react",
+      &[
+        ".hidden",
+        "@aws-sdk/a",
+        "@aws-sdk/a/b",
+        "@types/node",
+        "@types/react",
+        "@x/foo-loader",
+        "a",
+        "b",
+        "foo-loader",
+        "lodash",
+        "lodash.get",
+        "react-dom",
+      ],
+    ),
+    (
+      "!@*/**",
+      &[".hidden", "a", "b", "foo-loader", "lodash", "lodash.get", "react", "react-dom"],
+    ),
+    (".*", &[".hidden"]),
+  ];
+
+  /// The names `json` reports a dependency of when `--dependencies` is `pattern`
+  async fn names_selected(pattern: &str) -> Vec<String> {
+    let dependencies: serde_json::Map<String, Value> = NAMES.iter().map(|name| (name.to_string(), json!("1.0.0"))).collect();
+    let ctx = TestBuilder::new()
+      .with_manifest_at("package.json", json!({ "name": "root", "dependencies": dependencies }))
+      .with_subcommand("json")
+      .with_flag("--dependencies")
+      .with_flag(pattern)
+      .with_flag("--dependency-types")
+      .with_flag("prod")
+      .run()
+      .await;
+    let found: BTreeSet<String> = render(&ctx)
+      .0
+      .lines()
+      .map(|line| {
+        let line: Value = serde_json::from_str(line).expect("a JSON object per line");
+        line["dependency"].as_str().expect("dependency is a string").to_string()
+      })
+      .collect();
+    found.into_iter().collect()
+  }
+
+  #[tokio::test]
+  async fn dependency_patterns_select_what_minimatch_matches() {
+    let mut failures = vec![];
+    for (pattern, expected) in NAME_PATTERNS {
+      let actual = names_selected(pattern).await;
+      if actual != *expected {
+        failures.push(format!("{pattern:<24} expected {expected:?}\n{:<24} actual   {actual:?}", ""));
+      }
+    }
+    assert!(
+      failures.is_empty(),
+      "{} of {} patterns differ:\n{}",
+      failures.len(),
+      NAME_PATTERNS.len(),
+      failures.join("\n")
+    );
+  }
+}
