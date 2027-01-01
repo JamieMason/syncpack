@@ -2,7 +2,7 @@ import { getMarkdownPath, getPagePath, paths } from '../paths.ts';
 import { pageHeaders } from './headers.ts';
 import { prefersMarkdown } from './negotiate.ts';
 
-/** Where the response comes from. */
+/** Where the response comes from. The Worker supplies both. */
 export interface Origin {
   /** The file at the address which was asked for. */
   next(): Promise<Response>;
@@ -50,6 +50,9 @@ function addHeaders(asset: Response, pathname: string, served: string) {
   if (served.endsWith('/llms-full.txt')) response.headers.set('X-Robots-Tag', 'noindex');
   // Anything else is the 404 page, which is HTML and no copy of a page.
   if (asset.ok) describeFile(response.headers, served);
+  // Their names change with their contents. A 404 must not last, and a 304 must keep the lifetime.
+  if (pathname.startsWith('/_astro/') && (asset.ok || asset.status === 304))
+    response.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
   return response;
 }
 

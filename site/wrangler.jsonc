@@ -1,0 +1,15 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "syncpack-docs",
+  "main": "src/edge/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist/",
+    "binding": "ASSETS",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page",
+    // Even hashed files, so that a 404 under _astro isn't cached for a year.
+    "run_worker_first": true
+  },
+  "observability": { "enabled": true }
+}

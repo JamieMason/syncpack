@@ -12,4 +12,5 @@ lcp_trace.json
 node_modules/
 npm/packages/
 site/.link-checker
+site/.wrangler/
 target/

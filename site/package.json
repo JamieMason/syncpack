@@ -7,7 +7,8 @@
     "astro": "astro",
     "build": "astro check && astro build && node scripts/check-build.ts",
     "dev": "astro dev",
-    "preview": "astro preview",
+    "preview": "wrangler dev",
+    "deploy": "wrangler deploy",
     "start": "astro dev",
     "test": "node --test tests/*.test.ts"
   },
@@ -35,6 +36,7 @@
     "@rviscomi/capo.js": "2.3.1",
     "@types/hast": "^3.0.4",
     "@types/mdast": "^4.0.4",
-    "vfile": "^6.0.3"
+    "vfile": "^6.0.3",
+    "wrangler": "^4.177.0"
   }
 }

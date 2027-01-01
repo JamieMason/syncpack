@@ -12,6 +12,7 @@ const files = new Map([
   ['/.well-known/ai-catalog.json', '{}'],
   ['/.well-known/ard.json', '{}'],
   ['/.well-known/agent-skills/syncpack/SKILL.md', 'skill'],
+  ['/_astro/app.abc123.js', 'script'],
 ]);
 const read = (url: URL) => {
   const body = files.get(url.pathname);
@@ -69,6 +70,16 @@ test('a missing copy is the 404 page, not Markdown with a canonical address', as
   equal(response.status, 404);
   ok(!response.headers.get('Content-Type')?.startsWith('text/markdown'));
   equal(response.headers.get('Link'), null);
+});
+
+test('only a hashed file which exists may be cached for good', async () => {
+  const script = await get('/_astro/app.abc123.js');
+  equal(script.headers.get('Cache-Control'), 'public, max-age=31536000, immutable');
+  equal(script.headers.get('X-Content-Type-Options'), 'nosniff');
+  const missing = await get('/_astro/app.missing.js');
+  equal(missing.status, 404);
+  equal(missing.headers.get('Cache-Control'), null);
+  equal(missing.headers.get('X-Content-Type-Options'), 'nosniff');
 });
 
 test('Google Analytics may load and report', async () => {
