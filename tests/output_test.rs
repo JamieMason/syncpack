@@ -61,11 +61,20 @@ fn piped_output_has_no_colours_or_links_and_matches_no_ansi() {
   let fluid = fixture("fluid-framework");
   // `fix` can write, so it gets a project of its own
   let project = project_with_issues("piped");
+  // A name holding an escape code is printed as it is found, so the logger has to remove it
+  let escape = TempProject::new(
+    "escape-in-a-name",
+    &[(
+      "package.json",
+      r#"{ "name": "a", "version": "1.0.0", "dependencies": { "evil\u001b[31m": "1.0.0" }, "devDependencies": { "evil\u001b[31m": "2.0.0" } }"#,
+    )],
+  );
   for (dir, args) in [
     (fluid.as_path(), &["list", "--show", "all"][..]),
     (&fluid, &["format", "--check"]),
     (&fluid, &["lint"]),
     (project.path(), &["fix", "--dry-run"]),
+    (escape.path(), &["lint"]),
   ] {
     let (stdout, stderr, code) = run_in(dir, args);
     assert_eq!(code, 1, "{args:?}: {stderr}");
@@ -75,6 +84,9 @@ fn piped_output_has_no_colours_or_links_and_matches_no_ansi() {
     with_flag.push("--no-ansi");
     assert_eq!(run_in(dir, &with_flag), (stdout, stderr, code), "{args:?} differs with --no-ansi");
   }
+  let (_, stderr, code) = run_in(escape.path(), &["lint"]);
+  assert_eq!(code, 1, "{stderr}");
+  assert!(stderr.contains("2x evil"), "the name was not printed: {stderr}");
 }
 
 #[test]
@@ -191,6 +203,8 @@ fn colours_show_the_severity_of_each_dependency() {
       status("RefuseToPinLocal", "refuse-to-pin-local")
     ),
     format!("\u{1b}[2m   2x\u{1b}[0m foo \u{1b}[31m2.0.0\u{1b}[0m {differs}"),
+    // The logger colours a line by its level
+    "\u{1b}[31m✗ Issues found\u{1b}[0m".to_string(),
   ] {
     assert!(lint.contains(&line), "{line:?} in {lint:#?}");
   }
@@ -379,17 +393,6 @@ fn only_the_chosen_log_levels_are_printed() {
       "{levels:?}: {stderr}"
     );
   }
-}
-
-#[test]
-fn an_escape_code_in_a_name_is_not_printed() {
-  let (_, stderr, _) = run_in_project(
-    "escape-in-a-name",
-    r#"{ "name": "a", "version": "1.0.0", "dependencies": { "evil\u001b[31m": "1.0.0" }, "devDependencies": { "evil\u001b[31m": "2.0.0" } }"#,
-    &["lint"],
-  );
-  assert!(stderr.contains("2x evil"), "{stderr}");
-  assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
 }
 
 #[test]

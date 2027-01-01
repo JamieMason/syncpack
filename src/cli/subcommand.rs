@@ -37,8 +37,7 @@ impl Subcommand {
   }
 
   /// Does this command draw to the terminal itself and wait for the user?
-  /// Only the logger asks, and not in the unit tests.
-  #[cfg_attr(test, allow(dead_code))]
+  /// Only the logger asks.
   pub fn draws_to_the_terminal(self) -> bool {
     matches!(self, Self::Update)
   }

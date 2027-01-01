@@ -13,9 +13,12 @@
 //! terminal; `strips_ansi` says so, which lets callers not produce them.
 
 use {
-  crate::cli::Cli,
-  log::LevelFilter,
+  crate::cli::{Cli, Subcommand},
+  anstream::ColorChoice,
+  colored::{Color, ColoredString, Colorize},
+  log::{Level, LevelFilter},
   std::{
+    fmt::Display,
     sync::{
       OnceLock,
       atomic::{AtomicBool, AtomicU8, Ordering},
@@ -106,30 +109,41 @@ pub fn init() {
   }));
 }
 
-/// The text of a log record as it is printed, without its line break: its
-/// message, marked and coloured by its level. `None` if its level is not
-/// one of those being printed.
+/// The text of a log record as it is printed, without its line break.
 #[cfg(not(test))]
 fn format_line(record: &log::Record) -> Option<String> {
-  use {colored::Colorize, log::Level};
   let mask = LOG_LEVELS.load(Ordering::Relaxed);
-  let level = record.level();
-  if record.target() == worker_lines::TARGET {
-    // Lines from other threads, already formatted
-    Some(record.args().to_string())
-  } else if level == Level::Error && mask & ERROR_BIT != 0 {
-    Some(format!("✗ {}", record.args()).red().to_string())
-  } else if level == Level::Warn && mask & WARN_BIT != 0 {
-    Some(format!("! {}", record.args()).yellow().to_string())
-  } else if level == Level::Info && mask & INFO_BIT != 0 {
-    Some(record.args().to_string())
-  } else if level == Level::Debug && mask & DEBUG_BIT != 0 {
-    Some(format!("? {}", record.args()).cyan().to_string())
-  } else if level == Level::Trace && mask & TRACE_BIT != 0 {
-    Some(record.args().to_string())
-  } else {
-    None
+  line_for(record.level(), record.target(), record.args(), mask, strips_ansi()).map(|line| line.to_string())
+}
+
+/// What a message logged at `level` becomes: marked and coloured by its
+/// level, or `None` if its level is not in `mask`. No colour is added when
+/// `strip` is set; the logger's writer removes any already in the message.
+fn line_for(level: Level, target: &str, message: impl Display, mask: u8, strip: bool) -> Option<ColoredString> {
+  // Lines from other threads, already filtered and formatted
+  if target == worker_lines::TARGET {
+    return Some(message.to_string().into());
   }
+  if mask & level_filter_to_bit(&level.to_level_filter()) == 0 {
+    return None;
+  }
+  let (line, colour) = match level {
+    Level::Error => (format!("✗ {message}"), Some(Color::Red)),
+    Level::Warn => (format!("! {message}"), Some(Color::Yellow)),
+    Level::Debug => (format!("? {message}"), Some(Color::Cyan)),
+    Level::Info | Level::Trace => (message.to_string(), None),
+  };
+  let line = ColoredString::from(line);
+  Some(match colour {
+    Some(colour) if !strip => line.color(colour),
+    _ => line,
+  })
+}
+
+/// Should syncpack leave out colours and links, because the logger would
+/// remove them? `update` draws to the terminal itself and is left alone.
+fn strips(subcommand: Subcommand, choice: ColorChoice) -> bool {
+  !subcommand.draws_to_the_terminal() && choice == ColorChoice::Never
 }
 
 /// Set when the logger removes colours and links from what it prints.
@@ -160,10 +174,9 @@ pub fn configure(cli: &Cli) {
   }
   // When stderr is not a terminal the logger strips colours and links from
   // every line, writing each piece between them separately. Not producing
-  // them gives the same bytes in one write. `update` draws to the terminal
-  // itself and is left alone.
+  // them gives the same bytes in one write.
   #[cfg(not(test))]
-  if !cli.subcommand.draws_to_the_terminal() && anstream::AutoStream::choice(&std::io::stderr()) == anstream::ColorChoice::Never {
+  if strips(cli.subcommand, anstream::AutoStream::choice(&std::io::stderr())) {
     ANSI_IS_STRIPPED.store(true, Ordering::Relaxed);
     colored::control::set_override(false);
   }
