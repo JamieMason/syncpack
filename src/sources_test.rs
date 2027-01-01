@@ -465,6 +465,25 @@ mod via_full_pipeline {
       },
     ]);
   }
+
+  #[tokio::test]
+  async fn a_negated_pnpm_workspace_glob_leaves_a_package_out() {
+    let ctx = TestBuilder::new()
+      .with_pnpm_catalogs("packages:\n  - \"apps/*\"\n  - \"!apps/test2\"\n")
+      .with_manifest_at("apps/test1/package.json", json!({"name": "test1", "version": "0.0.0"}))
+      .with_manifest_at("apps/test2/package.json", json!({"name": "test2", "version": "0.0.0"}))
+      .run()
+      .await;
+    expect(&ctx).to_have_instances(vec![ExpectedInstance {
+      state: InstanceState::valid(IsLocalAndValid),
+      dependency_name: "test1",
+      id: "test1 in /version of test1",
+      actual: "0.0.0",
+      expected: Some("0.0.0"),
+      overridden: None,
+      severity: None,
+    }]);
+  }
 }
 
 /// Names and specifiers are read on several threads and then shared between

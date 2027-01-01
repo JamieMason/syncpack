@@ -4290,3 +4290,62 @@ async fn a_project_without_issues_says_so() {
   assert!(result.is_ok());
   assert_eq!(printed(lines), ["✓ No issues found"]);
 }
+
+#[tokio::test]
+async fn fix_keeps_crlf_when_it_adds_a_catalog_entry_to_pnpm_workspace_yaml() {
+  fn crlf(lines: &[&str]) -> String {
+    lines.iter().map(|line| format!("{line}\r\n")).collect()
+  }
+  fn package_json(react: &str) -> String {
+    let contents = json!({"name": "a", "version": "1.0.0", "dependencies": {"react": react}});
+    format!("{contents:#}\n").replace('\n', "\r\n")
+  }
+  let project = || {
+    TestBuilder::new()
+      .with_subcommand("fix")
+      .with_pnpm_catalogs(&crlf(&["packages:", "  - 'packages/*'"]))
+      .with_text_file("packages/a/package.json", &package_json("^17.0.0"))
+      .with_version_group(json!({"dependencies": ["react"], "policy": "catalog"}))
+  };
+
+  let run = project().run_command().await;
+  assert!(run.result.is_ok(), "fix should succeed: {:?}", run.result.as_ref().err());
+  let written = |path: &str| run.disk.written_text(&run.disk.root().join(path));
+  assert_eq!(
+    written("pnpm-workspace.yaml"),
+    Some(crlf(&["packages:", "  - 'packages/*'", "catalog:", "  react: ^17.0.0"]))
+  );
+  assert_eq!(written("packages/a/package.json"), Some(package_json("catalog:")));
+
+  let cycle = TestBuilder::run_fix_cycle(project).await;
+  assert!(
+    cycle.after.instances.iter().all(|instance| instance.state.borrow().is_valid()),
+    "a second lint finds nothing new"
+  );
+  assert!(!cycle.second_fix_wrote, "a second fix wrote");
+}
+
+#[tokio::test]
+async fn fix_writes_every_writable_package_json_and_names_each_one_it_could_not_write() {
+  let package = |name: &str| json!({"name": name, "version": "1.0.0", "dependencies": {"react": "^17.0.0"}});
+  let run = TestBuilder::new()
+    .with_subcommand("fix")
+    .with_packages(["a", "b", "c", "d"].map(package).into())
+    .with_version_group(json!({"dependencies": ["react"], "pinVersion": "18.0.0"}))
+    .with_unwritable_file("packages/b/package.json")
+    .with_unwritable_file("packages/d/package.json")
+    .run_command()
+    .await;
+
+  let message = match &run.result {
+    Err(error @ SyncpackError::WriteErrors(_)) => error.to_string(),
+    other => panic!("expected WriteErrors, got {:?}", other.as_ref().map(|_| "Ok")),
+  };
+  for name in ["b", "d"] {
+    let path = run.disk.root().join(format!("packages/{name}/package.json"));
+    assert!(message.contains(&path.display().to_string()), "{message}");
+  }
+  for name in ["a", "c"] {
+    assert_eq!(written_react(&run, name).as_deref(), Some("18.0.0"), "{name}");
+  }
+}

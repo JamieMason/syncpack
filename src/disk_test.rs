@@ -2012,13 +2012,26 @@ mod walk {
     }
   }
 
-  /// A throwaway tree with a package.json and a deno.json in every directory
-  struct Tree(PathBuf);
+  /// A throwaway tree on the real disk
+  pub(super) struct Tree(pub(super) PathBuf);
 
   impl Tree {
-    fn new(name: &str) -> Self {
+    /// A tree holding `files`, as `(relative path, contents)`
+    pub(super) fn holding(name: &str, files: &[(&str, &str)]) -> Self {
       let root = std::env::temp_dir().join(format!("syncpack-walk-{name}-{}", std::process::id()));
       let _ = fs::remove_dir_all(&root);
+      fs::create_dir_all(&root).expect("create root");
+      for (path, contents) in files {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().expect("a file is in a directory")).expect("create dir");
+        fs::write(path, contents).expect("write file");
+      }
+      // Canonical, as the walk reports paths under it
+      Self(root.canonicalize().expect("canonical root"))
+    }
+
+    /// A tree with a package.json and a deno.json in every directory
+    fn new(name: &str) -> Self {
       let dirs = [
         "",
         "packages",
@@ -2047,14 +2060,14 @@ mod walk {
         "node_modules",
         "node_modules/x",
       ];
+      let tree = Self::holding(name, &[]);
       for dir in dirs {
-        fs::create_dir_all(root.join(dir)).expect("create dir");
+        fs::create_dir_all(tree.0.join(dir)).expect("create dir");
         for file in ["package.json", "deno.json", "notes.txt"] {
-          fs::write(root.join(dir).join(file), "{}").expect("write file");
+          fs::write(tree.0.join(dir).join(file), "{}").expect("write file");
         }
       }
-      // Canonical, as the walk reports paths under it
-      Self(root.canonicalize().expect("canonical root"))
+      tree
     }
   }
 
@@ -2133,6 +2146,323 @@ mod walk {
     ] {
       assert_eq!(scope.may_contain_matches(&root.join(dir)), entered, "{dir}");
     }
+  }
+
+  /// The files found in `tree` and then read, relative to it
+  fn found(tree: &Tree, patterns: &[&str]) -> Vec<PathBuf> {
+    let patterns: Vec<String> = patterns.iter().map(|pattern| pattern.to_string()).collect();
+    let found = LiveDiskIo::new().find_and_read_package_jsons(&tree.0, &patterns, None);
+    parsed(found.reads)
+      .into_iter()
+      .map(|(path, _)| path.strip_prefix(&tree.0).expect("found inside the tree").to_path_buf())
+      .collect()
+  }
+
+  fn paths(relative: &[&str]) -> Vec<PathBuf> {
+    relative.iter().map(PathBuf::from).collect()
+  }
+
+  /// Each `.gitignore` test names directories which a developer's own global
+  /// gitignore is unlikely to, and shows they are found without the file
+  #[test]
+  fn a_directory_listed_in_the_roots_gitignore_is_left_out() {
+    let tree = Tree::holding(
+      "root-gitignore",
+      &[
+        (".gitignore", "left-out-by-root/\n"),
+        ("apps/other/left-out-by-root/package.json", "{}"),
+        ("apps/other/package.json", "{}"),
+      ],
+    );
+    assert_eq!(found(&tree, &["**/package.json"]), paths(&["apps/other/package.json"]));
+    fs::remove_file(tree.0.join(".gitignore")).expect("remove .gitignore");
+    assert_eq!(
+      found(&tree, &["**/package.json"]),
+      paths(&["apps/other/left-out-by-root/package.json", "apps/other/package.json"])
+    );
+  }
+
+  #[test]
+  fn a_dot_directory_named_by_a_pattern_is_left_out_when_gitignore_lists_it() {
+    let tree = Tree::holding(
+      "ignored-dot-directory",
+      &[
+        (".gitignore", ".left-out-dot/\n"),
+        ("apps/other/.left-out-dot/package.json", "{}"),
+        ("apps/other/package.json", "{}"),
+      ],
+    );
+    let patterns = ["apps/*/package.json", "apps/*/.left-out-dot/package.json"];
+    assert_eq!(found(&tree, &patterns), paths(&["apps/other/package.json"]));
+    fs::remove_file(tree.0.join(".gitignore")).expect("remove .gitignore");
+    assert_eq!(
+      found(&tree, &patterns),
+      paths(&["apps/other/.left-out-dot/package.json", "apps/other/package.json"])
+    );
+  }
+
+  #[test]
+  fn a_gitignore_below_the_root_leaves_out_what_it_lists_beneath_it() {
+    let tree = Tree::holding(
+      "nested-gitignore",
+      &[
+        ("apps/other/left-out-below/package.json", "{}"),
+        ("apps/test/.gitignore", "left-out-below/\n"),
+        ("apps/test/left-out-below/package.json", "{}"),
+        ("apps/test/package.json", "{}"),
+      ],
+    );
+    assert_eq!(
+      found(&tree, &["**/package.json"]),
+      paths(&["apps/other/left-out-below/package.json", "apps/test/package.json"])
+    );
+    fs::remove_file(tree.0.join("apps/test/.gitignore")).expect("remove .gitignore");
+    assert_eq!(
+      found(&tree, &["**/package.json"]),
+      paths(&[
+        "apps/other/left-out-below/package.json",
+        "apps/test/left-out-below/package.json",
+        "apps/test/package.json"
+      ])
+    );
+  }
+
+  #[test]
+  fn node_modules_is_never_walked() {
+    let tree = Tree::holding(
+      "node-modules",
+      &[
+        ("package.json", "{}"),
+        ("node_modules/x/package.json", "{}"),
+        ("packages/a/package.json", "{}"),
+        ("packages/a/node_modules/y/package.json", "{}"),
+      ],
+    );
+    assert_eq!(
+      found(&tree, &["**/package.json"]),
+      paths(&["package.json", "packages/a/package.json"])
+    );
+  }
+
+  #[test]
+  fn a_directory_named_like_a_matching_file_is_not_read() {
+    let tree = Tree::holding(
+      "directory-named-package-json",
+      &[
+        ("package.json", "{}"),
+        ("packages/c/package.json/README.md", "a directory, not a package.json"),
+      ],
+    );
+    assert_eq!(found(&tree, &["**/package.json"]), paths(&["package.json"]));
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn a_package_json_which_is_a_link_to_a_file_is_found() {
+    let tree = Tree::holding("linked-package-json", &[("shared/a.json", "{}")]);
+    for name in ["a", "b"] {
+      fs::create_dir_all(tree.0.join("packages").join(name)).expect("create dir");
+    }
+    std::os::unix::fs::symlink("../../shared/a.json", tree.0.join("packages/a/package.json")).expect("link to a file");
+    // A link to nothing is passed over
+    std::os::unix::fs::symlink("../../nowhere.json", tree.0.join("packages/b/package.json")).expect("link to nothing");
+    assert_eq!(found(&tree, &["packages/*/package.json"]), paths(&["packages/a/package.json"]));
+  }
+}
+
+/// What is read from and written to a file is its exact bytes
+mod files_on_the_real_disk {
+  use {
+    super::walk::Tree,
+    crate::{
+      catalog_name::CatalogName,
+      disk::{DiskIo, LiveDiskIo, insert_catalog_definition, render_yaml_bytes},
+      specifier::Specifier,
+    },
+    serde_json::{Value, json},
+    std::fs,
+  };
+
+  fn crlf(lines: &[&str]) -> String {
+    lines.iter().map(|line| format!("{line}\r\n")).collect()
+  }
+
+  #[test]
+  fn a_package_json_keeps_crlf_through_a_read_and_a_write() {
+    let package_json = |version: &str| crlf(&["{", r#"  "name": "a","#, &format!(r#"  "version": "{version}""#), "}"]);
+    let tree = Tree::holding("crlf-package-json", &[("package.json", &package_json("1.0.0"))]);
+    let path = tree.0.join("package.json");
+    let io = LiveDiskIo::new();
+    let mut file = io.read_json_file::<Value>(&path).expect("the file exists").expect("it parses");
+    file.contents["version"] = json!("2.0.0");
+    io.write_json_file(&file).expect("the file is writable");
+    assert_eq!(fs::read_to_string(&path).expect("read"), package_json("2.0.0"));
+  }
+
+  #[test]
+  fn pnpm_workspace_yaml_keeps_crlf_through_a_read_and_a_write() {
+    let before = crlf(&["packages:", "  - 'packages/*'"]);
+    let tree = Tree::holding("crlf-pnpm-workspace", &[("pnpm-workspace.yaml", &before)]);
+    let path = tree.0.join("pnpm-workspace.yaml");
+    let io = LiveDiskIo::new();
+    let mut yaml = io.read_pnpm_yaml_file(&path).expect("the file exists").expect("it parses");
+    insert_catalog_definition(&mut yaml, &CatalogName::Default, "react", &Specifier::new("^17.0.0"));
+    let bytes = render_yaml_bytes(&yaml).expect("the edit renders");
+    io.write_bytes(&path, &bytes).expect("the file is writable");
+    assert_eq!(
+      fs::read_to_string(&path).expect("read"),
+      crlf(&["packages:", "  - 'packages/*'", "catalog:", "  react: ^17.0.0"])
+    );
+  }
+
+  #[cfg(unix)]
+  #[test]
+  fn writing_a_read_only_package_json_is_an_error_and_leaves_it_unchanged() {
+    use {
+      crate::disk::DiskIoError,
+      std::{io::ErrorKind, os::unix::fs::PermissionsExt},
+    };
+    let before = "{\n  \"name\": \"a\",\n  \"version\": \"1.0.0\"\n}\n";
+    let tree = Tree::holding("read-only-package-json", &[("package.json", before)]);
+    let path = tree.0.join("package.json");
+    let io = LiveDiskIo::new();
+    let mut file = io.read_json_file::<Value>(&path).expect("the file exists").expect("it parses");
+    file.contents["version"] = json!("2.0.0");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).expect("set permissions");
+    if fs::OpenOptions::new().write(true).open(&path).is_ok() {
+      eprintln!("skipped: the file is still writable, permissions are not enforced for this user (running as root?)");
+      return;
+    }
+    let result = io.write_json_file(&file);
+    assert!(
+      matches!(&result, Err(DiskIoError::FileWrite(error)) if error.kind() == ErrorKind::PermissionDenied),
+      "{result:?}"
+    );
+    assert_eq!(fs::read_to_string(&path).expect("read"), before);
+  }
+}
+
+/// What `lint` makes of a project read from the real disk
+mod lint_on_the_real_disk {
+  use {
+    super::walk::Tree,
+    crate::{
+      cli::Cli,
+      context::Context,
+      disk::LiveDiskIo,
+      env::Env,
+      instance::{InstanceState, ValidInstance::*},
+      syncpack::syncpack,
+      test::{
+        expect::{ExpectedInstance, expect},
+        mock,
+      },
+    },
+  };
+
+  /// What `lint` finds in `tree`, reading it all from the real disk
+  async fn lint_on_the_real_disk(tree: &Tree) -> Context {
+    let cli = Cli {
+      cwd: tree.0.clone(),
+      ..mock::cli()
+    };
+    let env = Env::from_pairs("linux", Vec::<(String, String)>::new());
+    let (ctx, _) = syncpack(cli, &LiveDiskIo::new(), &env, None).await.expect("the project loads");
+    ctx
+  }
+
+  /// A `link:../a` specifier on real files satisfies local package `a`
+  #[tokio::test]
+  async fn a_link_to_a_local_package_is_satisfied_when_it_leads_to_the_directory_of_that_package() {
+    let tree = Tree::holding(
+      "link-to-local-package",
+      &[
+        ("package.json", r#"{"name":"root","version":"1.0.0","workspaces":["packages/*"]}"#),
+        ("packages/a/package.json", r#"{"name":"a","version":"1.0.0"}"#),
+        (
+          "packages/b/package.json",
+          r#"{"name":"b","version":"1.0.0","dependencies":{"a":"link:../a"}}"#,
+        ),
+      ],
+    );
+    let ctx = lint_on_the_real_disk(&tree).await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "a",
+        id: "a in /version of a",
+        actual: "1.0.0",
+        expected: Some("1.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(SatisfiesLocal),
+        dependency_name: "a",
+        id: "a in /dependencies of b",
+        actual: "link:../a",
+        expected: Some("link:../a"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "b",
+        id: "b in /version of b",
+        actual: "1.0.0",
+        expected: Some("1.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "root",
+        id: "root in /version of root",
+        actual: "1.0.0",
+        expected: Some("1.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
+  }
+
+  /// `.syncpackrc.yaml` is read from the real disk as a typed value
+  #[tokio::test]
+  async fn a_yaml_config_file_is_read() {
+    let tree = Tree::holding(
+      "yaml-config-file",
+      &[
+        (
+          "package.json",
+          r#"{"name":"root","version":"1.0.0","dependencies":{"react":"17.0.0"}}"#,
+        ),
+        (
+          ".syncpackrc.yaml",
+          "versionGroups:\n  - dependencies: [react]\n    isIgnored: true\n",
+        ),
+      ],
+    );
+    let ctx = lint_on_the_real_disk(&tree).await;
+    expect(&ctx).to_have_instances(vec![
+      ExpectedInstance {
+        state: InstanceState::valid(IsIgnored),
+        dependency_name: "react",
+        id: "react in /dependencies of root",
+        actual: "17.0.0",
+        expected: Some("17.0.0"),
+        overridden: None,
+        severity: None,
+      },
+      ExpectedInstance {
+        state: InstanceState::valid(IsLocalAndValid),
+        dependency_name: "root",
+        id: "root in /version of root",
+        actual: "1.0.0",
+        expected: Some("1.0.0"),
+        overridden: None,
+        severity: None,
+      },
+    ]);
   }
 }
 
