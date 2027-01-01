@@ -19,6 +19,7 @@ fn run_in(dir: &Path, args: &[&str]) -> (String, String, i32) {
 
 #[test]
 fn every_line_of_a_long_report_arrives_in_order() {
+  common::assert_node_is_installed();
   let (stdout, stderr, _) = run("fluid-framework", &["list", "--show", "all"]);
   assert_eq!(stdout, "");
   let lines: Vec<&str> = stderr.lines().collect();
@@ -56,6 +57,7 @@ fn every_line_of_a_long_report_arrives_in_order() {
 
 #[test]
 fn piped_output_has_no_colours_or_links_and_matches_no_ansi() {
+  common::assert_node_is_installed();
   let fluid = fixture("fluid-framework");
   // `fix` can write, so it gets a project of its own
   let project = project_with_issues("piped");
