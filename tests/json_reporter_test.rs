@@ -49,8 +49,10 @@ fn take_manifest_path(line: &mut Value, key: &str, project: &TempProject, packag
 }
 
 #[test]
-fn fix_json_outputs_one_ndjson_line_per_fixable_instance() {
-  let project = project("fix-json");
+fn the_json_reporter_writes_only_ndjson_lines_to_stdout() {
+  let project = project("json-reporter");
+
+  // One line per fixable instance
   let (mut lines, code) = run_json(&project, &["fix", "--dry-run"]);
   assert_eq!(lines.len(), 2, "{lines:?}");
   assert_eq!(code, 0);
@@ -75,11 +77,8 @@ fn fix_json_outputs_one_ndjson_line_per_fixable_instance() {
     })
   };
   assert_eq!(lines, [fix_of("bar"), fix_of("foo")]);
-}
 
-#[test]
-fn format_check_json_outputs_one_ndjson_line_per_mismatch() {
-  let project = project("format-check-json");
+  // One line per formatting mismatch
   let (mut lines, code) = run_json(&project, &["format", "--check"]);
   assert_eq!(lines.len(), 3, "{lines:?}");
   assert_eq!(code, 1);
@@ -95,11 +94,8 @@ fn format_check_json_outputs_one_ndjson_line_per_mismatch() {
       json!({ "package": "pkg-b", "property": ["scripts"], "statusCode": "PropertyIsNotSortedAz" }),
     ]
   );
-}
 
-#[test]
-fn format_fix_json_same_shape_as_check() {
-  let project = project("format-fix-json");
+  // Fixing writes the same lines as checking
   let (check_lines, check_code) = run_json(&project, &["format", "--check"]);
   let (fix_lines, fix_code) = run_json(&project, &["format", "--dry-run"]);
   assert_eq!(check_lines.len(), 3, "{check_lines:?}");

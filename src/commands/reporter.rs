@@ -105,13 +105,16 @@ impl FixReporter for JsonFixReporter {
   fn on_dependency(&self, _ctx: &Context, _dependency: &DependencyCore, _variant: &str) {}
 
   fn on_instance(&self, ctx: &Context, instance: &Instance, variant: &str) {
-    let value = instance_to_json(ctx, instance, variant);
-    println!("{}", serde_json::to_string(&value).unwrap());
+    println!("{}", fix_line(ctx, instance, variant));
   }
 
   fn on_no_issues(&self) {}
 
   fn on_unfixable_warning(&self) {}
+}
+
+fn fix_line(ctx: &Context, instance: &Instance, variant: &str) -> String {
+  serde_json::to_string(&instance_to_json(ctx, instance, variant)).unwrap()
 }
 
 #[cfg(test)]
@@ -120,16 +123,14 @@ mod reporter_test;
 
 pub struct JsonFormatReporter;
 
-impl JsonFormatReporter {
-  fn print_mismatch_json(&self, _ctx: &Context, name: &str, filepath: &Path, mismatch: &FormatMismatch) {
-    let value = json!({
-      "package": name,
-      "filePath": filepath.to_string_lossy(),
-      "property": json_property(&mismatch.property_path),
-      "statusCode": format!("{:?}", mismatch.variant),
-    });
-    println!("{}", serde_json::to_string(&value).unwrap());
-  }
+fn mismatch_line(name: &str, filepath: &Path, mismatch: &FormatMismatch) -> String {
+  let value = json!({
+    "package": name,
+    "filePath": filepath.to_string_lossy(),
+    "property": json_property(&mismatch.property_path),
+    "statusCode": format!("{:?}", mismatch.variant),
+  });
+  serde_json::to_string(&value).unwrap()
 }
 
 /// The keys of the property at the JSON pointer `path`.
@@ -140,12 +141,12 @@ fn json_property(path: &str) -> Vec<String> {
 impl FormatReporter for JsonFormatReporter {
   fn on_package_header(&self, _ctx: &Context, _name: &str, _filepath: &Path, _mismatch_count: usize) {}
 
-  fn on_mismatch_fixed(&self, ctx: &Context, name: &str, filepath: &Path, mismatch: &FormatMismatch) {
-    self.print_mismatch_json(ctx, name, filepath, mismatch);
+  fn on_mismatch_fixed(&self, _ctx: &Context, name: &str, filepath: &Path, mismatch: &FormatMismatch) {
+    println!("{}", mismatch_line(name, filepath, mismatch));
   }
 
-  fn on_mismatch_unfixed(&self, ctx: &Context, name: &str, filepath: &Path, mismatch: &FormatMismatch, _actual: Option<&Value>) {
-    self.print_mismatch_json(ctx, name, filepath, mismatch);
+  fn on_mismatch_unfixed(&self, _ctx: &Context, name: &str, filepath: &Path, mismatch: &FormatMismatch, _actual: Option<&Value>) {
+    println!("{}", mismatch_line(name, filepath, mismatch));
   }
 
   fn on_no_issues(&self) {}
