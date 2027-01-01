@@ -1,0 +1,24 @@
+---
+import type { DocPage } from '../docs';
+import { getTrail } from '../page/trail';
+
+interface Props {
+  page: DocPage;
+}
+
+const trail = getTrail(Astro.props.page);
+---
+
+{trail.length > 0 && (
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    <ol>
+      {trail.map(({ name, path }, index) => (
+        <li>
+          {index < trail.length - 1
+            ? <a href={path}>{name}</a>
+            : <span aria-current="page">{name}</span>}
+        </li>
+      ))}
+    </ol>
+  </nav>
+)}

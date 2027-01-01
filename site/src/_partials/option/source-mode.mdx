@@ -1,4 +1,4 @@
-import { Code } from "astro:components";
+import Code from "@components/Code.astro";
 
 Control how `--source` (and the rcfile [`source`](CONFIG_SOURCE)) combine with workspace discovery. `replace` (default) uses only the supplied patterns and skips discovery; `extend` appends them after discovered patterns from `workspaces` / `pnpm-workspace.yaml` / `lerna.json`. Overrides [`sourceMode`](CONFIG_SOURCE_MODE) from the rcfile.
 

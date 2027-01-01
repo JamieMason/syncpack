@@ -1,7 +1,10 @@
 ---
 title: How do I check that semver ranges work with the local version?
 topic: versions
+description: "Use a same range version group so devDependencies and peerDependencies of local packages can differ, as long as each range is satisfied by the local version."
 ---
+
+import Aside from "@components/Aside.astro";
 
 Add a [Same Range Version Group](VERSION_GROUP_SAME_RANGE) which allows `devDependencies` and `peerDependencies` to use different semver ranges for your local packages, as long as every range is satisfied by the local package version.
 
@@ -27,7 +30,7 @@ Add a [Same Range Version Group](VERSION_GROUP_SAME_RANGE) which allows `devDepe
 }
 ```
 
-:::tip
+<Aside type="tip">
 
 The above example can be shortened: The `$LOCAL` keyword is a helper to avoid writing out the names of every local package.
 
@@ -40,7 +43,7 @@ The above example can be shortened: The `$LOCAL` keyword is a helper to avoid wr
 ],
 ```
 
-:::
+</Aside>
 
 **Before:** the local version is `1.4.0` and a package asks for `^3.0.0`, reported as `SameRangeMismatch`. **After:** you change the range to one which `1.4.0` satisfies, such as `^1.0.0`.
 

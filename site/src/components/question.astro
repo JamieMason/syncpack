@@ -1,15 +1,18 @@
 ---
-const { slug, title, level = 2 } = Astro.props;
-const Heading = level === 3 ? 'h3' : 'h2';
+interface Props {
+  slug: string;
+  title: string;
+  /** On a question's own page, its title is the page's heading. */
+  level: 2 | 3 | 'page';
+}
+
+const { slug, title, level } = Astro.props;
+const Heading = level === 'page' ? undefined : (`h${level}` as const);
+const id = Heading ? slug : '_top';
 ---
 
-<article
-  itemscope
-  itemprop="mainEntity"
-  itemtype="https://schema.org/Question"
-  aria-labelledby={slug}
->
-  <Heading id={slug} itemprop="name">{title}</Heading>
+<article class="question" itemscope itemprop="mainEntity" itemtype="https://schema.org/Question" aria-labelledby={id}>
+  {Heading ? <Heading id={id} itemprop="name">{title}</Heading> : <meta itemprop="name" content={title} />}
   <div itemscope itemprop="acceptedAnswer" itemtype="https://schema.org/Answer">
     <div itemprop="text">
       <slot />

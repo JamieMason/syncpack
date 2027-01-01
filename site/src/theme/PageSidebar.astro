@@ -1,0 +1,23 @@
+---
+import { getContents } from './contents';
+
+const sections = getContents(Astro.locals.starlightRoute.headings);
+---
+
+{sections.length > 0 && (
+  <aside aria-label="About this page">
+    <nav class="contents" aria-labelledby="contents">
+      <p class="label" id="contents">On this page</p>
+      <ul>
+        {sections.map(({ slug, text, children }) => (
+          <li>
+            <a href={`#${slug}`}>{text}</a>
+            {children.length > 0 && (
+              <ul>{children.map(child => <li><a href={`#${child.slug}`}>{child.text}</a></li>)}</ul>
+            )}
+          </li>
+        ))}
+      </ul>
+    </nav>
+  </aside>
+)}

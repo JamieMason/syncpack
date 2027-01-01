@@ -6,6 +6,8 @@ sidebar:
   label: Getting Started
 ---
 
+import Aside from "@components/Aside.astro";
+
 Syncpack is a command-line tool for consistent dependency versions in large JavaScript Monorepos, it is used by [AWS](https://github.com/aws/aws-pdk), [Cloudflare](https://github.com/cloudflare/mcp-server-cloudflare), [DataDog](https://github.com/DataDog/datadog-ci), [Electron](https://github.com/electron/forge), [GoDaddy](https://github.com/godaddy/gasket), [Lottie](https://github.com/LottieFiles/dotlottie-web), [Microsoft](https://github.com/microsoft/fluentui), [PostHog](https://github.com/PostHog/posthog), [Qwik](https://github.com/QwikDev/qwik), [Raycast](https://github.com/raycast/extensions), [Salesforce](https://github.com/SalesforceCommerceCloud/pwa-kit), [TopTal](https://github.com/toptal/picasso), [Vercel](https://github.com/vercel/vercel), [VoltAgent](https://github.com/VoltAgent/voltagent), [WooCommerce](https://github.com/woocommerce/woocommerce) and others.
 
 Some of the things it can do are:
@@ -61,9 +63,11 @@ npm exec syncpack -- list
 
 ## Introduction
 
-:::note
+<Aside type="note">
+
 The examples below assume syncpack is installed globally. Replace `syncpack` with `npx syncpack` if you haven't installed it or `npm exec syncpack` if you have installed it locally.
-:::
+
+</Aside>
 
 Let's see which dependencies we use the most.
 
@@ -85,9 +89,11 @@ If the suggested changes look ok, we can autofix them.
 syncpack fix --dependency-types prod
 ```
 
-:::tip
+<Aside type="tip">
+
 After running `fix` or `update`, run your package manager (`npm install`, `pnpm install`, etc.) to update your lockfile.
-:::
+
+</Aside>
 
 Or we could choose to only autofix one of them, for this example I've chosen `react`.
 

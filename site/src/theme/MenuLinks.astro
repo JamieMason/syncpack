@@ -1,0 +1,19 @@
+---
+import Name from './Name.astro';
+import type { MenuLink } from '../menus/menu';
+
+interface Props {
+  links: MenuLink[];
+  /** The id of the text which names this list. */
+  labelledBy?: string | undefined;
+  isCode?: boolean | undefined;
+}
+
+const { links, labelledBy, isCode = false } = Astro.props;
+---
+
+<ul class:list={{ code: isCode }} aria-labelledby={labelledBy}>
+  {links.map(({ label, path, badge }) => (
+    <li><a href={path} aria-current={path === Astro.url.pathname ? 'page' : undefined}><Name name={label} />{badge && <small class="menu-badge">{badge}</small>}</a></li>
+  ))}
+</ul>

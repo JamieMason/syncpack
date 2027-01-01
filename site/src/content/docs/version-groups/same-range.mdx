@@ -3,7 +3,8 @@ title: Same Range
 description: Ensure all semver ranges for a dependency overlap across your monorepo
 ---
 
-import { Badge } from "@astrojs/starlight/components";
+import Aside from "@components/Aside.astro";
+import Badge from "@components/Badge.astro";
 import Packages from "@partials/group-config/packages.mdx";
 import Dependencies from "@partials/group-config/dependencies.mdx";
 import DependencyTypes from "@partials/group-config/dependency-types.mdx";
@@ -16,9 +17,11 @@ Checks that every instance of a dependency uses a semver range that **overlaps**
 
 This is the loosest version group policy. It does **not** enforce identical versions; the default [Highest Semver](VERSION_GROUP_HIGHEST_SEMVER) group does that. It does **not** enforce same minor versions; use [`sameMinor`](VERSION_GROUP_SAME_MINOR) for that.
 
-:::caution
+<Aside type="caution">
+
 `sameRange` only works with semver **ranges** like `^1.2.3`, `>=1.0.0`, or `~2.0.0`. Exact pinned versions like `1.0.0` and `1.0.1` are non-overlapping ranges. They will be flagged as mismatches because no single version satisfies both. If you want to enforce that exact versions share the same minor number, use [`sameMinor`](VERSION_GROUP_SAME_MINOR) instead.
-:::
+
+</Aside>
 
 Specifiers with no version, such as `link:`, `file:`, a tag or a URL, cannot overlap. When no instance has a version, identical ones are [IsNonSemverButIdentical](STATUS_IS_NON_SEMVER_BUT_IDENTICAL) and different ones are [NonSemverMismatch](STATUS_NON_SEMVER_MISMATCH).
 

@@ -1,0 +1,18 @@
+---
+import Name from './Name.astro';
+import type { DocPage } from '../docs';
+import { inlineHtml } from '../text';
+
+interface Props {
+  pages: readonly DocPage[];
+}
+---
+
+<dl class="rows">
+  {Astro.props.pages.map(page => (
+    <div>
+      <dt><a href={page.path}><Name name={page.title} /></a></dt>
+      <dd set:html={inlineHtml(page.description)} />
+    </div>
+  ))}
+</dl>

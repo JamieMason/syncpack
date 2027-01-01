@@ -3,7 +3,7 @@ title: Ignored
 description: Exclude specific dependencies from version validation and synchronization checks
 ---
 
-import { Badge } from "@astrojs/starlight/components";
+import Badge from "@components/Badge.astro";
 import Packages from "@partials/group-config/packages.mdx";
 import Dependencies from "@partials/group-config/dependencies.mdx";
 import DependencyTypes from "@partials/group-config/dependency-types.mdx";
@@ -54,7 +54,7 @@ This property activates this behaviour for a given Version Group.
 
 ### severity
 
-An Ignored group emits no statuses to tune. A `severity` map written here is accepted and silently discarded. Set [`isIgnored`](#isignored-) to `false` and pick a different group type if you want to control how issues are reported.
+An Ignored group emits no statuses to tune. A `severity` map written here is accepted and silently discarded. Set [`isIgnored`](#isignored) to `false` and pick a different group type if you want to control how issues are reported.
 
 ## Status Codes
 

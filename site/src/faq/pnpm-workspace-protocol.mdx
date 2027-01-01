@@ -1,7 +1,10 @@
 ---
 title: How do I require workspace:* for local packages?
 topic: versions
+description: "Add a pinned version group so local packages in devDependencies always use workspace:*."
 ---
+
+import Aside from "@components/Aside.astro";
 
 Add a [Pinned Version Group](VERSION_GROUP_PINNED) so that local packages are always installed using `workspace:*` when they are used in `devDependencies`.
 
@@ -27,7 +30,7 @@ Add a [Pinned Version Group](VERSION_GROUP_PINNED) so that local packages are al
 }
 ```
 
-:::tip
+<Aside type="tip">
 
 The above example can be shortened: The `$LOCAL` keyword is a helper to avoid writing out the names of every local package.
 
@@ -40,7 +43,7 @@ The above example can be shortened: The `$LOCAL` keyword is a helper to avoid wr
 ],
 ```
 
-:::
+</Aside>
 
 **Before:** `"dashboard-ui": "1.0.0"` in `devDependencies`. **After:** `"dashboard-ui": "workspace:*"`.
 

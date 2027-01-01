@@ -1,177 +1,137 @@
-import { rehypeHeadingIds, unified } from '@astrojs/markdown-remark';
+// @ts-check
+import { unified } from '@astrojs/markdown-remark';
+import sitemap from '@astrojs/sitemap';
 import starlight from '@astrojs/starlight';
-import { defineConfig } from 'astro/config';
-import astroBrokenLinksChecker from 'astro-broken-links-checker';
+import { defineConfig, fontProviders } from 'astro/config';
 import rehypeExternalLinks from 'rehype-external-links';
-import { headingAnchorLinks } from './remark-plugins/heading-anchor-links.mjs';
 import { linkAliases } from './remark-plugins/link-aliases.mjs';
-import { sectionWrapper } from './remark-plugins/section-wrapper.mjs';
-import { tocSchemaMicrodata } from './remark-plugins/toc-schema-microdata.mjs';
+import { agentFiles } from './src/agents/integration.ts';
+import { labelCode } from './src/code/label-code.ts';
+import { highlighting } from './src/code/theme.ts';
+import { headingIds } from './src/markdown/heading-ids.ts';
+import { publicOrigin } from './src/origin.ts';
+import { paths } from './src/paths.ts';
+import { site } from './src/site.ts';
 
+/** @param {string} name */
+const theme = name => `./src/theme/${name}.astro`;
+
+// Starlight remembers which groups are open in its own sidebar. Ours always
+// opens the current one, and the script can't be turned off by a setting.
+const removeUnusedSidebarScript = {
+  name: 'syncpack-remove-unused-sidebar-script',
+  enforce: /** @type {const} */ ('pre'),
+  /** @param {string} id */
+  load: id => (id.includes('SidebarPersistState') ? '' : undefined),
+};
+
+// https://astro.build/config
 export default defineConfig({
-  site: 'https://syncpack.dev',
-  base: '/',
-  output: 'static',
+  // Canonical addresses, the sitemap and link previews all start with this.
+  site: process.env.SITE_URL ?? publicOrigin,
+  trailingSlash: 'always',
+  // Speculation rules in the page's head do this without a script.
+  prefetch: false,
+  build: { inlineStylesheets: 'always' },
+  vite: {
+    plugins: [removeUnusedSidebarScript],
+    build: { cssMinify: true, sourcemap: false },
+  },
   markdown: {
+    shikiConfig: highlighting,
     processor: unified({
       smartypants: false,
-      rehypePlugins: [rehypeHeadingIds, headingAnchorLinks, [rehypeExternalLinks, { rel: ['nofollow', 'noopener'] }]],
-      remarkPlugins: [sectionWrapper, linkAliases],
+      remarkPlugins: [linkAliases, labelCode],
+      rehypePlugins: [headingIds, [rehypeExternalLinks, { rel: ['nofollow', 'noopener'] }]],
     }),
   },
+  fonts: [
+    {
+      provider: fontProviders.local(),
+      name: 'Geist',
+      cssVariable: '--font-geist',
+      fallbacks: ['system-ui', 'sans-serif'],
+      options: {
+        variants: [
+          {
+            src: ['./src/fonts/geist.woff2'],
+            weight: '100 900',
+            style: 'normal',
+          },
+        ],
+      },
+    },
+    {
+      provider: fontProviders.local(),
+      name: 'Geist Mono',
+      cssVariable: '--font-geist-mono',
+      fallbacks: ['ui-monospace', 'monospace'],
+      options: {
+        variants: [
+          {
+            src: ['./src/fonts/geist-mono.woff2'],
+            weight: '100 900',
+            style: 'normal',
+          },
+        ],
+      },
+    },
+  ],
   integrations: [
-    astroBrokenLinksChecker({
-      checkExternalLinks: false,
-      cacheExternalLinks: true,
-      throwError: true,
-    }),
-    tocSchemaMicrodata(),
+    // `agentFiles` adds the date each page last changed, once pages exist.
+    sitemap(),
     starlight({
-      title: 'Syncpack',
-      lastUpdated: true,
-      markdown: {
-        headingLinks: false,
-      },
-      routeMiddleware: './src/route-data.ts',
-      social: [
-        {
-          icon: 'github',
-          label: 'GitHub',
-          href: 'https://github.com/JamieMason/syncpack',
-        },
-        {
-          icon: 'npm',
-          label: 'npm',
-          href: 'https://npmx.dev/package/syncpack',
-        },
-        {
-          icon: 'blueSky',
-          label: 'Bluesky',
-          href: 'https://bsky.app/profile/foldleft.bsky.social',
-        },
-      ],
-      editLink: {
-        baseUrl: 'https://github.com/JamieMason/syncpack/edit/main/site/',
-      },
-      favicon: '/favicon.ico',
-      logo: {
-        src: './src/assets/logo.svg',
-      },
-      tableOfContents: {
-        minHeadingLevel: 2,
-        maxHeadingLevel: 4,
-      },
-      expressiveCode: {
-        themes: ['everforest-dark', 'everforest-light'],
-        removeUnusedThemes: false,
-        styleOverrides: {
-          // Borders and spacing
-          borderRadius: '6px',
-          borderWidth: '1px',
-          borderColor: 'var(--sl-color-gray-5)',
-
-          // Code area
-          codeBackground: 'var(--sl-color-gray-6)',
-          codeFontFamily: 'var(--sl-font-mono)',
-          codeFontSize: '0.8rem',
-          codeLineHeight: '1.65',
-          codePaddingBlock: '1rem',
-          codePaddingInline: '1.35rem',
-          codeForeground: 'var(--sl-color-gray-2)',
-
-          // Accent color for highlights
-          focusBorder: 'var(--sl-color-accent)',
-        },
-      },
-      customCss: ['@fontsource-variable/inter', '@fontsource-variable/jetbrains-mono', './src/styles/custom.css'],
-      pagination: false,
-      sidebar: [
-        {
-          label: 'Guides',
-          items: [{ autogenerate: { directory: 'guide' } }],
-        },
-        {
-          label: 'Commands',
-          items: [{ autogenerate: { directory: 'command' } }],
-        },
-        {
-          label: 'Version Groups',
-          items: [{ autogenerate: { directory: 'version-groups' } }],
-        },
-        {
-          label: 'Semver Groups',
-          items: [{ autogenerate: { directory: 'semver-groups' } }],
-        },
-        {
-          label: 'Update Groups',
-          items: [{ autogenerate: { directory: 'update-groups' } }],
-        },
-        {
-          label: 'Configuration File',
-          items: [
-            'config/syncpackrc',
-            'config/custom-types',
-            'config/dependency-groups',
-            'config/format-bugs',
-            'config/format-repository',
-            'config/indent',
-            'config/max-concurrent-requests',
-            'config/minimum-release-age',
-            'config/minimum-release-age-exclude',
-            { label: 'semverGroups', link: '/semver-groups/' },
-            'config/severity',
-            'config/sort-az',
-            'config/sort-exports',
-            'config/sort-first',
-            'config/sort-packages',
-            'config/source',
-            'config/source-mode',
-            'config/strict',
-            { label: 'updateGroups', link: '/update-groups/' },
-            { label: 'valueGroups', link: '/value-groups/', badge: 'New' },
-            { label: 'versionGroups', link: '/version-groups/' },
-          ],
-        },
-        {
-          label: 'Reference',
-          items: [
-            'dependency-types',
-            'glossary',
-            'specifier-types',
-            { label: 'Status Codes', link: '/status/', badge: 'Updated' },
-          ],
-        },
-      ],
-      components: {
-        Footer: './src/components/Footer.astro',
-        Head: './src/components/Head.astro',
-        SocialIcons: './src/components/SocialIcons.astro',
-      },
+      title: site.name,
+      // Search engines want a bitmap, and iOS wants its own size.
       head: [
         {
           tag: 'link',
           attrs: {
-            rel: 'apple-touch-icon',
-            href: '/apple-touch-icon-180x180.png',
+            rel: 'icon',
+            href: '/favicon-96.png',
+            sizes: '96x96',
+            type: 'image/png',
           },
         },
         {
-          tag: 'script',
+          tag: 'link',
+          attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
+        },
+        {
+          tag: 'link',
           attrs: {
-            async: true,
-            src: 'https://www.googletagmanager.com/gtag/js?id=G-DXPH5LLJ0N',
+            rel: 'search',
+            type: 'application/opensearchdescription+xml',
+            title: site.name,
+            href: paths.openSearch,
           },
-        },
-        {
-          tag: 'script',
-          content: [
-            'window.dataLayer=window.dataLayer||[];',
-            'function gtag(){dataLayer.push(arguments);}',
-            `gtag('js', new Date());`,
-            `gtag('config', 'G-DXPH5LLJ0N');`,
-          ].join(''),
         },
       ],
+      customCss: ['./src/styles/theme.css'],
+      expressiveCode: false,
+      pagefind: false,
+      tableOfContents: false,
+      markdown: { headingLinks: false },
+      routeMiddleware: './src/page/metadata.ts',
+      components: {
+        Banner: theme('Nothing'),
+        ContentPanel: theme('Slot'),
+        DraftContentNotice: theme('Nothing'),
+        FallbackContentNotice: theme('Nothing'),
+        Footer: theme('Nothing'),
+        Head: theme('Head'),
+        Header: theme('Header'),
+        Hero: theme('Nothing'),
+        MarkdownContent: theme('MarkdownContent'),
+        PageFrame: theme('PageFrame'),
+        PageSidebar: theme('PageSidebar'),
+        PageTitle: theme('PageTitle'),
+        Sidebar: theme('Sidebar'),
+        SkipLink: theme('SkipLink'),
+        ThemeProvider: theme('Nothing'),
+        TwoColumnContent: theme('TwoColumnContent'),
+      },
     }),
+    agentFiles(),
   ],
 });

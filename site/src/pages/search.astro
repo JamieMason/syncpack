@@ -1,0 +1,58 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { getDocPages } from '../docs';
+import { indexPages } from '../page/index-pages';
+import { paths } from '../paths';
+import { sections } from '../sections';
+import Name from '../theme/Name.astro';
+
+const { title, description } = indexPages.search;
+const pages = await getDocPages();
+const groups = Object.entries(sections).flatMap(([key, { label }]) => {
+  const members = pages.filter(page => page.section === key);
+  return members.length > 0 ? [{ id: key, label, members }] : [];
+});
+// Pages outside every section, such as the one for agents, still need a way in.
+const otherPages = pages.filter(page => !page.section && page.path !== paths.search);
+---
+
+<StarlightPage frontmatter={{ title, description }}>
+  <form id="search-form" class="filters" role="search" action={paths.search}>
+    <p class="filter-query">
+      <label for="query">Name or keyword</label>
+      <input id="query" type="search" name="q" autocomplete="off" spellcheck="false" enterkeyhint="search" />
+    </p>
+    <p>
+      <label for="filter-section">Section</label>
+      <select id="filter-section" name="section">
+        <option value="">Every section</option>
+        {groups.map(({ label }) => <option value={label}>{label}</option>)}
+      </select>
+    </p>
+  </form>
+  <p id="search-status" role="status"></p>
+  <ol id="search-results"></ol>
+  <button id="search-more" class="button" type="button" hidden></button>
+  <section id="all-pages" aria-labelledby="all-pages-title">
+    <h2 id="all-pages-title">Every page</h2>
+    {groups.map(({ id, label, members }) => (
+      <>
+        <h3 id={id}>{label}</h3>
+        <ul class="names">
+          {members.map(page => <li><a href={page.path}><Name name={page.title} /></a></li>)}
+        </ul>
+      </>
+    ))}
+    {otherPages.length > 0 && (
+      <>
+        <h3 id="other-pages">Other pages</h3>
+        <ul class="names">
+          {otherPages.map(page => <li><a href={page.path}><Name name={page.title} /></a></li>)}
+        </ul>
+      </>
+    )}
+  </section>
+  <script>
+    import '../search/search-page';
+  </script>
+</StarlightPage>

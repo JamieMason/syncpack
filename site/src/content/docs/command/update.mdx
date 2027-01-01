@@ -5,7 +5,7 @@ sidebar:
   badge: Updated
 ---
 
-import { Badge } from "@astrojs/starlight/components";
+import Badge from "@components/Badge.astro";
 import CheckOption from "@partials/option/check.mdx";
 import ConfigOption from "@partials/option/config.mdx";
 import DependenciesOption from "@partials/option/dependencies.mdx";
@@ -29,7 +29,7 @@ Update dependencies in your monorepo to newer versions from the registries your 
 `update` makes no registry request for:
 
 - An `npm:` alias of a different package from its name, such as `"foo": "npm:bar@1.0.0"`, so another package's versions are never written onto it. `@jsr` aliases are updated.
-- A dependency named like a package in your monorepo, even when it is a third-party package which shares that name. A [dependency group](CONFIG_DEPENDENCY_GROUPS) alias is skipped when any package it groups is local. Packages excluded by [`--source`](COMMAND_UPDATE#--source-) are not loaded, so they are not known to be local. The root package.json is always loaded.
+- A dependency named like a package in your monorepo, even when it is a third-party package which shares that name. A [dependency group](CONFIG_DEPENDENCY_GROUPS) alias is skipped when any package it groups is local. Packages excluded by [`--source`](COMMAND_UPDATE#--source) are not loaded, so they are not known to be local. The root package.json is always loaded.
 - A dependency whose every instance is matched by an [ignored](UPDATE_GROUP_IGNORED) update group. It is still looked up when only some of its instances are ignored.
 
 ## Registries
@@ -328,7 +328,7 @@ When a package cannot be looked up, `update` still applies the other updates, th
 ✗ @d/ui: not requested, @d:registry in /repo/.npmrc is not a valid registry url
 ```
 
-A line names the host which was asked, or the config entry which stopped the request being sent, and where any credentials came from, which is a file path or the name of an environment variable. The token is never printed. When a request was never sent, the line does not name a host. A request can also be `not requested` because `the name cannot be made into a safe registry url`, or because its auth `is never sent over http` or `is not a valid header value`. Other failures read `timed out waiting for`, `refused a redirect from` (too many redirects), `bad response from` and `request failed for`. Control characters in these lines are shown as `?`. The lines are errors, so [`--log-levels`](COMMAND_UPDATE#--log-levels-) without `error` hides them, and the exit code is unchanged.
+A line names the host which was asked, or the config entry which stopped the request being sent, and where any credentials came from, which is a file path or the name of an environment variable. The token is never printed. When a request was never sent, the line does not name a host. A request can also be `not requested` because `the name cannot be made into a safe registry url`, or because its auth `is never sent over http` or `is not a valid header value`. Other failures read `timed out waiting for`, `refused a redirect from` (too many redirects), `bad response from` and `request failed for`. Control characters in these lines are shown as `?`. The lines are errors, so [`--log-levels`](COMMAND_UPDATE#--log-levels) without `error` hides them, and the exit code is unchanged.
 
 When credentials were withheld from a project file and the registry then answers `401` or `403`, the line ends with the cause and the fix:
 

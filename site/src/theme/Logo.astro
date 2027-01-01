@@ -1,0 +1,12 @@
+---
+import source from '../assets/logo.svg?raw';
+import { readViewBox } from '../social/view-box.ts';
+
+// The file gives its size but no view box, which it needs to scale.
+const scalable = source.replace(
+  /<svg[^>]*>/,
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${readViewBox(source)}" width="30" height="27" aria-hidden="true">`,
+);
+---
+
+<Fragment set:html={scalable} />

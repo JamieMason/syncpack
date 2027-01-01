@@ -7,7 +7,7 @@ description: Dependency is identical to its snap target, so the range its semver
 ## When this happens
 
 - ✓ Instance is in a [Snapped To](VERSION_GROUP_SNAPPED_TO) version group
-- ✓ The matching [snapTo](VERSION_GROUP_SNAPPED_TO#snapto-) instance is a `workspace:` specifier with no version, such as `workspace:*`
+- ✓ The matching [snapTo](VERSION_GROUP_SNAPPED_TO#snapto) instance is a `workspace:` specifier with no version, such as `workspace:*`
 - ✓ Instance is identical to it
 - ! Its [With Range](SEMVER_GROUP_WITH_RANGE) semver group asks for a different range
 - ! The target wins, as there is no version to write the range on

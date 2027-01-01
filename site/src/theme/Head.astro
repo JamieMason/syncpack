@@ -1,0 +1,15 @@
+---
+import { Font } from 'astro:assets';
+
+const { head } = Astro.locals.starlightRoute;
+// Fetch a page when someone is about to follow its link. This needs no script.
+const speculationRules = {
+  prefetch: [{ where: { href_matches: '/*' }, eagerness: 'moderate' }],
+};
+---
+
+{head.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}
+<meta name="theme-color" content="#11150f" />
+<Font cssVariable="--font-geist" preload />
+<Font cssVariable="--font-geist-mono" />
+<script type="speculationrules" is:inline set:html={JSON.stringify(speculationRules)} />

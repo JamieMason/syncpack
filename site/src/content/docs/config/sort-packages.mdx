@@ -3,6 +3,8 @@ title: sortPackages
 description: Configure sorting order for top-level package.json fields when formatting
 ---
 
+import Aside from "@components/Aside.astro";
+
 When using the `format` command, enables sorting the root properties of `package.json` in alphabetical order.
 
 This pairs well with the [`sortFirst`](CONFIG_SORT_FIRST) option, allowing you to ensure that eg. the `name` and `version` properties are always at the top of the file, with the other properties following in A-Z order.
@@ -15,8 +17,8 @@ This pairs well with the [`sortFirst`](CONFIG_SORT_FIRST) option, allowing you t
 }
 ```
 
-:::note
+<Aside type="note">
 
 There is no equivalent CLI Option for this configuration.
 
-:::
+</Aside>

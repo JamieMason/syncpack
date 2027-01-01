@@ -1,48 +1,41 @@
 ---
 import { getCollection, render } from 'astro:content';
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
-import Question from '@components/question.astro';
+import Question from '../components/question.astro';
+import { indexPages } from '../page/index-pages';
+import { getPageId } from '../page/structured-data';
+import { faqTopics } from '../sections';
 
+const { title, description, path } = indexPages.faq;
 const files = await getCollection('faq');
 const faqs = await Promise.all(
   files.map(async faq => ({
     Answer: (await render(faq)).Content,
-    faq,
     slug: faq.id,
     title: faq.data.title,
     topic: faq.data.topic,
   })),
 );
-
-const topics = [
-  { id: 'versions', title: 'Keeping versions in step' },
-  { id: 'banned', title: 'Banned and misplaced dependencies' },
-  { id: 'package-json', title: 'package.json rules' },
-].map(topic => ({ ...topic, faqs: faqs.filter(faq => faq.topic === topic.id) }));
+const topics = Object.entries(faqTopics).map(([id, label]) => ({
+  id,
+  label,
+  faqs: faqs.filter(faq => faq.topic === id).toSorted((a, b) => a.title.localeCompare(b.title, 'en')),
+}));
+const pageId = getPageId(new URL(path, Astro.site).href);
 ---
 
-<StarlightPage
-  frontmatter={{
-    title: "FAQ",
-    editUrl: `https://github.com/JamieMason/syncpack/edit/main/site/src/pages/faq.astro`,
-  }}
-  headings={topics.flatMap((topic) => [
-    { depth: 2, text: topic.title, slug: topic.id },
-    ...topic.faqs.map((faq) => ({ depth: 3, text: faq.title, slug: faq.slug })),
-  ])}
->
-  <div itemscope itemtype="https://schema.org/FAQPage">
-    {
-      topics.map((topic) => (
-        <>
-          <h2 id={topic.id}>{topic.title}</h2>
-          {topic.faqs.map(({ Answer, slug, title }) => (
-            <Question slug={slug} title={title} level={3}>
-              <Answer />
-            </Question>
-          ))}
-        </>
-      ))
-    }
+<StarlightPage frontmatter={{ title, description }} headings={topics.map(({ id, label }) => ({ depth: 2, slug: id, text: label }))}>
+  {/* The page's structured data describes the same FAQPage, under the same id. */}
+  <div itemscope itemtype="https://schema.org/FAQPage" itemid={pageId}>
+    {topics.map(topic => (
+      <>
+        <h2 id={topic.id}>{topic.label}</h2>
+        {topic.faqs.map(({ Answer, slug, title }) => (
+          <Question slug={slug} title={title} level={3}>
+            <Answer />
+          </Question>
+        ))}
+      </>
+    ))}
   </div>
 </StarlightPage>

@@ -6,7 +6,7 @@
 - If omitted, the default behaviour is to match every dependency except scoped overrides.
 - The strings can be any combination of exact matches or glob patterns, read as [minimatch](HREF_MINIMATCH) reads them. `*` does not match a `/`, so `*` matches no scoped name, while `**` next to other characters matches anything, so `**react**` matches `@types/react`.
 
-```json title="Examples of valid values"
+```json title="Examples of valid dependencies values"
 // match any dependency except scoped overrides, the same as omitting it
 dependencies: ["**"]
 
@@ -30,7 +30,7 @@ To select every scoped override of `zoo`, match each form of its key:
 
 `"**/zoo"` also matches a dependency named `@scope/zoo`.
 
-```json title="Where this pattern is matched against"
+```json title="Where a dependencies pattern is matched"
 {
   "name": "HERE",
   "dependencies": {

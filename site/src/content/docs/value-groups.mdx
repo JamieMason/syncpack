@@ -3,7 +3,7 @@ title: Value Groups
 description: Keep any value in package.json, such as author, license or scripts, the same across packages
 ---
 
-import { Badge } from "@astrojs/starlight/components";
+import Badge from "@components/Badge.astro";
 import Packages from "@partials/group-config/packages.mdx";
 
 Value groups keep values in package.json files which are not versions, such as `author`, `license`, `repository` or `scripts`, the same across your packages. Each group selects packages by name and gives them `values`. They are checked by [`format --check`](COMMAND_FORMAT) and written by [`format`](COMMAND_FORMAT).

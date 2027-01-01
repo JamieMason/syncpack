@@ -1,0 +1,14 @@
+---
+interface Props {
+  type?: 'note' | 'tip' | 'caution' | 'danger';
+  title?: string;
+}
+
+const labels = { note: 'Note', tip: 'Tip', caution: 'Caution', danger: 'Danger' };
+const { type = 'note', title = labels[type] } = Astro.props;
+---
+
+<div class="note" role="note" aria-label={title}>
+  <p class="note-title">{title}</p>
+  <slot />
+</div>

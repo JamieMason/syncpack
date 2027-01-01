@@ -1,15 +1,10 @@
 ---
-const { title } = Astro.props;
+interface Props {
+  title: string;
+}
 ---
 
 <details>
-  <summary>{title}</summary>
+  <summary>{Astro.props.title}</summary>
   <slot />
 </details>
-
-<style>
-  summary {
-    font-weight: bold;
-    cursor: pointer;
-  }
-</style>

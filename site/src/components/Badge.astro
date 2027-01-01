@@ -1,0 +1,16 @@
+---
+interface Props {
+  text: string;
+  /** `danger` and `caution` mark something the reader must supply. */
+  variant?: 'note' | 'caution' | 'danger';
+}
+
+const { text, variant = 'note' } = Astro.props;
+const isRequired = variant === 'danger' || variant === 'caution';
+// A value such as `<file-path>` stands for something typed on the command line.
+const isPlaceholder = text.startsWith('<');
+---
+
+{isPlaceholder
+  ? <code class="badge">{text}</code>
+  : <span class="badge" data-variant={isRequired ? 'required' : undefined}>{text}</span>}

@@ -1,0 +1,21 @@
+---
+import Breadcrumb from './Breadcrumb.astro';
+import Name from './Name.astro';
+import { requireDocPage } from '../page/find-page';
+import { getMarkdownPath } from '../paths';
+import { inlineHtml } from '../text';
+
+const { entry } = Astro.locals.starlightRoute;
+const isNotFound = entry.id === '404';
+const page = isNotFound ? undefined : await requireDocPage(Astro.url.pathname);
+const { title, description } = entry.data;
+---
+
+{page && (
+  <div class="page-bar">
+    <Breadcrumb page={page} />
+    <a href={getMarkdownPath(page.path)} type="text/markdown">View as Markdown</a>
+  </div>
+)}
+<h1 id="_top"><Name name={title} /></h1>
+{description && <p class="lead" set:html={inlineHtml(description)} />}

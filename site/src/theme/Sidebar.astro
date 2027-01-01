@@ -1,0 +1,37 @@
+---
+import SiteLinks from './SiteLinks.astro';
+import MenuLinks from './MenuLinks.astro';
+import { getDocPages } from '../docs';
+import { getMenu } from '../menus/menu';
+
+const { pathname } = Astro.url;
+const menu = getMenu(pathname, await getDocPages());
+const current = (path: string) => (path === pathname ? 'page' : undefined);
+---
+
+<nav class="menu" id="menu" popover aria-label={menu.label}>
+  <div class="menu-top">
+    <button class="button" type="button" popovertarget="menu" popovertargetaction="hide">Close</button>
+    <SiteLinks />
+  </div>
+  {menu.up && <a class="up" href={menu.up.path}>{menu.up.label}</a>}
+  {/* Labels here aren't headings, so the page's outline starts at its title. */}
+  {menu.heading && (
+    <p class="label"><a href={menu.heading.path} aria-current={current(menu.heading.path)}>{menu.heading.label}</a></p>
+  )}
+  {menu.sections.map(({ heading, links, isCode }, index) => (
+    <>
+      {typeof heading === 'string' && <p class="label" id={`menu-${index}`}>{heading}</p>}
+      {typeof heading === 'object' && (
+        <p class="label" id={`menu-${index}`}><a href={heading.path} aria-current={current(heading.path)}>{heading.label}</a></p>
+      )}
+      <MenuLinks links={links} labelledBy={heading ? `menu-${index}` : undefined} isCode={isCode} />
+    </>
+  ))}
+  {menu.groups.map(({ label, links, isCode }) => (
+    <details name="menu" open={links.some(({ path }) => path === pathname)}>
+      <summary>{label}<small>{links.length}</small></summary>
+      <MenuLinks links={links} isCode={isCode} />
+    </details>
+  ))}
+</nav>

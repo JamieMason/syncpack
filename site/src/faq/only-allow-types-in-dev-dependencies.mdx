@@ -1,7 +1,10 @@
 ---
 title: How do I keep @types packages in devDependencies?
 topic: banned
+description: "Ban @types packages everywhere except devDependencies with a banned version group."
 ---
+
+import Aside from "@components/Aside.astro";
 
 Ban `@types/*` everywhere except `devDependencies`.
 
@@ -24,9 +27,11 @@ syncpack lint
 
 **Before:** `"dependencies": { "@types/node": "24.0.0" }`, reported as `IsBanned`. **After:** you move the entry to `devDependencies` yourself.
 
-:::caution
+<Aside type="caution">
+
 `fix` deletes these entries. It does not move them.
-:::
+
+</Aside>
 
 A published package may need `@types/*` in `dependencies`, when its public types refer to them. To apply the rule only to packages you do not publish, name them:
 

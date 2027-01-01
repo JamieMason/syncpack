@@ -1,7 +1,10 @@
 ---
 title: How do I stop the root package.json having dependencies?
 topic: banned
+description: "Ban dependencies in the root package.json, so its tools all live in devDependencies."
 ---
+
+import Aside from "@components/Aside.astro";
 
 The root of a monorepo is not published, so its tools can all live in `devDependencies`. Ban `dependencies` there, using the `name` of your root package.json.
 
@@ -24,8 +27,10 @@ syncpack lint
 
 **Before:** `"dependencies": { "turbo": "2.0.0" }` in the root, reported as `IsBanned`. **After:** you move the entry to `devDependencies` yourself.
 
-:::caution
+<Aside type="caution">
+
 `fix` deletes these entries, leaving `"dependencies": {}`. It does not move them.
-:::
+
+</Aside>
 
 Related: [Banned](VERSION_GROUP_BANNED), [versionGroups](/version-groups/).

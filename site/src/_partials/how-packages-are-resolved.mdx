@@ -22,6 +22,11 @@ Globs in an included pnpm file in another folder are read from the workspace roo
 
 Paths ignored by `.gitignore` are always skipped, even when a pattern matches them, as are `node_modules` and `.git`. Un-ignore a generated workspace package if syncpack should process it.
 
-### Adding sources without replacing discovery
+{/* On its own page this section sits under the title; inside an option it sits under that option's h3. */}
+{props.headingLevel === 4 ? (
+  <h4 id="adding-sources-without-replacing-discovery">Adding sources without replacing discovery</h4>
+) : (
+  <h2 id="adding-sources-without-replacing-discovery">Adding sources without replacing discovery</h2>
+)}
 
 By default, `--source` and `source` replace the discovered patterns. To keep workspace discovery and add extra patterns on top, set [`sourceMode`](CONFIG_SOURCE_MODE) to `"extend"` (or pass `--source-mode extend`). Discovered patterns come first; your patterns are appended last, so gitignore-style negations such as `!apps/legacy` can exclude discovered entries.

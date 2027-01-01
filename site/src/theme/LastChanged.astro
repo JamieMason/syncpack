@@ -1,0 +1,9 @@
+---
+import { requireDocPage } from '../page/find-page';
+import { getLastChanged } from '../page/last-changed';
+
+const date = getLastChanged((await requireDocPage(Astro.url.pathname)).sources);
+const format = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
+---
+
+{date && <p class="updated">Last updated <time datetime={date}>{format.format(new Date(date))}</time></p>}

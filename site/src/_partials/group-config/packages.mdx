@@ -3,7 +3,7 @@
 - Negated names are also supported, so a value of `["!my-client", "!my-server"]` would assign everything **except** the packages `my-client` and `my-server` to this group.
 - The strings can be any combination of exact matches or glob patterns, read as for [`dependencies`](CONFIG_DEPENDENCY_GROUPS#dependencies): `*` does not match a `/`, so `*` matches no scoped name, while `@my-repo/**` matches every name in that scope.
 
-```json title="Examples of valid values"
+```json title="Examples of valid packages values"
 // ✅ match any package name
 packages: ["**"]
 
@@ -26,7 +26,7 @@ packages: ["packages/my-client"]
 packages: ["packages/**"]
 ```
 
-```json title="Where this pattern is matched against"
+```json title="Where a packages pattern is matched"
 {
   "name": "HERE",
   "version": "1.0.2"

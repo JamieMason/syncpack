@@ -1,0 +1,30 @@
+---
+import { getDocPages } from '../docs';
+import { paths } from '../paths';
+import { type SectionKey, sections } from '../sections';
+
+const page = (await getDocPages()).find(({ path }) => path === Astro.url.pathname);
+const link = (key: SectionKey) => ({ label: sections[key].label, path: sections[key].path, keys: [key] });
+const links = [
+  { label: 'Getting started', path: paths.home, keys: [] as SectionKey[] },
+  link('command'),
+  {
+    ...link('config'),
+    label: 'Configuration',
+    keys: ['config', 'version-groups', 'semver-groups', 'update-groups', 'value-groups'] as SectionKey[],
+  },
+  link('status'),
+  link('faq'),
+];
+
+function getCurrent(item: (typeof links)[number]) {
+  if (item.path === Astro.url.pathname) return 'page';
+  return page?.section && item.keys.includes(page.section) ? 'true' : undefined;
+}
+---
+
+<ul>
+  {links.map(item => (
+    <li><a href={item.path} aria-current={getCurrent(item)}>{item.label}</a></li>
+  ))}
+</ul>

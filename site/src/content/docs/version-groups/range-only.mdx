@@ -5,7 +5,8 @@ sidebar:
   badge: New
 ---
 
-import { Badge } from "@astrojs/starlight/components";
+import Aside from "@components/Aside.astro";
+import Badge from "@components/Badge.astro";
 import Packages from "@partials/group-config/packages.mdx";
 import Dependencies from "@partials/group-config/dependencies.mdx";
 import DependencyTypes from "@partials/group-config/dependency-types.mdx";
@@ -15,9 +16,11 @@ import SeverityGroupSection from "@partials/severity/group-section.mdx";
 
 Loosens syncpack to only enforce that every dependency uses the [semver range](TERM_SEMVER_RANGE) prefix required by its [semver group](TERM_SEMVER_GROUP) — `^`, `~`, exact, etc. and ignores the version number. This is useful when you want to standardise how packages pin their dependencies, but are otherwise not ready or don't want to enforce a specific version they all should use.
 
-:::note
+<Aside type="note">
+
 This is not [`sameRange`](VERSION_GROUP_SAME_RANGE). `sameRange` checks that every range _overlaps_ on at least one shared version. `semverRangeOnly` only checks the prefix.
-:::
+
+</Aside>
 
 When the [`update`](COMMAND_UPDATE) command runs, the new version is taken from the registry and the prefix from the semver group is applied to it.
 

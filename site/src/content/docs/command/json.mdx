@@ -3,7 +3,8 @@ title: json
 description: Output dependency data as JSON for programmatic analysis and custom tooling
 ---
 
-import { Badge } from "@astrojs/starlight/components";
+import Aside from "@components/Aside.astro";
+import Badge from "@components/Badge.astro";
 import ConfigOption from "@partials/option/config.mdx";
 import DependenciesOption from "@partials/option/dependencies.mdx";
 import DependencyTypesOption from "@partials/option/dependency-types.mdx";
@@ -19,9 +20,11 @@ import QuoteFilters from "@partials/tips/quote-filters.mdx";
 
 Export dependency data from your monorepo as JSON. Outputs one line per dependency instance with version, location, and status information. Use with tools like [`jq`](https://jqlang.org/) to analyse, filter, or pipe into other programs.
 
-:::tip
+<Aside type="tip">
+
 The [fix](COMMAND_FIX) and [format](COMMAND_FORMAT) commands also support `--reporter json` for machine-readable output of their results. Use `syncpack fix --reporter json` for fixable version mismatches or `syncpack format --reporter json` for formatting issues.
-:::
+
+</Aside>
 
 ## Examples
 

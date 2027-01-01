@@ -3,7 +3,8 @@ title: Same Minor
 description: Keep dependencies synchronised within the same minor version range across your monorepo
 ---
 
-import { Badge } from "@astrojs/starlight/components";
+import Aside from "@components/Aside.astro";
+import Badge from "@components/Badge.astro";
 import Packages from "@partials/group-config/packages.mdx";
 import Dependencies from "@partials/group-config/dependencies.mdx";
 import DependencyTypes from "@partials/group-config/dependency-types.mdx";
@@ -83,11 +84,11 @@ When set, determines how to resolve versions when instances differ in their MAJO
 
 The default status for instances that differ in MAJOR.MINOR is [`SameMinorMismatch`](STATUS_SAME_MINOR_MISMATCH), which is not auto-fixable, since syncpack can't know which minor versions are safe to change without your guidance.
 
-:::caution
+<Aside type="caution">
 
 Setting a `preferVersion` loosens this requirement, but beware of dependencies which are still within `0.x.x` or whose authors don't follow strict semver correctly.
 
-:::
+</Aside>
 
 - `"highestSemver"` - Updates instances to use the highest MAJOR.MINOR version found in the group
 - `"lowestSemver"` - Updates instances to use the lowest MAJOR.MINOR version found in the group

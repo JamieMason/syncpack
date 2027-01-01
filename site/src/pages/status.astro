@@ -1,70 +1,38 @@
 ---
-import { getCollection } from 'astro:content';
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { getDocPages } from '../docs';
+import { indexPages } from '../page/index-pages';
+import { type StatusKind, statusKinds } from '../sections';
+import PageRows from '../theme/PageRows.astro';
 
-const sections = [
-  { status: 'valid', label: 'Valid' },
-  { status: 'fixable', label: 'Fixable' },
-  { status: 'unfixable', label: 'Unfixable' },
-  { status: 'suspect', label: 'Suspect' },
-  { status: 'conflict', label: 'Conflict' },
-] as const;
-
-const formatSection = { status: 'format', label: 'Format' } as const;
-
-const allDocs = await getCollection('docs');
-const statusPages = allDocs
-  .filter(doc => doc.id.startsWith('status/') && doc.data.status)
-  .sort((a, b) => a.data.title.localeCompare(b.data.title));
-
-const grouped = sections.map(({ status, label }) => ({
+const { title, description } = indexPages.status;
+const statusPages = (await getDocPages()).filter(page => page.section === 'status' && !page.isIndex);
+const groups = Object.entries(statusKinds).map(([kind, label]) => ({
+  id: kind,
   label,
-  pages: statusPages.filter(doc => doc.data.status === status),
+  pages: statusPages.filter(page => page.status === kind),
 }));
-
-const formatPages = statusPages.filter(doc => doc.data.status === formatSection.status);
+const intros: Record<StatusKind, string> = {
+  valid: 'The instance follows the rules of its group, so there is nothing to change.',
+  fixable:
+    'The instance breaks a rule of its group, and <a href="/command/fix/"><code>fix</code></a> knows how to put it right. <a href="/command/lint/"><code>lint</code></a> reports it as an error until then, unless its <a href="/config/severity/"><code>severity</code></a> says otherwise.',
+  unfixable: 'The instance breaks a rule, but syncpack has no fix to apply. It is always reported as an error.',
+  suspect:
+    'Your config or project may not be set up as you meant, such as a group which names a package that isn’t there. Reported as a warning, or as an error under <a href="/config/strict/"><code>strict</code></a>.',
+  conflict:
+    'The instance’s semver group and version group ask for different things, so no fix can satisfy both. It is always reported as an error.',
+  format:
+    '<a href="/command/format/"><code>format</code></a> gives these to each package.json file which isn’t formatted as your config asks, one for each property which needs to change.',
+};
 ---
 
-<StarlightPage
-  frontmatter={{
-    title: "Status Codes",
-    description: "Reference for all status codes assigned to dependencies and package.json files during syncpack analysis",
-    editUrl: `https://github.com/JamieMason/syncpack/edit/main/site/src/pages/status.astro`,
-  }}
-  headings={[...grouped.map(({ label }) => label), formatSection.label].map(label => ({
-    depth: 2,
-    text: label,
-    slug: label.toLowerCase(),
-  }))}
->
-  <p>
-    When syncpack analyses your monorepo, every instance of every dependency is assigned <strong>one</strong> of the following status codes.
-  </p>
-
-  {
-    grouped.map(({ label, pages }) => (
-      <>
-        <h2 id={label.toLowerCase()}>{label}</h2>
-        <ul>
-          {pages.map((doc) => (
-            <li>
-              <a href={`/${doc.id}`}>{doc.data.title}</a>
-            </li>
-          ))}
-        </ul>
-      </>
-    ))
-  }
-
-  <h2 id={formatSection.label.toLowerCase()}>{formatSection.label}</h2>
-  <p>
-    <a href="/command/format/"><code>format</code></a> assigns these to each package.json file which is not formatted as your config asks, one for each property which needs to change.
-  </p>
-  <ul>
-    {formatPages.map((doc) => (
-      <li>
-        <a href={`/${doc.id}`}>{doc.data.title}</a>
-      </li>
-    ))}
-  </ul>
+<StarlightPage frontmatter={{ title, description }} headings={groups.map(({ id, label }) => ({ depth: 2, slug: id, text: label }))}>
+  <p>When syncpack reads your monorepo, it gives every instance of every dependency <strong>one</strong> of these status codes.</p>
+  {groups.map(({ id, label, pages }) => (
+    <>
+      <h2 id={id}>{label}</h2>
+      <p set:html={intros[id as StatusKind]} />
+      <PageRows pages={pages} />
+    </>
+  ))}
 </StarlightPage>

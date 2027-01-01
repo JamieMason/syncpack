@@ -1,0 +1,1194 @@
+/* Dark greens around syncpack's lime logo. Every text pair below reaches the
+   4.5:1 contrast which WCAG AA asks for, and every control edge 3:1. */
+:root {
+  color-scheme: dark;
+
+  --page: #11150f;
+  --panel: #1a2017;
+  --line: #2c3429;
+  --control-line: #78866f;
+  --strong: #eff4eb;
+  --text: #d3dacd;
+  --quiet: #9fab97;
+  /* Lime marks what you can follow, and where you are. */
+  --link: #b5ec5c;
+  --mark: #84cc16;
+  --focus: #ffe261;
+
+  /* Code is cooler than the page around it, so the greens stay for links. */
+  --code-text: #f4f7f1;
+  --code-keyword: #5fd4e8;
+  --code-function: #a3e635;
+  --code-string: #f3dea0;
+  --code-number: #c3a6f5;
+  --code-operator: #6ee7c0;
+  --code-constant: #fdba74;
+  --code-type: #e8a2ee;
+  --code-punctuation: #95a28e;
+  --code-comment: #8f9b87;
+  --code-inserted: #8be3a4;
+  --code-deleted: #f7a1a1;
+
+  --sans: var(--font-geist);
+  --mono: var(--font-geist-mono);
+
+  /* Five sizes of text, and one for code, whose letters look larger. */
+  --size-h1: 3rem;
+  --size-h2: 1.75rem;
+  --size-h3: 1.25rem;
+  --size-body: 1.0625rem;
+  --size-small: 0.9375rem;
+  --size-code: 0.875rem;
+
+  /* Geist is a variable font, so emphasis can stop short of bold. */
+  --weight-heading: 590;
+  --weight-strong: 520;
+
+  /* About 70 characters of body text. Code and tables can be wider. */
+  --measure: 36rem;
+}
+
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+html {
+  scroll-padding-block-start: 1.5rem;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 400 var(--size-body) / 1.7 var(--sans);
+}
+
+ul,
+ol,
+dl,
+dd {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+a {
+  color: var(--link);
+  text-decoration-color: color-mix(in oklab, var(--link) 45%, var(--page));
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.22em;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* A word space is 4px wide, so a ring in a sentence has to stay close. */
+:is(p, li, td, dd, .breadcrumb, .names, .tag-list) > a:focus-visible {
+  outline-offset: 0;
+}
+
+/* These sit against each other, or fill the box which scrolls them. Their
+   ring goes inside, where nothing can cut it off or cover it. */
+:is(.menu, aside) :is(a, summary):focus-visible,
+pre:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Frame */
+
+.grid {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 46rem) 14rem;
+  column-gap: 4rem;
+  justify-content: center;
+  max-width: 88rem;
+  margin-inline: auto;
+  padding-inline: 2rem;
+}
+
+.page {
+  align-items: start;
+  padding-block: 4rem 8rem;
+}
+
+.skip {
+  position: absolute;
+  inset-block-start: -5rem;
+  inset-inline-start: 1rem;
+  z-index: 1;
+  padding: 0.5rem 1rem;
+  background: var(--focus);
+  color: var(--page);
+}
+
+.skip:focus {
+  inset-block-start: 0.5rem;
+}
+
+.site-header {
+  border-block-end: 1px solid var(--line);
+}
+
+.site-header .grid {
+  align-items: center;
+  min-height: 4rem;
+}
+
+.site-header nav a {
+  white-space: nowrap;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  color: var(--strong);
+  font-size: 1.125rem;
+  font-weight: var(--weight-heading);
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.brand svg {
+  flex-shrink: 0;
+  width: 1.875rem;
+  height: 1.875rem;
+  color: var(--mark);
+}
+
+.bar {
+  display: flex;
+  grid-column: 2 / -1;
+  align-items: center;
+  gap: 1.75rem;
+}
+
+.bar nav ul {
+  display: flex;
+  gap: 1.75rem;
+  font-size: var(--size-small);
+}
+
+.bar nav a {
+  padding-block: 0.5rem;
+  color: var(--quiet);
+  text-decoration: none;
+}
+
+.bar nav a[aria-current] {
+  color: var(--strong);
+  font-weight: var(--weight-strong);
+}
+
+.site-footer {
+  border-block-start: 1px solid var(--line);
+  padding-block: 2rem;
+  color: var(--quiet);
+  font-size: var(--size-small);
+}
+
+.site-footer ul {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 2;
+  gap: 0.75rem 2rem;
+}
+
+.site-footer a {
+  color: inherit;
+}
+
+/* Controls */
+
+input,
+select,
+.button {
+  min-height: 2.5rem;
+  border: 1px solid var(--control-line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--strong);
+  font: 400 1rem var(--sans);
+}
+
+.search {
+  position: relative;
+  flex: 0 1 17.5rem;
+  margin-inline-start: auto;
+}
+
+.search svg {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: 0.75rem;
+  width: 1rem;
+  height: 1rem;
+  translate: 0 -50%;
+  color: var(--quiet);
+  pointer-events: none;
+}
+
+.search input {
+  width: 100%;
+  padding: 0 0.75rem 0 2.25rem;
+}
+
+input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+
+.button {
+  flex-shrink: 0;
+  padding: 0 1rem;
+  font-weight: var(--weight-strong);
+  cursor: pointer;
+}
+
+/* Keep the button at the end of the bar when there is no search form. */
+.menu-button {
+  margin-inline-start: auto;
+}
+
+.search + .menu-button {
+  margin-inline-start: 0;
+}
+
+.menu-button,
+.menu-top {
+  display: none;
+}
+
+/* The search page */
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-block: 2rem 1.5rem;
+}
+
+.filters p {
+  margin: 0;
+}
+
+.filters .filter-query {
+  grid-column: 1 / -1;
+}
+
+.filters label {
+  display: block;
+  margin-block-end: 0.375rem;
+  color: var(--strong);
+  font-size: var(--size-small);
+  font-weight: var(--weight-strong);
+}
+
+.filters :is(input, select) {
+  width: 100%;
+  min-height: 2.75rem;
+  padding-inline: 0.75rem;
+}
+
+.filters select {
+  padding-inline-end: 2rem;
+  overflow: hidden;
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23a9b5a1' stroke-width='1.5' stroke-linecap='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-position: right 0.625rem center;
+  background-repeat: no-repeat;
+  background-size: 1rem;
+  text-overflow: ellipsis;
+}
+
+#search-status {
+  min-height: 1.65em;
+  margin: 0;
+  color: var(--quiet);
+}
+
+#search-results li {
+  padding-block: 1rem;
+  border-block-end: 1px solid var(--line);
+}
+
+#search-results a {
+  font-weight: var(--weight-strong);
+  text-decoration: none;
+}
+
+#search-results p {
+  margin: 0;
+}
+
+#all-pages h3 {
+  margin-block: 2.5rem 0.5rem;
+}
+
+/* The filter needs a script. Without one, the list of pages is still complete. */
+@media (scripting: none) {
+  .filters,
+  #search-status {
+    display: none;
+  }
+}
+
+/* Side columns */
+
+.menu,
+aside {
+  position: sticky;
+  inset-block-start: 2rem;
+  max-height: calc(100dvh - 4rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  font-size: var(--size-small);
+  line-height: 1.5;
+}
+
+/* Links are padded so that their focus ring clears the text. The columns
+   move out by the same amount, which keeps their text on the grid. */
+.menu,
+aside {
+  --inset: 0.625rem;
+
+  margin-inline: calc(var(--inset) * -1);
+}
+
+.menu {
+  /* A phone shows this as a popover. Undo the browser's popover styles. */
+  display: block;
+  inset-inline: auto;
+  width: auto;
+  height: auto;
+  margin-block: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+}
+
+.menu .label,
+aside .label {
+  margin: 0 0 0.5rem;
+  color: var(--strong);
+  font-size: inherit;
+  font-weight: var(--weight-heading);
+  line-height: inherit;
+}
+
+.menu .label,
+aside .label,
+.menu :is(a, summary),
+aside a {
+  padding-inline: var(--inset);
+}
+
+.menu ul + .label,
+aside > * + * {
+  margin-block-start: 2.5rem;
+}
+
+.menu a,
+.menu summary,
+aside a {
+  color: var(--quiet);
+  text-decoration: none;
+}
+
+.menu a {
+  position: relative;
+  display: block;
+  padding-block: 0.375rem;
+}
+
+.menu .label:has(a) {
+  padding-inline: 0;
+}
+
+.menu .label a {
+  color: inherit;
+}
+
+.menu a[aria-current] {
+  color: var(--strong);
+  font-weight: var(--weight-strong);
+}
+
+/* A border survives forced colours, where a background would not. */
+.menu a[aria-current="page"]::before {
+  content: "";
+  position: absolute;
+  inset-block: 0.5rem;
+  inset-inline-start: 0;
+  border-inline-start: 2px solid var(--mark);
+}
+
+.menu .up {
+  margin-block-end: 1rem;
+}
+
+.menu .up::before {
+  content: "← " / "";
+}
+
+.menu details {
+  margin-inline: var(--inset);
+  border-block-start: 1px solid var(--line);
+}
+
+.menu details:last-child {
+  border-block-end: 1px solid var(--line);
+}
+
+.menu details > * {
+  margin-inline: calc(var(--inset) * -1);
+}
+
+.menu summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 0.6875rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.menu summary small {
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+.menu details[open] summary {
+  color: var(--strong);
+  font-weight: var(--weight-strong);
+}
+
+.menu details ul {
+  padding: 0 0 1rem 0.75rem;
+}
+
+/* A name longer than the column breaks where a new word starts. */
+:is(.menu, aside) .code a {
+  font-family: var(--mono);
+  font-size: var(--size-code);
+  overflow-wrap: anywhere;
+}
+
+aside a {
+  display: block;
+  padding-block: 0.3125rem;
+}
+
+/* Says a page is new or has changed. */
+.menu-badge {
+  margin-inline-start: 0.5rem;
+  color: var(--mark);
+  font-family: var(--sans);
+  font-size: 0.75rem;
+  font-weight: var(--weight-strong);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+/* Examples sit below their own heading in the contents. */
+.contents ul ul {
+  padding-inline-start: 0.875rem;
+}
+
+/* Reading column */
+
+/* Where this page is, and another way to read it */
+
+.page-bar {
+  display: flex;
+  gap: 1.5rem;
+  margin-block-end: 1.5rem;
+  color: var(--quiet);
+  font-size: var(--size-small);
+  line-height: 1.5;
+}
+
+.page-bar > a {
+  flex: none;
+  align-self: start;
+  margin-inline-start: auto;
+}
+
+.breadcrumb ol {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.page-bar a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.breadcrumb li + li::before {
+  content: "/" / "";
+  margin-inline: 0.625rem;
+}
+
+h1,
+main h2,
+main h3,
+main h4 {
+  color: var(--strong);
+  font-weight: var(--weight-heading);
+  text-wrap: balance;
+}
+
+h1 {
+  margin: 0 0 1.5rem;
+  font-size: var(--size-h1);
+  letter-spacing: -0.035em;
+  line-height: 1.08;
+  overflow-wrap: break-word;
+}
+
+main .lead {
+  max-width: 41rem;
+  margin: 0 0 1.25rem;
+  color: var(--strong);
+  font-size: var(--size-h3);
+  letter-spacing: -0.006em;
+  line-height: 1.55;
+}
+
+main h2 {
+  margin: 4.5rem 0 1rem;
+  font-size: var(--size-h2);
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+main h3 {
+  margin: 3rem 0 0.5rem;
+  font-size: var(--size-h3);
+  letter-spacing: -0.012em;
+  line-height: 1.35;
+}
+
+main h4 {
+  margin: 2rem 0 0.5rem;
+  color: var(--strong);
+  font-size: var(--size-body);
+  font-weight: var(--weight-heading);
+  line-height: 1.5;
+}
+
+.updated {
+  margin-block: 4.5rem 0;
+  color: var(--quiet);
+  font-size: var(--size-small);
+}
+
+main h2 + h3,
+main h2 + section > h3 {
+  margin-block-start: 0;
+}
+
+main p {
+  max-width: var(--measure);
+  margin-block: 0 1.25rem;
+  overflow-wrap: break-word;
+  text-wrap: pretty;
+}
+
+/* A sample belongs to the text above it, so the wider gap goes below. */
+main h3 + pre {
+  margin-block-start: 1rem;
+}
+
+main pre + :is(p, pre, dl, ul, table),
+main :is(ul, table) + p {
+  margin-block-start: 2rem;
+}
+
+main :is(p, li, td) + ul {
+  margin-block-start: 0;
+}
+
+/* Lists in the text. Lists of links, such as the breadcrumb, keep none. */
+main :is(ul, ol):not([class], nav *) {
+  max-width: var(--measure);
+  margin-block-end: 1.25rem;
+  padding-inline-start: 1.25rem;
+  list-style: disc;
+}
+
+main ol:not([class], nav *) {
+  list-style: decimal;
+}
+
+main :is(ul, ol):not([class], nav *) li {
+  margin-block-end: 0.5rem;
+}
+
+main :is(ul, ol):not([class], nav *) ::marker {
+  color: var(--quiet);
+}
+
+main li > :is(ul, ol):not([class]) {
+  margin-block: 0.5rem 0;
+}
+
+/* Links in running text are underlined. Lists of links are not. */
+.rows a,
+main nav a {
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .menu a:hover,
+  .menu summary:hover,
+  aside a:hover,
+  .bar nav a:hover,
+  .page-bar a:hover {
+    color: var(--strong);
+  }
+
+  main a:hover,
+  .rows a:hover {
+    text-decoration: underline;
+    text-decoration-color: currentColor;
+  }
+}
+
+/* Code */
+
+code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+}
+
+:is(p, dd, li, td, h2, h3) > code,
+:is(p, dd, li, td) > a > code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--panel);
+}
+
+:is(p, dd, li, td) > code {
+  color: var(--strong);
+  overflow-wrap: anywhere;
+}
+
+dt > code {
+  color: var(--strong);
+  font-weight: var(--weight-strong);
+}
+
+pre {
+  margin: 0;
+  padding: 1.25rem 1.5rem;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--code-text);
+  font: 400 var(--size-code) / 1.75 var(--mono);
+  tab-size: 2;
+}
+
+pre code {
+  font-size: inherit;
+}
+
+pre.wrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+pre .k {
+  color: var(--code-keyword);
+}
+pre .f {
+  color: var(--code-function);
+}
+pre .s {
+  color: var(--code-string);
+}
+pre .n {
+  color: var(--code-number);
+}
+pre .o {
+  color: var(--code-operator);
+}
+pre .b {
+  color: var(--code-constant);
+}
+pre .t {
+  color: var(--code-type);
+}
+pre .p {
+  color: var(--code-punctuation);
+}
+pre .c {
+  color: var(--code-comment);
+}
+pre .i {
+  color: var(--code-inserted);
+}
+pre .d {
+  color: var(--code-deleted);
+}
+
+/* Rows of names with their descriptions */
+
+.rows > div {
+  display: grid;
+  grid-template-columns: 12.5rem minmax(0, 1fr);
+  gap: 0.25rem 1.5rem;
+  padding-block: 1.125rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.rows > div:last-child {
+  border-block-end: 1px solid var(--line);
+}
+
+/* A guide's title is a phrase, which needs the full width. */
+.guides > div {
+  grid-template-columns: minmax(0, var(--measure));
+}
+
+.rows dd {
+  text-wrap: pretty;
+}
+
+.rows dt {
+  font-weight: var(--weight-strong);
+  overflow-wrap: break-word;
+}
+
+.rows small,
+.count {
+  color: var(--quiet);
+  font-size: var(--size-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.rows .nested {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 1.25rem;
+  margin-block-start: 0.5rem;
+  font-size: var(--size-small);
+}
+
+.tag-list,
+.names {
+  columns: 2;
+  column-gap: 2rem;
+}
+
+.tag-list li,
+.names li,
+.links li {
+  padding-block: 0.3125rem;
+  break-inside: avoid;
+}
+
+:is(.tag-list, .names, .links, h2) > a,
+:is(.tag-list, .names, .links) a {
+  text-decoration: none;
+}
+
+main h2 > a {
+  color: inherit;
+}
+
+.names a {
+  overflow-wrap: anywhere;
+}
+
+.names small {
+  color: var(--quiet);
+  font-size: var(--size-small);
+}
+
+main table {
+  width: 100%;
+  margin-block-end: 1.5rem;
+  border-collapse: collapse;
+  font-size: var(--size-small);
+  line-height: 1.55;
+}
+
+main :is(th, td) {
+  padding: 0.75rem 1rem 0.75rem 0;
+  border-block-end: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
+
+main th {
+  color: var(--strong);
+  font-weight: var(--weight-heading);
+}
+
+/* Parts of the written pages */
+
+/* Says whether a property is required, or what an option takes. */
+.badge {
+  display: inline-block;
+  margin-inline-start: 0.5rem;
+  padding: 0.0625rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--quiet);
+  font-size: var(--size-small);
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.5;
+  vertical-align: 0.15em;
+  white-space: nowrap;
+}
+
+code.badge {
+  border-radius: 6px;
+  background: none;
+  font-size: var(--size-code);
+  white-space: normal;
+}
+
+.badge[data-variant="required"] {
+  border-color: var(--mark);
+  color: var(--strong);
+}
+
+/* A note to the reader, set apart from the text around it. */
+.note {
+  max-width: var(--measure);
+  margin-block: 1.5rem 2rem;
+  padding: 1rem 1.25rem;
+  border-inline-start: 2px solid var(--mark);
+  border-radius: 0 10px 10px 0;
+  background: var(--panel);
+}
+
+/* Code in a note takes the page's colour, or it would run into the note. */
+.note pre {
+  background: var(--page);
+}
+
+.note > :last-child {
+  margin-block-end: 0;
+}
+
+.note-title {
+  color: var(--strong);
+  font-weight: var(--weight-heading);
+}
+
+main .note p {
+  margin-block-end: 0.75rem;
+}
+
+/* A file's name sits above its contents. */
+figure.code {
+  margin: 0;
+}
+
+figure.code figcaption,
+.variant > figcaption,
+main details > summary {
+  color: var(--strong);
+  font-size: var(--size-small);
+  font-weight: var(--weight-strong);
+}
+
+figure.code figcaption {
+  padding: 0.5rem 1.5rem 0;
+  border-radius: 10px 10px 0 0;
+  background: var(--panel);
+  color: var(--quiet);
+  font-family: var(--mono);
+  font-size: var(--size-code);
+  font-weight: 400;
+}
+
+figure.code figcaption + pre {
+  border-radius: 0 0 10px 10px;
+}
+
+main :is(figure.code, .variants, .note, details) + :is(p, pre, figure, dl, ul, ol, table) {
+  margin-block-start: 2rem;
+}
+
+main :is(p, ul, ol, table) + :is(figure.code, .variants) {
+  margin-block-start: 1rem;
+}
+
+/* Two ways to write the same thing, side by side where there is room. */
+.variants {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 1rem 1.5rem;
+  margin-block: 1rem 2rem;
+}
+
+.variant {
+  margin: 0;
+}
+
+.variant > figcaption {
+  margin-block-end: 0.5rem;
+}
+
+main details {
+  max-width: var(--measure);
+  margin-block: 1rem 2rem;
+  border-block: 1px solid var(--line);
+}
+
+main details > summary {
+  padding-block: 0.75rem;
+  cursor: pointer;
+}
+
+main details[open] > summary {
+  margin-block-end: 0.5rem;
+}
+
+/* Each answer on the FAQ page starts with its question. */
+.question + .question {
+  margin-block-start: 3.5rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Line the text of the link back up with the breadcrumb beside it. */
+@media (width >= 56rem) {
+  .menu:has(> .up) {
+    margin-block-start: -0.375rem;
+  }
+}
+
+/* Two columns, once the right column no longer fits */
+@media (width < 78rem) {
+  .grid {
+    grid-template-columns: 15rem minmax(0, 46rem);
+    column-gap: 3.5rem;
+  }
+
+  /* The aside holds only the contents, which the page no longer has room for. */
+  aside {
+    display: none;
+  }
+}
+
+/* One column, once the menu no longer fits */
+@media (width < 56rem) {
+  :root {
+    --size-h1: 2.375rem;
+    --size-h2: 1.5rem;
+    --size-h3: 1.1875rem;
+    --size-code: 0.8125rem;
+  }
+
+  /* The title below says the same, so make room for the link beside it. */
+  .breadcrumb li:last-child {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: 1.25rem;
+  }
+
+  .page {
+    padding-block: 2rem 4rem;
+  }
+
+  /* Large text needs a second row. */
+  .site-header .grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1rem;
+    padding-block: 0.75rem;
+  }
+
+  .bar {
+    flex: 1 1 11.5rem;
+    justify-content: flex-end;
+    gap: 0.75rem;
+  }
+
+  .bar nav {
+    display: none;
+  }
+
+  .search {
+    flex: 1 1 6rem;
+    min-width: 0;
+    max-width: 17.5rem;
+  }
+
+  .search input,
+  .button {
+    min-height: 2.75rem;
+  }
+
+  .menu-button {
+    display: block;
+  }
+
+  .menu:not(:popover-open) {
+    display: none;
+  }
+
+  .menu {
+    position: fixed;
+    inset: 0;
+    max-height: none;
+    margin: 0;
+    padding: 0.75rem calc(1.25rem - var(--inset)) 3rem;
+    background: var(--page);
+    font-size: var(--size-body);
+  }
+
+  .menu a {
+    padding-block: 0.625rem;
+  }
+
+  .menu summary {
+    padding-block: 0.875rem;
+  }
+
+  .menu .code a {
+    font-size: var(--size-small);
+  }
+
+  .menu-top {
+    display: block;
+    margin-block-end: 2rem;
+    padding-block-end: 1rem;
+    border-block-end: 1px solid var(--line);
+  }
+
+  .menu-top .button {
+    display: block;
+    margin-inline: auto var(--inset);
+  }
+
+  .site-footer ul {
+    grid-column: 1;
+  }
+
+  main h2 {
+    margin-block-start: 4rem;
+  }
+
+  main pre,
+  figure.code figcaption {
+    margin-inline: -1.25rem;
+    padding: 1rem 1.25rem;
+    border-radius: 0;
+  }
+
+  figure.code figcaption {
+    padding-block-end: 0;
+  }
+
+  figure.code figcaption + pre {
+    border-radius: 0;
+  }
+
+  .rows > div,
+  .filters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .rows > div {
+    gap: 0.25rem;
+  }
+
+  .tag-list,
+  .names {
+    columns: 1;
+  }
+}
+
+@media (width < 23rem) {
+  .brand span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
+/* A browser without popovers keeps the menu open above the page. */
+@supports not selector(:popover-open) {
+  @media (width < 56rem) {
+    .menu {
+      display: block;
+      position: static;
+    }
+
+    .menu-button,
+    .menu-top .button {
+      display: none;
+    }
+  }
+}
+
+@media print {
+  .site-header,
+  .site-footer,
+  .menu,
+  aside,
+  .page-bar > a,
+  .skip {
+    display: none;
+  }
+
+  :root {
+    color-scheme: light;
+    --page: #fff;
+    --panel: #f4f4f4;
+    --strong: #000;
+    --text: #222;
+    --quiet: #555;
+    --link: #000;
+  }
+
+  pre,
+  pre span {
+    color: #000 !important;
+    white-space: pre-wrap;
+  }
+}

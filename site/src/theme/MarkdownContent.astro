@@ -1,0 +1,8 @@
+---
+import LastChanged from './LastChanged.astro';
+
+const { id } = Astro.locals.starlightRoute.entry;
+---
+
+<slot />
+{id !== '404' && <LastChanged />}

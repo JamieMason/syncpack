@@ -1,0 +1,10 @@
+---
+interface Props {
+  name: string;
+}
+
+// Let a long name such as DiffersToHighestOrLowestSemver wrap between words.
+const parts = Astro.props.name.split(/(?<=[a-z])(?=[A-Z])/);
+---
+
+{parts.map((part, index) => <>{index > 0 && <wbr />}{part}</>)}

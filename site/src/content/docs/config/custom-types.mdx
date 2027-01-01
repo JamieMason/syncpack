@@ -5,7 +5,7 @@ sidebar:
   badge: Updated
 ---
 
-import { Badge } from "@astrojs/starlight/components";
+import Badge from "@components/Badge.astro";
 import Details from "@site/components/details.astro";
 
 Extend syncpack to manage other parts of package.json files than those provided by default.
@@ -236,7 +236,7 @@ Must be `"versionsByName"`.
 
 A custom type gets no instance for an entry which a built-in type already reads, such as npm `overrides` or a catalog. The built-in type keeps it, and syncpack warns:
 
-```
+```text
 .syncpackrc.json: customTypes.mine reads entries which the overrides dependency type reads; syncpack ignores the custom type there
 ```
 

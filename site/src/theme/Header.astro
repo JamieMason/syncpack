@@ -1,0 +1,21 @@
+---
+import Logo from './Logo.astro';
+import SiteLinks from './SiteLinks.astro';
+import { paths } from '../paths';
+import { site } from '../site';
+
+// The search page has a larger form of its own.
+const isSearchPage = Astro.url.pathname === paths.search;
+---
+
+<div class="grid">
+  <a class="brand" href={paths.home}><Logo /><span>{site.name.toLowerCase()}</span></a>
+  <div class="bar">
+    <nav aria-label="Main"><SiteLinks /></nav>
+    {!isSearchPage && <form class="search" role="search" action={paths.search}>
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"></circle><path d="M10.5 10.5L14 14"></path></svg>
+      <input type="search" name="q" aria-label="Search the documentation" placeholder="Search" autocomplete="off" spellcheck="false" enterkeyhint="search" />
+    </form>}
+    <button class="button menu-button" type="button" popovertarget="menu">Menu</button>
+  </div>
+</div>

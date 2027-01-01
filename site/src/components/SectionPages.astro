@@ -1,0 +1,12 @@
+---
+import PageRows from '../theme/PageRows.astro';
+import { getDocPages } from '../docs';
+
+// List the other pages of the section this page introduces.
+const pages = await getDocPages();
+const index = pages.find(({ path }) => path === Astro.url.pathname);
+if (!index?.section) throw new Error(`${Astro.url.pathname} is not in a section`);
+const members = pages.filter(page => page.section === index.section && !page.isIndex);
+---
+
+<PageRows pages={members} />

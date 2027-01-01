@@ -1,0 +1,25 @@
+---
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { getConnectSections } from '../agents/connect';
+import Code from '../code/Code.astro';
+import { indexPages } from '../page/index-pages';
+import { requireSite } from '../site';
+import { blockHtml } from '../text';
+
+const { title, description } = indexPages.agents;
+const sections = getConnectSections(requireSite(Astro.site));
+const headings = sections.map(section => ({ depth: 2, slug: section.id, text: section.title }));
+---
+
+<StarlightPage frontmatter={{ title, description }} headings={headings}>
+  {sections.map(section => (
+    <>
+      <h2 id={section.id}>{section.title}</h2>
+      {section.blocks.map(block =>
+        block.kind === 'code'
+          ? <Code code={block.code} lang={block.language} label={block.label} />
+          : <Fragment set:html={blockHtml(block.markdown)} />
+      )}
+    </>
+  ))}
+</StarlightPage>

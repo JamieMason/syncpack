@@ -1,0 +1,15 @@
+---
+import Highlighted from '../code/Code.astro';
+import { nameCode } from '../code/label-code';
+
+interface Props {
+  code: string;
+  lang?: string;
+  /** Say what the code is for. A short command can speak for itself. */
+  label?: string;
+}
+
+const { code, lang = 'bash', label = nameCode({ code, lang }) } = Astro.props;
+---
+
+<Highlighted code={code} lang={lang} label={label} />

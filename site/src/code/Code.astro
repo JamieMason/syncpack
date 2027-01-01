@@ -1,0 +1,21 @@
+---
+import { Code as Highlighted } from 'astro:components';
+import { highlighting, writeCodeLabel } from './theme';
+
+interface Props {
+  code: string;
+  lang?: string;
+  /** Wrap long lines, where no line break would help. */
+  wrap?: boolean;
+  /** Say what the code is for, to people who can't see what is around it. */
+  label: string;
+  /** The schema.org property which this code gives. */
+  itemprop?: 'text';
+}
+
+const { code, lang = 'bash', wrap = false, label, itemprop } = Astro.props;
+const { theme, transformers } = highlighting;
+if (!(theme && transformers)) throw new Error('Set a code theme');
+---
+
+<Highlighted code={code} lang={lang as 'bash'} theme={theme} transformers={transformers} wrap={wrap} meta={writeCodeLabel(label)} itemprop={itemprop} />

@@ -1,7 +1,10 @@
 ---
 title: How do I stop a dependency being used in my monorepo?
 topic: banned
+description: "Add a banned version group, so syncpack reports every package which uses it."
 ---
+
+import Aside from "@components/Aside.astro";
 
 Add a [Banned Version Group](VERSION_GROUP_BANNED).
 
@@ -26,8 +29,10 @@ syncpack fix
 
 **Before:** `"dependencies": { "never-gonna": "1.0.0" }`. **After:** `"dependencies": {}`.
 
-:::caution
+<Aside type="caution">
+
 `fix` deletes the entry. If the package still imports the dependency, it will stop working until you replace it.
-:::
+
+</Aside>
 
 Related: [versionGroups](/version-groups/).

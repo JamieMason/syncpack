@@ -1,0 +1,39 @@
+---
+import { site } from '../site';
+---
+
+<header class="site-header"><slot name="header" /></header>
+<div class="grid page">
+  <slot name="sidebar" />
+  <slot />
+</div>
+<footer class="site-footer">
+  <div class="grid">
+    <ul>
+      <li>{site.name} {site.version}, under the MIT licence</li>
+      <li><a href={site.repository}>Source code on GitHub</a></li>
+      <li><a href={site.package}>Package on npm</a></li>
+      <li><a href={site.bluesky}>Bluesky</a></li>
+      <li><a href={site.sponsor}>Sponsor syncpack</a></li>
+    </ul>
+  </div>
+</footer>
+
+<script>
+  import type { ModelContext } from '../agents/register';
+  import { startAnalytics } from './analytics';
+  import { holdFocusInMenu } from './menu-focus';
+
+  holdFocusInMenu();
+  startAnalytics();
+
+  // Only a browser which offers tools to agents downloads any of this.
+  const { modelContext } = document as Document & { modelContext?: ModelContext };
+  if (modelContext) {
+    const registration = import('../agents/register').then(({ registerTools }) =>
+      registerTools(modelContext),
+    );
+    registration.catch(error => console.warn('Could not offer tools to agents:', error));
+    modelContext.waitForToolsUntil?.(registration);
+  }
+</script>
