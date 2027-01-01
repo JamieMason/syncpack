@@ -2,6 +2,7 @@ pub mod after_fix;
 pub mod after_update;
 pub mod builder;
 pub mod expect;
+pub mod invalid_release_age;
 pub mod local_fixtures;
 pub mod log_capture;
 pub mod mock;

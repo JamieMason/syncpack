@@ -1,6 +1,9 @@
 use {
   super::{JsonInstance, instance_to_json, render},
-  crate::{context::Context, test::builder::TestBuilder},
+  crate::{
+    context::Context,
+    test::{builder::TestBuilder, invalid_release_age::invalid_settings},
+  },
   serde_json::json,
 };
 
@@ -120,6 +123,22 @@ fn nothing_is_written_when_there_are_no_instances() {
   let (text, is_invalid) = render(&ctx);
   assert!(text.is_empty());
   assert!(!is_invalid);
+}
+
+#[tokio::test]
+async fn an_invalid_release_age_setting_leaves_every_instance_listed_and_valid() {
+  for (label, builder) in invalid_settings("json") {
+    let (ctx, _) = builder
+      .try_run_with_updates()
+      .await
+      .unwrap_or_else(|error| panic!("json with an invalid {label} should not fail: {error}"));
+    let (text, is_invalid) = render(&ctx);
+    assert!(!is_invalid, "json with an invalid {label} should report no issue: {text}");
+    assert!(
+      text.contains(r#""dependency":"foo""#),
+      "json with an invalid {label} should list foo: {text}"
+    );
+  }
 }
 
 #[test]

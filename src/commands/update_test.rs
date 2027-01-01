@@ -2664,59 +2664,16 @@ mod release_age_exclude {
 
 /// Only `update` asks the registry, so only `update` fails on a release age setting it cannot use
 mod invalid_release_age_outside_update {
-  use {crate::test::builder::TestBuilder, serde_json::json};
-
-  /// `foo` has an update, so a registry client exists for every command
-  fn project(subcommand: &str) -> TestBuilder {
-    TestBuilder::new()
-      .with_package(json!({"name": "a", "version": "1.0.0", "dependencies": {"foo": "^1.0.0"}}))
-      .with_registry_updates(json!({"foo": ["1.0.0", "1.0.1"]}))
-      .with_subcommand(subcommand)
-  }
-
-  fn invalid_settings(subcommand: &str) -> Vec<(&'static str, TestBuilder)> {
-    let pnpm = || project(subcommand).with_pnpm_package_manager();
-    vec![
-      ("pnpm age", pnpm().with_text_file("pnpm-workspace.yaml", "minimumReleaseAge: abc\n")),
-      (
-        "pnpm exclude",
-        pnpm().with_text_file("pnpm-workspace.yaml", "minimumReleaseAgeExclude:\n  - '['\n"),
-      ),
-      (
-        "rcfile exclude",
-        project(subcommand).with_config(json!({"minimumReleaseAgeExclude": ["["]})),
-      ),
-      (
-        "npmrc age",
-        project(subcommand)
-          .with_npm_package_manager()
-          .with_text_file(".npmrc", "min-release-age=abc\n"),
-      ),
-      (
-        "npmrc exclude",
-        project(subcommand)
-          .with_npm_package_manager()
-          .with_text_file(".npmrc", "min-release-age-exclude[]=[\n"),
-      ),
-      (
-        "yarnrc age",
-        project(subcommand)
-          .with_yarn_package_manager()
-          .with_text_file(".yarnrc.yml", "npmMinimalAgeGate: abc\n"),
-      ),
-      (
-        "bunfig age",
-        project(subcommand)
-          .with_bun_package_manager()
-          .with_text_file("bunfig.toml", "[install]\nminimumReleaseAge = \"abc\"\n"),
-      ),
-    ]
-  }
+  use {crate::test::invalid_release_age::invalid_settings, serde_json::json};
 
   #[tokio::test]
   async fn commands_which_do_not_ask_the_registry_ignore_an_invalid_release_age_setting() {
     for subcommand in ["lint", "fix", "format", "list", "json"] {
-      for (label, builder) in invalid_settings(subcommand) {
+      for (label, mut builder) in invalid_settings(subcommand) {
+        // `json` prints to stdout: ignore every dependency, so the instances are still there but none is printed
+        if subcommand == "json" {
+          builder = builder.with_version_group(json!({"dependencies": ["**"], "isIgnored": true}));
+        }
         let run = builder.run_command().await;
         if let Err(error) = run.result {
           panic!("{subcommand} with an invalid {label} should not fail: {error}");
