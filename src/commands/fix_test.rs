@@ -2101,6 +2101,17 @@ mod yarn_catalog_file {
   }
 
   #[tokio::test]
+  async fn a_yarnrc_definition_to_fix_is_reported_in_the_yarnrc() {
+    let fix = yarn_fix_run("catalog:\n  react: ^18.3.1\n", ban_react()).with_flag("--dry-run");
+    let (result, lines) = run_and_capture(fix).await;
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert_eq!(
+      printed(lines)[1..],
+      ["   1x react", "      ✓  ← ^18.3.1 in .yarnrc.yml at .catalog (IsBanned)"]
+    );
+  }
+
+  #[tokio::test]
   async fn fix_writes_no_package_json_when_the_yarnrc_cannot_be_rendered() {
     // Banning the last entry empties the document, which cannot be read back
     // once the document end marker is left behind.
@@ -4252,6 +4263,21 @@ async fn fix_reports_what_it_fixed_and_what_it_could_not() {
   );
   assert!(after.is_subset(&before), "fix leaves nothing new behind: {after:#?}");
   assert!(!cycle.second_fix_wrote, "a second fix writes nothing");
+}
+
+#[tokio::test]
+async fn a_dry_run_succeeds_and_writes_nothing() {
+  let run = TestBuilder::new()
+    .with_packages(vec![
+      json!({"name": "pkg-a", "version": "0.0.0", "dependencies": {"foo": "1.0.0"}}),
+      json!({"name": "pkg-b", "version": "0.0.0", "dependencies": {"foo": "2.0.0"}}),
+    ])
+    .with_subcommand("fix")
+    .with_flag("--dry-run")
+    .run_command()
+    .await;
+  assert!(run.result.is_ok(), "{:?}", run.result.err());
+  assert!(!run.disk.has_writes());
 }
 
 #[tokio::test]

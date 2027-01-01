@@ -276,6 +276,26 @@ fn package_of_instance(ctx: &Context, id: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn a_yarnrc_definition_is_reported_in_the_yarnrc() {
+  let ctx = TestBuilder::new()
+    .with_yarn_catalogs("catalog:\n  react: ^18.3.1\n")
+    .with_version_group(json!({"dependencies": ["react"], "dependencyTypes": ["yarnCatalog"], "isBanned": true}))
+    .with_packages(vec![json!({"name": "pkg-a", "version": "0.0.0"})])
+    .run()
+    .await;
+  let instance = ctx
+    .instances
+    .iter()
+    .find(|instance| instance.descriptor.name == "react")
+    .expect("instance exists");
+  let line = instance_to_json(&ctx, instance, "Banned");
+  assert_eq!(line["package"], ".yarnrc.yml");
+  assert_eq!(line["dependencyType"], "yarnCatalog");
+  assert_eq!(line["property"], json!(["catalog"]));
+  assert_eq!(line["statusType"], "Fixable");
+}
+
+#[tokio::test]
 async fn an_entry_from_an_included_file_is_reported_in_that_file() {
   let ctx = TestBuilder::new()
     .with_pnpm_catalogs("include:\n  ./pnpm-catalogs.yaml: [catalog]\n")

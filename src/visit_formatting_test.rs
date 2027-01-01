@@ -84,3 +84,39 @@ fn sort_first_applies_when_sort_packages_is_off() {
     .collect();
   assert_eq!(variants, vec![FormatMismatchVariant::PackagePropertiesAreNotSorted]);
 }
+
+#[test]
+fn unsorted_properties_and_unsorted_scripts_are_each_a_mismatch() {
+  let ctx = TestBuilder::new()
+    .with_package(json!({
+      "version": "1.0.0",
+      "name": "pkg-b",
+      "scripts": { "test": "echo test", "build": "echo build" },
+      "dependencies": { "foo": "2.0.0" }
+    }))
+    .build_and_visit_formatting();
+  let mismatches = ctx
+    .sources
+    .all
+    .iter()
+    .find_map(|source| match source {
+      Source::Package {
+        name,
+        formatting_mismatches,
+        ..
+      } if name == "pkg-b" => Some(formatting_mismatches),
+      _ => None,
+    })
+    .expect("pkg-b exists");
+  let actual: Vec<(&str, FormatMismatchVariant)> = mismatches
+    .iter()
+    .map(|mismatch| (mismatch.property_path.as_str(), mismatch.variant.clone()))
+    .collect();
+  assert_eq!(
+    actual,
+    vec![
+      ("/", FormatMismatchVariant::PackagePropertiesAreNotSorted),
+      ("/scripts", FormatMismatchVariant::PropertyIsNotSortedAz),
+    ]
+  );
+}
